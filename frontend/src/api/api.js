@@ -52,6 +52,12 @@ export function get_graph(bug_id) {
     return request.get(viewUrl + encodeURIComponent(bug_id))
 }
 
+export function download_dot(bug_id) {
+    return request.get('/download_dot/' + encodeURIComponent(bug_id), {
+        responseType: 'blob'
+    })
+}
+
 const currentLogUrl = "/current_log"
 
 export function get_current_log(run) {

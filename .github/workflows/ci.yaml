@@ -47,7 +47,7 @@ jobs:
       - name: Check syntax and run isolated regressions
         run: |
           python -m compileall -q backend
-          python -m unittest backend.test_main
+          python -m unittest backend.test_main backend.test_graph_view
       - name: Check experiment planning and offline analysis
         run: |
           python -m pip install -r scripts/experiments/requirements.txt
@@ -68,5 +68,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked dependencies
         run: npm ci
+      - name: Check graph presentation
+        run: node --test src/features/bugs/graphPresentation.test.js
       - name: Build the frontend
         run: npm run build

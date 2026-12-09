@@ -38,7 +38,7 @@ mvn -B clean test
 
 # 后端语法与隔离回归
 python -m compileall -q backend
-python -m unittest backend.test_main
+python -m unittest backend.test_main backend.test_graph_view
 
 # 前端：在 frontend/ 下执行
 npm ci
@@ -57,3 +57,14 @@ JDK 25 与项目的 Lombok 1.18.26 不兼容，会表现为大量 Lombok 生成�
 - 门禁：`mvn -B -DskipTests package`、`python -m compileall -q backend`、`cd frontend && npm ci && npm run build`；发布前再跑 `docker build --no-cache -t isovista .`。
 - 高风险：`src/main/java/checker/**`、`src/main/java/Main.java`、`backend/main.py`、`Dockerfile`、`config.properties`。
 - 禁改：`third_party/**`。
+
+## 多智能体协作（豆包 CLI）
+
+- 本项目优先使用豆包 CLI 派发可独立完成的探索、实现和审查。主 Agent 负责拆分任务、跟踪进度、核对实际 diff、处理冲突和运行验收。
+- 在 Windows 先用 `doubao.cmd model list --json` 核对当前账号的模型 ID 和 `efforts`。可选 GLM、千问或 Kimi。重要实现和审查优先选所用模型支持的最高档，如 `max` 或 `xhigh`。
+- 在命令开头用 `-C` 指定项目根目录。审查可以在同一工作区读取当前改动。多个 Agent 并行写入时，按任务隔离 worktree，并在提示中写清可改文件、验证命令和交付标准。用 `--resume <会话ID>` 续接原任务。
+- 只读审查提示中限制文件写入，使用 `--permission-mode ask_always`。非交互调用若卡在工具确认，主 Agent 可用 `-p -` 传入选定代码和 diff，请审查器直接分析输入，并核实工作区变化。派发时沿用本仓库的禁止修改目录及提交、推送约定。
+
+```powershell
+doubao.cmd -C (Get-Location).Path -p "只读审查当前图接口改动，按文件和行号汇报缺陷。" --model person-glm-5-4 --effort max --permission-mode ask_always --json
+```

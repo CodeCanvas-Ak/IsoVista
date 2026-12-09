@@ -1,41 +1,64 @@
 # Use Cases
 
-Start IsoVista locally by following the [root README](../README.md). Use your own dedicated test database and credentials; no public server or predeployed database is required for these examples.
+Build and start IsoVista from this checkout. The upload demo runs locally and needs no database service. [Docker startup](../README.md#run-this-checkout-with-docker)
 
-## Analyze an existing SI history
+## Demonstrate SI with uploaded histories
 
-The repository includes [`examples/histories/dgraph_si.txt`](../examples/histories/dgraph_si.txt), a previously collected read-write register history containing an SI violation.
+1. Open **Configuration** and choose **Presets → Default**. Open the **Workload Setting** card, turn on **Skip Generator**, and choose **Read-Write Register(Text)** as the history type. The default collector settings are sufficient because the run uses uploaded history.
+2. Use **Upload** to select one file. Wait for the upload to finish, then select **Snapshot Isolation(PolySI)** in **Checker Setting** and click **Start**.
+3. In **Runs**, find the new run and select **View**. The **Checker results** table shows the checker, isolation level, and verdict when a check completes. Return to **Configuration** and repeat the setup and upload for each file.
 
-1. In **Workload Setting**, enable **Skip Generator** and select **Read-Write Registers (Text)**.
-2. Upload `dgraph_si.txt`.
-3. In **Checker Setting**, select **Snapshot Isolation (PolySI)** and start the run.
-4. Open the resulting bug from **Bug Table** and select **View**.
+### Accept a valid history
 
-![Collapsed Dgraph SI counterexample](images/dgraph_si_bug_collapsed.png)
+Upload the known-good text history. PolySI reports `accept`, and the run produces no bug. [benchmarks/regression/si-valid-accept/history.txt](../benchmarks/regression/si-valid-accept/history.txt)
 
-The counterexample contains WR, SO, and RW edges. WR and SO are known edges; the RW edge is derived. Colors and styles distinguish their roles in the displayed graph.
+### Explain a rejected history
 
-Right-click `RW(k378)` and choose **Expand** to inspect its derivation:
+Upload the recorded Dgraph history. PolySI reports `reject`. Open **Bugs** and select **View** on the counterexample from this run. [examples/histories/dgraph_si.txt](../examples/histories/dgraph_si.txt)
 
-![Expanded Dgraph SI counterexample](images/dgraph_si_bug_expanded.png)
+- Start with the checker-marked cycle. Select a transaction to see its operations and use the legend to read the dependency labels on the edges.
+- Select a cycle edge with derivation evidence and expand it to inspect the supporting transactions and dependencies. Collapse the derivation to return focus to the cycle, or switch to the full graph to see all archived context. PolySI can choose different witnesses across runs of the same history, so select an expandable edge in the graph you see.
+- Select **Original DOT** to download `conflict.dot`, or select **Bug archive** to save it with `bug.json` and `bug_hist.txt`. The bug manifest attributes the counterexample to its checker and isolation level. The DOT records edge directions, labels, cycle markers, and derivation links.
 
-The expanded graph includes the supporting WW and WR dependencies. The alternative WW direction is pruned because the existing SO and WR paths already determine the relevant order. Use the original history and downloaded DOT file when citing or further analyzing the result.
+### Inspect a failed run
+
+Create a text file in a temporary directory containing the single line `invalid history line`. To create it and print its path on Windows, run the following in PowerShell.
+
+```powershell
+$demoHistory = Join-Path ([System.IO.Path]::GetTempPath()) ("isovista-invalid-{0}.txt" -f [guid]::NewGuid())
+Set-Content -LiteralPath $demoHistory -Value 'invalid history line' -Encoding ascii
+$demoHistory
+```
+
+On macOS or Linux, use the following commands.
+
+```bash
+demo_history="$(mktemp -d)/invalid-history.txt"
+printf '%s\n' 'invalid history line' > "$demo_history"
+printf '%s\n' "$demo_history"
+```
+
+Upload this file as read-write text and start the run. The text loader fails before PolySI checks the history. **Runs** shows **Failed** with no checker verdict. Download the failed run to inspect its `metadata.json`, input snapshot, and `output.log`. For the Java parser message from a Docker launch, use `docker logs isovista-demo`.
+
+### Verify the run archive
+
+Select **Download** in **Runs**. For the accept and reject scenarios, `run.json` records the run ID, checker results, and `history_source_sha256`. Compute SHA-256 on the uploaded file and on `history_source.txt` from the ZIP. Both values should match the source hash in `run.json`. The rejected run also includes the matching `bug_*/` directory with the original DOT.
 
 ## Compare SI checkers on the same history
 
-1. Load the same history as above; do not regenerate a different workload for each checker.
-2. Select PolySI, Viper, and PolySI+ in **Checker Setting**.
+1. Upload the same history for all checkers.
+2. Select the PolySI, Viper, and VeriStrong snapshot isolation options in **Checker Setting**.
 3. After the run, compare verdicts, total time, stage profiles, and runtime information.
 
 ![Runtime information](images/runtime_info.png)
 
-For a rigorous comparison, also record the history hash, timeout, memory limit, software versions, and machine environment. Different counterexample graphs do not necessarily imply different verdicts, and timeout or execution error must not be counted as accept or reject. The complete protocol is specified in [Performance Analysis](plans/09-performance-analysis.md).
+For a rigorous comparison, also record the history hash, timeout, memory limit, software versions, and machine environment. Compare semantic verdicts independently of the witness each checker emits, and record timeouts and execution errors separately. [Performance Analysis](plans/09-performance-analysis.md)
 
 ## Execute a generated workload against a local database
 
-1. Start a supported test database, for example with [the standalone Compose files](../scripts/standalone/README.md).
+1. Start a disposable MySQL or PostgreSQL test database. [Standalone Compose files and test credentials](../scripts/standalone/README.md)
 2. Enter its JDBC URL, credentials, collector type, and database isolation level.
 3. Configure a small workload and one compatible checker, then start the run.
 4. Inspect logs and artifacts before increasing the workload size.
 
-Record the database isolation level and checker specification separately; they are not interchangeable settings. Use only a disposable test database because collectors may create, clear, or drop `dbtest` objects.
+Record the database isolation level and checker specification separately. When IsoVista runs in Docker, use a JDBC host reachable from its container. On Docker Desktop, `host.docker.internal` addresses services published on the host. Use a disposable test database because collectors may create, clear, or drop `dbtest` objects.

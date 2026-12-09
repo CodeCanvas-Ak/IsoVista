@@ -16,25 +16,27 @@ Feature support depends on the selected history model and external runtime. See 
 
 ![IsoVista architecture](docs/images/arch.png)
 
-## Quick start with Docker
+## Run this checkout with Docker
 
 ```bash
-docker pull ghcr.io/hengxin/isovista:main
-docker run --name IsoVista -p 8080:8080 -p 8000:8000 --rm -d ghcr.io/hengxin/isovista:main
+docker build -t isovista:local .
+docker run --name isovista-demo --rm -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:8000:8000 isovista:local
 ```
 
-Open `http://127.0.0.1:8080`. The frontend uses `http://127.0.0.1:8000/` as its default backend address. These commands use the published upstream image; to run this exact checkout, build it with `docker build -t isovista .` and substitute `isovista` for the image name.
+Run these commands from the repository root. The Web UI listens at `http://127.0.0.1:8080` and the backend at `http://127.0.0.1:8000`. The demo uses packaged histories and needs no running database. [Local SI demo](docs/use-cases.md#demonstrate-si-with-uploaded-histories)
 
-For a remote deployment, set the backend URL visible to the browser:
+Download the ZIP archives before stopping the demo with `docker stop isovista-demo`. Docker removes the demo container and its local results after it stops.
+
+The published upstream image is available as `ghcr.io/hengxin/isovista:main`. To run the locally built image on a remote host, set `VITE_BACKEND_URL` to an address the browser can reach.
 
 ```bash
 docker run --name IsoVista \
   -e VITE_BACKEND_URL=http://<server-address>:8000/ \
   -p 8080:8080 -p 8000:8000 --rm -d \
-  ghcr.io/hengxin/isovista:main
+  isovista:local
 ```
 
-Use a dedicated test database. JDBC collectors create one private table per collection in the `dbtest` database or schema and remove that table when the run ends.
+Generated workloads require a dedicated test database. JDBC collectors create one private table per collection in the `dbtest` database or schema and remove that table when the run ends.
 
 ## Local development
 
@@ -68,7 +70,7 @@ IsoVista can load Jepsen/Elle-style list-append histories. See the [Jepsen histo
 
 - [Reproduce the SI checker comparison](docs/run-si-experiment.md). Run a Docker-budgeted YAML experiment and regenerate the figures from its archive.
 - [Contributing guide](CONTRIBUTING.md): development workflow, change expectations, and pull-request checklist.
-- [Use cases](docs/use-cases.md): analyze an existing SI history and compare SI checkers.
+- Walk through the SI demo, checker comparisons, and generated workloads. [Use cases](docs/use-cases.md)
 - [How to check a new database](docs/how-to-check-a-new-database.md): current collector extension steps.
 - [How to implement a new checker](docs/how-to-implement-a-new-checker.md): current checker contract and registration.
 - [Target-state designs](docs/plans/README.md): proposed designs, not implemented features.

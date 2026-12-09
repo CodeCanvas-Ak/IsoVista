@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 代码核对：2026-12-09，阶段 2 的输入与判定验收，基于阶段 1 提交 `9c70275`。
+> 代码核对：2026-12-09，阶段 3 的图契约与 Web 演示，基于阶段 2 提交 `1edfa0f`。
 >
 > 本文只维护当前代码事实、配置与运行、已知风险和执行入口。目标态设计在 [docs/plans/](docs/plans/README.md)，完整单人路线在 [11-roadmap](docs/plans/11-roadmap.md)；规划内容不得当作已实现能力。
 
@@ -40,10 +40,10 @@ Vue：Configuration / RunList / RunView / BugList / BugView
 | `checker/result/` | 统一结果：`CheckerStatus`、`CheckerResult`、`CheckerRunner`（超时、OOM、错误分类与反例归档） | `CheckerRunner.run` |
 | `regression/` | 回归套件与分进程 `CheckExecutor` | `RegressionSuite.run`、`benchmarks/regression/` |
 | `util/` | 配置映射、profile、运行时记录、结果打包、输入指纹与版本信息 | `Profiler`、`Runtime*Recorder`、`RuntimeDataSerializer`、`RunRecord`、`HistoryFingerprint` |
-| `backend/` | `main.py` 管理 API、任务队列与进程。`run_inputs.py` 管理上传及 Java 配置。`result_store.py` 索引运行和反例 | 端点及其前端消费者 |
+| `backend/` | `main.py` 管理 API、任务队列与进程。`run_inputs.py` 管理上传及 Java 配置。`result_store.py` 索引运行和反例。`graph_view.py` 读取归档 DOT | 端点及其前端消费者 |
 | `frontend/src/` | `features/` 按配置、运行、反例分组。`components/` 放通用导航。`api/` 封装请求 | `features/configuration`、`features/runs`、`features/bugs` |
 | `src/test/java/` | SI/SER 算法、主流程、Elle 适配、统一结果、回归套件、结果归档与历史 round-trip | `TestSIVerifier`、`TestSERVerifier`、`MainTest`、`ElleTest`、`CheckerRunnerTest`、`RegressionSuiteTest`、`RuntimeDataSerializerTest`、`HistoryFingerprintTest` |
-| `backend/test_main.py` | 后端存储、失败记录、运行隔离、活动运行列表、DOT 与下载的隔离回归 | 使用临时目录，禁止真实 worker 启动 |
+| `backend/test_main.py`、`backend/test_graph_view.py` | 后端存储、运行隔离、归档读写及 DOT 契约回归 | 使用临时目录，禁止真实 worker 启动 |
 | `benchmarks/regression/` | 回归历史和用例清单，逐条声明 checker、隔离级别、预期 verdict 与依赖 | `regression.RegressionSuite` |
 | `scripts/experiments/` | Docker 同预算 SI 实验及离线分析 | [命令与归档口径](docs/run-si-experiment.md) |
 | `examples/histories/` | SI、SER、TCC 原始历史样例 | 预期结论已在回归用例中实际验证 |
@@ -69,7 +69,8 @@ CLI 失败会保留 `current/`。下次执行会把已有的非日志产物移�
 - 准备或执行异常会发布 `Failed`。`PUT /stop?run=<uid>` 支持指定运行中或待执行的任务，停止后归档为 `Stopped`。Linux 下 worker 向运行的进程组发送终止信号。
 - `GET /run/{run_id}` 提供同一运行的活动或归档详情，列表和详情透传 `checker_results`。前端用 `run_uid` 定位详情、停止、日志和归档，用 `bug_uid` 定位反例和标签。归档读取端点继续接受旧数字 ID。实时端点支持 `?run=<uid>`，默认运行用启动和提交顺序裁决。
 - `RunStore`、`BugStore` 每次扫描都重建计数与索引，损坏或字段不全的 metadata 会记录并跳过；实时信息来自该运行自己的 `current/`。
-- `/view/{bug_id}` 使用 pydot 解析 DOT，返回 nodes/edges JSON；缺失图、缺失 `relate_to` 等可选属性或解析失败会降级为空图和说明。`BugStore` 读取 `bug.json` 的 `isolation`，`counterexample_path()` 按 `counterexample_format` 解析 DOT 或 SVG。`BugView.vue` 消费 JSON 并由 G6 绘图，修改 DOT 属性时仍须同时检查这两处。
+- `GET /view/{bug_id}` 返回 `schema_version: 1`、`name`、`nodes`、`edges`、`warnings` 和归档上下文 `context`，可附 `message` 与 `counterexample`。`in_cycle` 为布尔值，`style` 默认 `solid`，平行边使用独立 ID，`relate_to` 引用已解析的边 ID。解析失败、DOT 超过 4 MiB 或仅有 SVG 时返回说明。`GET /download_dot/{bug_id}` 直接下载归档字节。
+- `BugView.vue` 首次布局聚焦 checker 标记的反例环，可选事务或依赖查看操作和推导，切换完整图并导出 PNG 或 TikZ。无环标记的归档可查看完整图，有超过 100 个节点或 250 条边的预览使用网格布局，大型无环标记图需要手动打开。图形导出记录 checker、隔离级别、运行和反例 ID 及导出时间，旧档案缺失字段时显示已有信息。
 - bug/run 下载按请求创建独立临时 ZIP；前端分别使用 `bug-<id>.zip`、`run-<id>.zip` 文件名。配置写入 localStorage 前移除 `db.password`；Java 与后端的成功/失败归档还会清洗 `db.url` 内嵌凭据，实际运行仍使用当次输入的原始配置。运行列表区分 `Failed` 与 `Stopped`。
 - 后端通过 `ISOVISTA_ROOT` 告知 Java 外部工具资产的根目录。浏览器可见的 API 地址由 `VITE_BACKEND_URL` 指定，默认是 `http://127.0.0.1:8000/`。
 
@@ -115,10 +116,11 @@ java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchm
 
 # 后端语法与隔离回归
 python -m compileall -q backend
-python -m unittest backend.test_main
+python -m unittest backend.test_main backend.test_graph_view
 
 # 前端：在 frontend/ 下执行
 npm ci
+node --test src/features/bugs/graphPresentation.test.js
 npm run build
 
 # 正式集成镜像
@@ -140,6 +142,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 4. 使用有权限在 `dbtest` 命名空间创建和删除私有表的专用测试数据库账号。
 
 ### 2.3 已记录验证状态
+
+2026-12-09，阶段 3 Web 演示。当前检出的 Docker 应用镜像及 Node 24 生产构建通过，后端 29 项、图展示逻辑 2 项回归通过。浏览器上传同仓库的 SI 正反例和一行非法历史，分别得到 `accept`、`reject` 和 `Failed`。两份有效历史的原始字节与 run manifest 的 SHA-256 一致，独立下载的 DOT 与 run ZIP、bug ZIP 完全相同。实测反例环含 9 个事务和 9 条边，展开推导后显示 18 个事务和 21 条边，PNG 与 TikZ 导出已核对。合成的无标记图含 160 个事务和 280 条边，手动开启网格预览用时约 0.43 秒（单次本机浏览器观测）。非法 DOT 显示解析失败说明并保留原件下载。其他 checker 和活库沿用阶段 2 的验证记录。
 
 2026-12-09，阶段 2 同预算对照。PolySI、SMT_SI、Viper 对两个 SI 历史各重复三次，18 项全部符合预期。每项均核实 1 CPU 配额、2 GiB 内存、零 swap 和 240 秒限额。Docker 定向验证了超时、OOM、遗留容器清理和续跑。离线重建的 CSV、SVG 与 Markdown 逐字节一致。
 
@@ -189,5 +193,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 | 阶段 4 | 论文、干净环境复现与答辩交付 | 11 |
 
 **阶段 2 已实现 SI 正反例的同预算 YAML 对照及离线报告。** 当前矩阵按导入历史、checker 和重复编号展开。参见 [实验运行指南](docs/run-si-experiment.md)。后续按课题需求扩展负载参数和代表性历史。
+
+阶段 3 的本地入口见 [Docker 启动](README.md#run-this-checkout-with-docker) 和 [SI 演示](docs/use-cases.md#demonstrate-si-with-uploaded-histories)。演示使用上传历史，覆盖接受、拒绝和非法历史导致的运行失败。
 
 修改目录、入口、配置键、API、结果字段或测试命令后，同步更新本文及直接消费者；阶段性流水账和长期设计细节不要写入本文件。

@@ -462,8 +462,43 @@ class BackendMainTest(unittest.TestCase):
             with mock.patch.object(self.main, "bug_store", SimpleNamespace(get=lambda bug_id: bug)):
                 result = asyncio.run(self.main.view_bug(1))
 
+            self.assertEqual(1, result["schema_version"])
+            self.assertEqual({"format": "dot", "ref": "conflict.dot"}, result["counterexample"])
             self.assertEqual([], result["nodes"][0]["relate_to"])
             self.assertIn("Operation", result["nodes"][0]["ops"])
+            self.assertIs(False, result["nodes"][0]["in_cycle"])
+            self.assertTrue(any("no marked cycle" in warning for warning in result["warnings"]))
+
+    def test_unparseable_graph_can_still_be_downloaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = self.write_run(Path(tmp))
+            bug_dir = run_dir / "bug_0"
+            (bug_dir / "bug.json").write_text('{"checker":"PolySI","isolation":"SNAPSHOT_ISOLATION"}',
+                                               encoding="utf-8")
+            source = b"digraph { a -> b } digraph {"
+            (bug_dir / "conflict.dot").write_bytes(source)
+            store = self.main.BugStore(tmp)
+            store.scan()
+            with mock.patch.object(self.main, "bug_store", store):
+                result = asyncio.run(self.main.view_bug("run_1:bug_0"))
+                download = asyncio.run(self.main.download_dot("run_1:bug_0"))
+            self.assertIn("could not be parsed", result["message"])
+            self.assertEqual(source, Path(download.path).read_bytes())
+            self.assertEqual({"checker": "PolySI", "isolation": "SNAPSHOT_ISOLATION",
+                              "run_uid": "run_1", "bug_uid": "run_1:bug_0"}, result["context"])
+
+    def test_view_reports_svg_without_treating_it_as_dot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plot = Path(tmp) / "conflict-1.svg"
+            plot.write_text("<svg/>", encoding="utf-8")
+            bug = self.main.Bug(1, "MYSQL", "SER", "TCC", 1, tmp,
+                                "config", "metadata", "log", "", "")
+            with mock.patch.object(self.main, "bug_store", SimpleNamespace(get=lambda bug_id: bug)):
+                result = asyncio.run(self.main.view_bug(1))
+            self.assertEqual(1, result["schema_version"])
+            self.assertEqual({"format": "svg", "ref": plot.name}, result["counterexample"])
+            self.assertEqual([], result["nodes"])
+            self.assertIn("Download the bug archive", result["message"])
 
     def test_view_reports_missing_conflict_graph(self):
         with tempfile.TemporaryDirectory() as tmp:

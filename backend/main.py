@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 import pandas as pd
-import pydot
 import uvicorn
 from fastapi import FastAPI, Request, Body, HTTPException
 from fastapi import File, UploadFile
@@ -26,13 +25,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from .result_store import Bug, BugStore, Run, RunStore, load_run_metadata, write_json
+    from .graph_view import graph_response, read_dot
+    from .result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, write_json
     from .run_inputs import (
         HISTORY_EXTENSIONS, file_sha256, find_upload, normalize_options,
         packaged_history, property_value, save_upload,
     )
 else:
-    from result_store import Bug, BugStore, Run, RunStore, load_run_metadata, write_json
+    from graph_view import graph_response, read_dot
+    from result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, write_json
     from run_inputs import (
         HISTORY_EXTENSIONS, file_sha256, find_upload, normalize_options,
         packaged_history, property_value, save_upload,
@@ -500,56 +501,30 @@ def get_bug(bug_id):
         raise HTTPException(status_code=404, detail="Bug not found") from error
 
 
-def dot_attr(element, name):
-    value = element.get(name)
-    return "" if value is None else str(value).replace('"', "")
-
-
-def dot_relations(element):
-    return [item for item in dot_attr(element, "relate_to").split(", ") if item]
-
-
 @app.get("/view/{bug_id}")
 async def view_bug(bug_id: str):
     bug = get_bug(bug_id)
     counterexample = bug.counterexample_path()
-    if not os.path.isfile(bug.dot_path):
-        if counterexample:
-            return {"name": "Bug", "nodes": [], "edges": [],
-                    "counterexample": {"format": "svg", "ref": os.path.basename(counterexample)},
-                    "message": "This checker archives its counterexample as an SVG plot instead of a DOT graph; "
-                               "download the bug archive to open it."}
-        return {"name": "Bug", "nodes": [], "edges": [],
-                "message": "Conflict graph is not available for this checker; download the archived history instead."}
-    graphs = pydot.graph_from_dot_file(bug.dot_path) or []
-    if not graphs:
-        return {"name": "Bug", "nodes": [], "edges": [], "message": "Conflict graph could not be parsed."}
-    graphs[0].del_node('"\\n"')
-    nodes = []
-    edges = []
-    for node in graphs[0].get_nodes():
-        nodes.append({
-            "id": node.get_name().replace("\"", ""),
-            "label": node.get_name().replace("\"", ""),
-            "ops": re.sub(r"transaction=Transaction\(id=\d+\), ", "",
-                          dot_attr(node, "ops").replace("), Operation", ")\nOperation"))
-            .replace("[", "").replace("]", ""),
-            "relate_to": dot_relations(node),
-            "in_cycle": node.get("in_cycle"),
-        })
+    if counterexample == bug.dot_path:
+        response = await run_in_threadpool(read_dot, counterexample)
+    elif counterexample:
+        response = graph_response(
+            counterexample={"format": "svg", "ref": os.path.basename(counterexample)},
+            message="This checker archives its counterexample as an SVG plot. Download the bug archive to open it.",
+        )
+    else:
+        response = graph_response(
+            message="Conflict graph is not available for this checker. Download the archived history from the bug archive.",
+        )
 
-    for edge in graphs[0].get_edges():
-        edges.append({
-            "id": dot_attr(edge, "id"),
-            "source": edge.get_source().replace("\"", ""),
-            "target": edge.get_destination().replace("\"", ""),
-            "label": re.sub(r'(\w+)\s+(\d+)', r'\1(k\2)', dot_attr(edge, "label").replace("\\n", " ")),
-            "relate_to": dot_relations(edge),
-            "style": edge.get("style"),
-            "in_cycle": edge.get("in_cycle"),
-        })
-
-    return {"name": graphs[0].get_name(), "nodes": nodes, "edges": edges}
+    metadata = load_bug_metadata(bug.bug_dir)
+    response["context"] = {
+        "checker": metadata.get("checker"),
+        "isolation": bug.checker_isolation,
+        "run_uid": bug.bug_uid.split(":", 1)[0] if bug.bug_uid else None,
+        "bug_uid": bug.bug_uid or str(bug_id),
+    }
+    return response
 
 
 def zip_download_response(item, filename):
