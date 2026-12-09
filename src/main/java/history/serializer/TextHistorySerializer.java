@@ -24,7 +24,7 @@ public class TextHistorySerializer implements HistorySerializer<Long, Long> {
                 .sorted(Comparator.comparingLong(Session::getId))
                 .flatMap(session -> session.getTransactions().stream())
                 .collect(Collectors.toList());
-        writeHistory(history, transactions, path);
+        writeHistory(history, transactions, path, false);
     }
 
     /** The native checker consumes transaction IDs in order as zero-based indices. */
@@ -47,19 +47,24 @@ public class TextHistorySerializer implements HistorySerializer<Long, Long> {
         if (first.isPresent() && first.get().getId() != 0) {
             throw new IllegalArgumentException("Native text checker requires transaction IDs starting at 0");
         }
-        writeHistory(history, transactions, path);
+        writeHistory(history, transactions, path, true);
     }
 
     @SneakyThrows
-    private void writeHistory(History<Long, Long> history, List<Transaction<Long, Long>> transactions, String path) {
+    private void writeHistory(History<Long, Long> history, List<Transaction<Long, Long>> transactions, String path,
+                              boolean nativeIds) {
         try (var out = new BufferedWriter(new FileWriter(path))) {
+            long nextNativeId = 0;
             for (var txn : transactions) {
+                if (txn.getOps().isEmpty()) {
+                    continue;
+                }
+                long txnId = nativeIds ? nextNativeId++ : txn.getId();
                 for (var op : txn.getOps()) {
                     String opType = op.getType() == Operation.Type.READ ? "r" : "w";
                     long key = op.getKey();
                     long value = op.getValue();
                     long session = txn.getSession().getId();
-                    long txnId = txn.getId();
 
                     out.write(String.format("%s(%d,%d,%d,%d)%n", opType, key, value, session, txnId));
                 }

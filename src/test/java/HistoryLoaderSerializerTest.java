@@ -94,6 +94,14 @@ public class HistoryLoaderSerializerTest {
         serializer.serializeForNative(loader.loadHistory(original.toString()), nativeInput.toString());
         assertEquals(List.of("w(1,1,0,0)", "w(1,2,1,1)", "w(1,3,0,2)"), Files.readAllLines(nativeInput));
 
+        Files.writeString(original, "w(1,1,0,0)\nw(1,3,0,12)\n"
+                + "w(1,2,1,8)\nr(1,2,1,8)\nw(2,9,0,-1)\n");
+        var sparse = loader.loadHistory(original.toString());
+        serializer.serializeForNative(sparse, nativeInput.toString());
+        assertEquals(List.of("w(1,1,0,0)", "w(1,2,1,1)", "r(1,2,1,1)",
+                "w(1,3,0,2)", "w(2,9,0,-1)"), Files.readAllLines(nativeInput));
+        assertTrue(sparse.getTransactions().containsKey(12L));
+
         Files.writeString(original, "w(1,1,0,0)\nw(1,3,0,2)\nw(1,2,0,1)\n");
         assertThrows(IllegalArgumentException.class,
                 () -> serializer.serializeForNative(loader.loadHistory(original.toString()), nativeInput.toString()));

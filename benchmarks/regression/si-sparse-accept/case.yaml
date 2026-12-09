@@ -1,0 +1,19 @@
+schema_version: 1
+id: si-sparse-accept
+kind: regression
+model: kv-rw
+history: history.txt
+source:
+  type: handcrafted
+  reference: benchmarks/regression/si-valid-accept/history.txt
+  description: Positive SI and SER history with the same events and sparse transaction IDs
+assumptions: [complete-wr, unique-write-value]
+checks:
+  - checker: SMT_SI
+    isolation: POLYSI+_SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [native-monosat]
+  - checker: SMT_SER
+    isolation: SERIALIZABLE
+    verdict: accept
+    requires: [native-monosat]

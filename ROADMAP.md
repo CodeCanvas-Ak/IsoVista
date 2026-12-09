@@ -44,7 +44,8 @@ Vue：Configuration / RunList / RunView / BugList / BugView
 | `frontend/src/` | `features/` 按配置、运行、反例分组。`components/` 放通用导航。`api/` 封装请求 | `features/configuration`、`features/runs`、`features/bugs` |
 | `src/test/java/` | SI/SER 算法、主流程、Elle 适配、统一结果、回归套件、结果归档与历史 round-trip | `TestSIVerifier`、`TestSERVerifier`、`MainTest`、`ElleTest`、`CheckerRunnerTest`、`RegressionSuiteTest`、`RuntimeDataSerializerTest`、`HistoryFingerprintTest` |
 | `backend/test_main.py` | 后端存储、失败记录、运行隔离、活动运行列表、DOT 与下载的隔离回归 | 使用临时目录，禁止真实 worker 启动 |
-| `benchmarks/regression/` | 8 个回归用例（`case.yaml` + 历史），逐条声明 checker、隔离级别、预期 verdict 与依赖 | `regression.RegressionSuite` |
+| `benchmarks/regression/` | 回归历史和用例清单，逐条声明 checker、隔离级别、预期 verdict 与依赖 | `regression.RegressionSuite` |
+| `scripts/experiments/` | Docker 同预算 SI 实验及离线分析 | [命令与归档口径](docs/run-si-experiment.md) |
 | `examples/histories/` | SI、SER、TCC 原始历史样例 | 预期结论已在回归用例中实际验证 |
 | `scripts/standalone/` | MySQL、PostgreSQL 本地 Compose | 对应 compose 文件 |
 | `third_party/` | Viper、MonoSAT、Elle CLI 等资产 | 不手改 |
@@ -140,6 +141,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-09，阶段 2 同预算对照。PolySI、SMT_SI、Viper 对两个 SI 历史各重复三次，18 项全部符合预期。每项均核实 1 CPU 配额、2 GiB 内存、零 swap 和 240 秒限额。Docker 定向验证了超时、OOM、遗留容器清理和续跑。离线重建的 CSV、SVG 与 Markdown 逐字节一致。
+
 2026-12-09，阶段 2 输入与判定验收。
 
 | 检查 | 结果 |
@@ -170,8 +173,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 - `yugabyte_tcc.txt` 是 text RW-register 历史，Elle 使用 list-append EDN；两者没有通用等价转换，当前分别用于 C4 与真实 EDN 核验，不得混用 verdict 口径。
 - 反例图能力按 checker 不同：PolySI 与 SMT 输出 DOT，Elle 只能输出 SVG 且需要 graphviz（缺失时自动不绘图），Viper 当前没有反例图。`counterexample_format` 如实记录，Bug 页面可打开不等于该 checker 有冲突图。
 - `chart` 与 `graph` 为避免运行时循环初始化错误而保留完整懒加载单元，体积即 ECharts/G6 运行时本身；后续优化必须同时验证 Run/Bug 路由。
-- SMT 求解器（`SMT_SI`/`SMT_SER`）的 native 库在同一 JVM 内第二次加载会 SIGSEGV，回归套件因此逐条 fork 子进程；CLI 单次运行内不要对同一历史重复实例化同一 SMT checker。求解器还要求 text 历史的事务号从 0 开始，1 起始的历史会以 `vector::_M_range_check` 崩溃。
-- 并行运行隔离目录和写入表，多个运行仍竞争同一数据库与 CPU。对照实验应固定资源预算。硬性内存限额、对比矩阵及离线报告在阶段 2 的实验任务中实现。
+- SMT 回归与对照实验每项使用独立 JVM，以避开同进程重载原生库的问题。text 适配器保留零起始和会话内递增检查，并紧凑映射稀疏事务号。旧 SMT_SI 在稀疏正例上发生原生数组越界，两个原生 checker 的新回归均通过。
+- Web 并发运行仍竞争数据库及机器资源。独立实验 CLI 串行调度，按项验证 Docker CPU、内存与 swap 限额。论文测量宜使用空闲机器，CPU 配额允许限速但没有独占物理核心。
 
 ## 4. 执行路线
 
@@ -185,6 +188,6 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 | 阶段 3 | 图数据契约、异常解释与演示闭环 | 08 |
 | 阶段 4 | 论文、干净环境复现与答辩交付 | 11 |
 
-**阶段 2 当前先固化输入、判定归属和运行身份。** 下一项交付是复用 SI 正反例完成同预算对照、YAML 矩阵及离线报告。SQL IR、reducer、历史合成和数据库覆盖按各自的课题验收项推进。
+**阶段 2 已实现 SI 正反例的同预算 YAML 对照及离线报告。** 当前矩阵按导入历史、checker 和重复编号展开。参见 [实验运行指南](docs/run-si-experiment.md)。后续按课题需求扩展负载参数和代表性历史。
 
 修改目录、入口、配置键、API、结果字段或测试命令后，同步更新本文及直接消费者；阶段性流水账和长期设计细节不要写入本文件。

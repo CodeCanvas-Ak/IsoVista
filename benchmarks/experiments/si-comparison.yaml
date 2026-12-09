@@ -1,0 +1,15 @@
+schema_version: 1
+image: isovista:matrix
+budget:
+  timeout_ms: 240000
+  memory_mib: 2048
+  cpus: 1
+repeats: 3
+checkers: [PolySI, SMT_SI, Viper]
+cases:
+  - id: si-valid
+    history: benchmarks/regression/si-valid-accept/history.txt
+    expected: accept
+  - id: si-dgraph
+    history: benchmarks/regression/si-dgraph-reject/history.txt
+    expected: reject

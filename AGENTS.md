@@ -17,7 +17,7 @@
 | 历史格式与样例 | ROADMAP 的「代码地图」；目标设计再看 `docs/plans/02-benchmark-suite.md` | `history/**`、`examples/histories/` |
 | 后端、运行队列或 API | ROADMAP 的「FastAPI 与 Vue 契约」 | `backend/main.py`、`frontend/src/api/` |
 | 前端展示 | `docs/plans/08-visualization.md` 及当前组件 | `frontend/src/features/` |
-| 实验与论文图表 | `docs/plans/09-performance-analysis.md`、`docs/plans/10-experiment-automation.md` | 实验配置、结果数据与绘图脚本 |
+| 实验与论文图表 | `docs/run-si-experiment.md`、`docs/plans/09-performance-analysis.md` | `benchmarks/experiments/`、`scripts/experiments/` |
 
 ## 全仓约束
 

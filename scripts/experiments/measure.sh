@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -eu
+
+cg=/sys/fs/cgroup
+if [ -r "$cg/memory.max" ]; then
+    memory=$(cat "$cg/memory.max")
+    swap=$(cat "$cg/memory.swap.max")
+    read -r quota period < "$cg/cpu.max"
+    peak="$cg/memory.peak"
+    oom="$cg/memory.events"
+else
+    memory=$(cat "$cg/memory/memory.limit_in_bytes")
+    memory_and_swap=$(cat "$cg/memory/memory.memsw.limit_in_bytes")
+    swap=$((memory_and_swap - memory))
+    quota=$(cat "$cg/cpu/cpu.cfs_quota_us")
+    period=$(cat "$cg/cpu/cpu.cfs_period_us")
+    peak="$cg/memory/memory.max_usage_in_bytes"
+    oom="$cg/memory/memory.oom_control"
+fi
+
+printf 'memory_bytes=%s\nswap_bytes=%s\ncpu_quota=%s\ncpu_period=%s\n' \
+    "$memory" "$swap" "$quota" "$period" > /job/limits.next
+mv /job/limits.next /job/limits.txt
+if [[ "$memory" != "$3" || "$swap" != 0 || "$quota" == max ]] || (( quota != $1 * period )); then
+    echo "The cgroup does not match the requested experiment budget" >&2
+    exit 1
+fi
+
+status=0
+java "-XX:ActiveProcessorCount=$1" -XX:MaxRAMPercentage=75 -jar "$2" /job/check.properties || status=$?
+if [ -r "$peak" ]; then printf 'peak_bytes=%s\n' "$(cat "$peak")"; fi > /job/usage.next
+awk '$1 == "oom_kill" {print "oom_kill=" $2}' "$oom" >> /job/usage.next
+mv /job/usage.next /job/usage.txt
+exit "$status"
