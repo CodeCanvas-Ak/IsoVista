@@ -41,7 +41,7 @@ Implement the abstract methods:
 - `createVariables`: insert initial keys and values.
 - `dropDatabase`: clean up only objects owned by the test run.
 
-Use `src/main/java/collector/mysql/MySQLCollector.java` as the current reference. Note that existing collectors use the fixed `dbtest` schema and may drop it. Never run them against a database containing user data.
+Use `src/main/java/collector/mysql/MySQLCollector.java` as the reference. Share the lifecycle in `Collector.collectRegisters` and assign SQL to the private `registerTable` in the dedicated `dbtest` namespace. The collector removes the table it created.
 
 ## 3. Extend DBClient only when necessary
 
@@ -50,13 +50,13 @@ Use `src/main/java/collector/mysql/MySQLCollector.java` as the current reference
 Override or extend it when the dialect or operation model differs. A write currently maps to:
 
 ```sql
-UPDATE dbtest.variables SET val = ? WHERE var = ?;
+UPDATE <registerTable> SET val = ? WHERE var = ?;
 ```
 
 A read currently maps to:
 
 ```sql
-SELECT * FROM dbtest.variables WHERE var = ?;
+SELECT val FROM <registerTable> WHERE var = ?;
 ```
 
 The returned value is written back into the history operation. Preserve session order, transaction boundaries, rollback behavior, and actual observed values. Do not fabricate values for failed or empty reads.
@@ -65,7 +65,7 @@ The returned value is written back into the history operation. Preserve session 
 
 - Confirm `db.isolation` maps to the intended JDBC isolation constant and verify the database's actual semantics.
 - Keep JDBC URLs and credentials in local configuration, not in committed examples or generated artifacts.
-- If the UI needs a new database option, update `frontend/src/components/Configuration.vue` as well as the Java collector.
+- If the UI needs a new database option, update `frontend/src/features/configuration/Configuration.vue` as well as the Java collector.
 - Add a Compose file under `scripts/standalone/` only when it provides a reproducible local test service.
 
 ## 5. Validate

@@ -1,6 +1,6 @@
 # How to Implement a New Checker
 
-This guide describes the **current** checker API. Proposed unified result states and cross-checker protocols are maintained in [History Checkers](plans/06-history-checkers.md).
+This guide describes the current checker API. `CheckerRunner` records a result for each check and distinguishes acceptance and rejection from timeout, OOM, error, and an unsupported input model.
 
 ## 1. Implement the interface
 
@@ -18,7 +18,7 @@ public class ExampleChecker implements Checker<Long, Long> {
 
 `Main` discovers the implementation through reflection and constructs it with the current `Properties` object.
 
-## 2. Implement the three methods
+## 2. Implement the verification hooks
 
 ### `verify`
 
@@ -42,7 +42,7 @@ void outputDotFile(String path);
 
 After a violation, write the counterexample graph to the supplied path. The backend parses DOT with pydot, and `BugView.vue` consumes the resulting nodes and edges. Preserve the attributes expected by `GET /view/{bug_id}`, including node/edge IDs, labels, `ops`, `relate_to`, `style`, and `in_cycle` where applicable. Optional attributes may be absent—for example, a single-transaction node has no `relate_to`—and the API will return empty values instead of failing the whole view.
 
-DOT output is optional: throw the project's `NotImplementedException` when the checker cannot produce a meaningful graph. `Main` will still archive the original bug history and continue the run. A missing or unparsable graph is shown as an empty graph with an explanation; it must not be replaced with a fabricated DOT file.
+Declare the supported input model with `supportsHistoryType`. For counterexamples, implement `counterexampleFormat` and `outputCounterexample` when the format differs from the default DOT hook. Choose `none` or throw the project's `NotImplementedException` when no graph is available. The runner still archives the history.
 
 If SI or SER explanation utilities apply, see the existing `AnomalyInterpreter` usage under `src/main/java/checker/`. Validate both graph syntax and the Web view; generating a DOT file alone is not enough.
 
@@ -61,9 +61,9 @@ Do not report missing measurements as zero. Keep total runtime, stage timing, an
 
 ## 3. Register the configuration
 
-Add an unambiguous `checker.isolation` entry in `util/ConfigParser.java`, mapping the configuration value to the checker `NAME` and the intended `IsolationLevel`. Review the existing mappings instead of copying them blindly; the current Elle TCC enum mapping is already listed as a risk in `ROADMAP.md`.
+Add an unambiguous `checker.isolation` entry in `util/ConfigParser.java`, mapping the configuration value to the checker `NAME` and the intended `IsolationLevel`. See the current mappings in [ROADMAP](../ROADMAP.md).
 
-If the checker should be selectable in the UI, update `frontend/src/components/Configuration.vue` and verify the submitted configuration against the Java parser.
+If the checker should be selectable in the UI, update `frontend/src/features/configuration/Configuration.vue` and verify the submitted configuration against the Java parser.
 
 ## 4. Add regression coverage
 

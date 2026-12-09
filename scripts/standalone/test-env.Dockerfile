@@ -1,6 +1,7 @@
+ARG ISOVISTA_IMAGE=isovista:local
 FROM maven:3.9.11-eclipse-temurin-11 AS maven
 
-FROM isovista:local
+FROM ${ISOVISTA_IMAGE}
 
 COPY --from=maven /usr/share/maven /opt/maven
 

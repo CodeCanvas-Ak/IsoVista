@@ -26,7 +26,7 @@ jobs:
           cache: maven
       # The full solver suite additionally requires a compatible native MonoSAT runtime.
       - name: Run isolated Java regressions
-        run: mvn -B -Dtest=MainTest,HistoryLoaderSerializerTest,ElleTest,RuntimeDataSerializerTest test
+        run: mvn -B -Dtest=MainTest,HistoryLoaderSerializerTest,ElleTest,ViperTest,CheckerRunnerTest,RegisterCollectorTest,ConfigParserTest,RuntimeDataSerializerTest,HistoryFingerprintTest test
       - name: Package the shaded JAR
         run: mvn -B -DskipTests package
 
@@ -57,7 +57,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked dependencies

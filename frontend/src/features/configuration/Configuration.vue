@@ -1,13 +1,13 @@
 <script lang="ts" setup>
-import {reactive, ref, onMounted} from "vue"
+import {computed, reactive, ref, onMounted} from "vue"
 import type {UploadProps, UploadUserFile} from "element-plus"
 import {ElMessage, ElMessageBox} from "element-plus"
-import {get_current_run_id, run} from "@/api/api"
+import {run} from "@/api/api"
 import {InfoFilled, ArrowDown} from "@element-plus/icons-vue"
 import {useRouter} from "vue-router";
 
 
-const backendUrl = ref(import.meta.env.VITE_BACKEND_URL);
+const uploadUrl = new URL('upload/', import.meta.env.VITE_BACKEND_URL).href;
 
 const router = useRouter();
 
@@ -27,13 +27,13 @@ const defaultOption = {
   workload_variable: '',
   workload_distribution: 'UNIFORM',
   workload_skipgeneration: false,
-  history_path: 'user_history.txt',
   history_type: 'text',
   checker_isolation: ['SNAPSHOT_ISOLATION'],
   profiler_enable: true
 }
 
 const testingOption = reactive(JSON.parse(JSON.stringify(defaultOption)));
+const submitting = ref(false);
 
 const savedOptions = reactive([]);
 
@@ -90,6 +90,12 @@ const hasWrongInput = reactive({
 })
 
 async function handleSubmit() {
+  if (submitting.value) {
+    return;
+  }
+  if (testingOption.workload_skipgeneration && !uploadId.value) {
+    return ElMessage.warning('Upload a history file and wait for it to finish.');
+  }
   // check input validation
   const hasTrue = Object.values(hasWrongInput).some(value => value === true);
   if (hasTrue) {
@@ -118,14 +124,15 @@ async function handleSubmit() {
   }
 
   // if using elle to check rw history
-  if (testingOption.history_type === 'text' && testingOption.checker_isolation.includes('ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY')) {
+  const historyType = testingOption.workload_skipgeneration ? testingOption.history_type : 'text';
+  if (historyType === 'text' && testingOption.checker_isolation.includes('ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY')) {
     return ElMessage({
       message: 'Transactional Causal Consistency(Elle) can only check list-append history',
       type: 'warning'
     })
   }
   // if using viper to check list-append history
-  if (testingOption.history_type === 'elle' && testingOption.checker_isolation.includes('VIPER_SNAPSHOT_ISOLATION')) {
+  if (historyType === 'elle' && testingOption.checker_isolation.includes('VIPER_SNAPSHOT_ISOLATION')) {
     return ElMessage({
       message: 'Snapshot Isolation(Viper) can only check read-write register history',
       type: 'warning'
@@ -133,6 +140,7 @@ async function handleSubmit() {
   }
 
   testingOption.db_url = testingOption.db_url.trim()
+  testingOption.workload_variable = ''
   for (const key in testingOption) {
     if (!testingOption.hasOwnProperty(key) || !key.startsWith("workload_")) {
       continue;
@@ -144,7 +152,20 @@ async function handleSubmit() {
       }
     }
   }
-  console.log(testingOption)
+  submitting.value = true;
+  try {
+    await run({
+      ...testingOption,
+      history_type: historyType,
+      ...(testingOption.workload_skipgeneration ? {upload_id: uploadId.value} : {}),
+    });
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || 'The run could not be queued.');
+    return;
+  } finally {
+    submitting.value = false;
+  }
+
   // save current config
   const optionToSave = sanitizedOption(testingOption)
   let optionsArray = JSON.parse(localStorage.getItem('savedOptions') || '[]');
@@ -155,19 +176,18 @@ async function handleSubmit() {
     loadSavedOptions();
   }
 
-  run(testingOption).then(res => {
-    console.log(res)
-    ElMessage({
-      message: 'Add to run queue successfully',
-      type: 'success',
-    })
-    router.push('/runs')
-  })
+  ElMessage.success('Run queued');
+  router.push('/runs');
 }
 
 function sanitizedOption(option) {
   const copy = JSON.parse(JSON.stringify(option))
   copy.db_password = ''
+  copy.db_url = (copy.db_url || '')
+      .replace(/(\/\/[^\s/:@]+:)[^\s/@]+@/g, '$1<redacted>@')
+      .replace(/([?;&](?:password|pwd|pass|token|access_token|secret)=)[^&#;]*/gi, '$1<redacted>')
+  delete copy.history_path
+  delete copy.upload_id
   return copy
 }
 
@@ -202,16 +222,12 @@ onMounted(() => {
 })
 
 const fileList = ref<UploadUserFile[]>([])
-const handleFileChange = () => {
-  console.log(testingOption.workload_skipgeneration);
-}
-const handleRemove: UploadProps['onRemove'] = () => {
-  testingOption.workload_skipgeneration = false
-}
+const uploadId = computed(() => {
+  const uploadedFile = fileList.value.find(file => file.status === 'success');
+  return (uploadedFile?.response as {upload_id?: string} | undefined)?.upload_id;
+});
 
-const handlePreview: UploadProps['onPreview'] = (uploadFile) => {
-  console.log(uploadFile)
-}
+const handleUploadError: UploadProps['onError'] = () => ElMessage.error('History upload failed.')
 
 const handleExceed: UploadProps['onExceed'] = (files, uploadFiles) => {
   ElMessage.warning(
@@ -591,14 +607,11 @@ async function handleReadChange(value) {
                 <el-upload
                     v-model:file-list="fileList"
                     class="upload-demo"
-                    :action="backendUrl + 'upload'"
-                    multiple
+                    :action="uploadUrl"
                     :limit="1"
-                    :on-preview="handlePreview"
-                    :on-remove="handleRemove"
+                    :on-error="handleUploadError"
                     :before-remove="beforeRemove"
                     :on-exceed="handleExceed"
-                    @change="handleFileChange"
                     v-if="testingOption.workload_skipgeneration"
                 >
                   <el-button type="primary">Upload</el-button>
@@ -670,7 +683,7 @@ async function handleReadChange(value) {
 <!--          </el-card>-->
         </el-col>
       </el-row>
-      <el-button size="large" type="primary" @click="handleSubmit()">Start</el-button>
+      <el-button size="large" type="primary" :loading="submitting" @click="handleSubmit()">Start</el-button>
       <el-button size="large" @click="clearStorage(); loadSetting('default')" type="success">
         Clear
       </el-button>

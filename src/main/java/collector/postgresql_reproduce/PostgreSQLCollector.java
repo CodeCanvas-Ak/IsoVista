@@ -4,12 +4,7 @@ import collector.Collector;
 import history.History;
 import lombok.SneakyThrows;
 
-import java.sql.Statement;
-import java.util.ArrayList;
 import java.util.Properties;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class PostgreSQLCollector extends Collector<Long, Long> {
     public static final String NAME = "POSTGRES";
@@ -28,51 +23,22 @@ public class PostgreSQLCollector extends Collector<Long, Long> {
     }
 
     @Override
-    @SneakyThrows
     public History<Long, Long> collect(History<Long, Long> history) {
-        createTable();
-        createVariables(nKey);
-        ExecutorService executor = Executors.newFixedThreadPool(history.getSessions().size());
-        var todo = new ArrayList<Callable<Void>>();
-        history.getSessions().values().forEach(session -> {
-            Callable<Void> task = () -> {
-                var node = new PostgreSQLClient(url, username, password);
-                node.execSession(session, isolation);
-                node.close();
-                session.getTransactions().removeIf((txn) -> !txn.isSuccess());
-                return null;
-            };
-            todo.add(task);
-        });
-        executor.invokeAll(todo);
-        dropDatabase();
-        history.getSessions().values().forEach(session -> session.getTransactions().removeIf(txn -> !txn.isSuccess()));
-        history.getSessions().entrySet().removeIf(entry -> entry.getValue().getTransactions().isEmpty());
-        history.getTransactions().entrySet().removeIf((entry) -> !entry.getValue().isSuccess());
-        history.addInitSession();
-        return history;
+        return collectRegisters(history, () -> new PostgreSQLClient(url, username, password, registerTable));
     }
 
     @Override
-    @SneakyThrows
     protected void createTable() {
-        var statement = connection.createStatement();
-        // create database if not exists
-        statement.executeUpdate("CREATE SCHEMA IF NOT EXISTS dbtest");
-        statement.executeUpdate("DROP TABLE IF EXISTS dbtest.variables");
-        statement.executeUpdate("CREATE TABLE IF NOT EXISTS dbtest.variables (var INT PRIMARY KEY, val INT)");
+        createRegisterTable("SCHEMA", "var INT PRIMARY KEY, val INT");
     }
 
     @Override
-    @SneakyThrows
     protected void createVariables(long nKey) {
-        // Instead of INSERT at the beginning, use INSERT ON CONFLICT DO UPDATE in execSession.
+        // This workload uses upserts instead of pre-populated registers.
     }
 
     @Override
-    @SneakyThrows
     protected void dropDatabase() {
-        Statement statement = connection.createStatement();
-        statement.executeUpdate("DROP SCHEMA dbtest CASCADE");
+        dropRegisterTable();
     }
 }

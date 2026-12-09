@@ -1,6 +1,7 @@
 <script setup>
 import {onMounted, ref} from "vue"
 import {download_bug, get_bug_list, change_bug_tag} from "@/api/api.js";
+import {saveDownload} from "@/utils/download.js";
 import { useRouter } from 'vue-router'
 
 const router = useRouter()
@@ -13,6 +14,7 @@ async function get_bugs() {
     for (let i = 0; i < res.data.length; i++) {
       tableData.value.push({
         id: res.data[i].bug_id,
+        uid: res.data[i].bug_uid ?? res.data[i].bug_id,
         tagName: res.data[i].tag_name,
         tagType: res.data[i].tag_type,
         dbType: res.data[i].db_type,
@@ -27,24 +29,12 @@ async function get_bugs() {
 }
 
 function handleView(row){
-  router.push("/bug_view/" + row.id)
+  router.push("/bug_view/" + encodeURIComponent(row.uid))
 }
 
 function handleDownload(row) {
-  console.log(row.id)
-  download_bug(row.id).then(res => {
-
-    const { data, headers } = res
-    const blob = new Blob([data], {type: headers['content-type']})
-    let dom = document.createElement('a')
-    let url = window.URL.createObjectURL(blob)
-    dom.href = url
-    dom.download = `bug-${row.id}.zip`
-    dom.style.display = 'none'
-    document.body.appendChild(dom)
-    dom.click()
-    dom.parentNode.removeChild(dom)
-    window.URL.revokeObjectURL(url)
+  download_bug(row.uid).then(res => {
+    saveDownload(res, `bug-${row.id}.zip`)
   })
 }
 
@@ -63,7 +53,7 @@ const tagNameType = [
 
 const handleChangeTag = (row, tagName, tagType) => {
   console.log(row, tagName, tagType)
-  change_bug_tag(row.id, tagName, tagType).then(res => {
+  change_bug_tag(row.uid, tagName, tagType).then(res => {
     row.tagName = tagName
     row.tagType = tagType
   })
@@ -80,7 +70,7 @@ const handleChangeTag = (row, tagName, tagType) => {
 
     <el-main>
       <el-scrollbar>
-        <el-table :data="tableData"
+        <el-table :data="tableData" row-key="uid"
                   :default-sort="{ prop: 'id', order: 'ascending' }"
                   stripe
                   >

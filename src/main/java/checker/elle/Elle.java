@@ -8,11 +8,14 @@ import history.loader.ElleHistoryLoader;
 import history.serializer.ElleHistorySerializer;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.io.FileUtils;
 import util.RuntimeInfoRecorder;
+import util.RuntimePaths;
 import util.utils;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -28,13 +31,14 @@ import static util.Profiler.updateMemory;
 @Slf4j
 public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
     public static final String NAME = "ELLE_TCC";
-    private static final String ELLE_CLI_PATH = "./third_party/elle-cli-0.1.7-standalone.jar";
+    private static final String ELLE_CLI_PATH = "third_party/elle-cli-0.1.7-standalone.jar";
     private static final String MODEL = "list-append";
     private static final String CONSISTENCY_MODEL = "causal-cerone";
-    private static final String PLOT_DIRECTORY = "./elle_tmp/plots";
     private static volatile Boolean graphvizAvailable;
     private final Properties config;
     private Map<String, Long> stageTime;
+    private Path plotDirectory;
+    private List<byte[]> counterexamples = List.of();
 
     public Elle(Properties config) {
         this.config = config;
@@ -104,10 +108,10 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
 
     Process startProcess(String path) throws java.io.IOException {
         // java -jar target/elle-cli-0.1.7-standalone.jar --model list-append --consistency-models causal-cerone histories/elle/list-append-gh-30.edn
-        List<String> command = new java.util.ArrayList<>(List.of("java", "-jar", ELLE_CLI_PATH, "--model", MODEL,
+        List<String> command = new java.util.ArrayList<>(List.of("java", "-jar", RuntimePaths.resolve(ELLE_CLI_PATH).toString(), "--model", MODEL,
                 "--consistency-models", CONSISTENCY_MODEL, "--cycle-search-timeout", "10000000"));
-        if (plottingEnabled()) {
-            command.addAll(List.of("--directory", PLOT_DIRECTORY, "--plot-format", "svg"));
+        if (plotDirectory != null) {
+            command.addAll(List.of("--directory", plotDirectory.toString(), "--plot-format", "svg"));
         }
         command.add(path);
         ProcessBuilder pb = new ProcessBuilder(command);
@@ -174,16 +178,38 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
     public boolean verify(History<VarType, ValType> history) {
         var historyType = config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE);
         var skipGeneration = Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION, "false"));
-        preparePlotDirectory();
-        if ("elle".equalsIgnoreCase(historyType) && skipGeneration) {            return runJar(config.getProperty(Config.HISTORY_PATH));
-        }
-
-        Path tempHistory = Files.createTempFile("isovista-", ".edn");
+        stageTime = null;
+        counterexamples = List.of();
+        plotDirectory = plottingEnabled()
+                ? Files.createTempDirectory(Files.createDirectories(Path.of("elle_tmp")), "check-") : null;
         try {
-            new ElleHistorySerializer().serializeHistory((History<Integer, ElleHistoryLoader.ElleValue>) history, tempHistory.toString());
-            return runJar(tempHistory.toString());
+            boolean accepted;
+            if ("elle".equalsIgnoreCase(historyType) && skipGeneration) {
+                accepted = runJar(config.getProperty(Config.HISTORY_PATH));
+            } else {
+                Path tempHistory = Files.createTempFile("isovista-", ".edn");
+                try {
+                    new ElleHistorySerializer().serializeHistory(
+                            (History<Integer, ElleHistoryLoader.ElleValue>) history, tempHistory.toString());
+                    accepted = runJar(tempHistory.toString());
+                } finally {
+                    Files.deleteIfExists(tempHistory);
+                }
+            }
+            if (!accepted && plotDirectory != null) {
+                counterexamples = readPlots(plotDirectory);
+            }
+            return accepted;
         } finally {
-            Files.deleteIfExists(tempHistory);
+            if (plotDirectory != null) {
+                try {
+                    FileUtils.deleteDirectory(plotDirectory.toFile());
+                } catch (IOException e) {
+                    log.warn("Cannot clean up Elle work directory", e);
+                } finally {
+                    plotDirectory = null;
+                }
+            }
         }
     }
 
@@ -201,18 +227,17 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
         return "elle".equalsIgnoreCase(historyType);
     }
 
-    @SneakyThrows
-    private void preparePlotDirectory() {
-        if (!plottingEnabled()) {
-            return;
-        }
-        Path plotDirectory = Path.of(PLOT_DIRECTORY);
-        Files.createDirectories(plotDirectory);
-        try (var plots = Files.list(plotDirectory)) {
-            for (Path plot : plots.collect(java.util.stream.Collectors.toList())) {
-                Files.deleteIfExists(plot);
+    private static List<byte[]> readPlots(Path directory) {
+        var contents = new java.util.ArrayList<byte[]>();
+        try (var files = Files.walk(directory)) {
+            for (Path file : files.filter(Files::isRegularFile).filter(path -> path.toString().endsWith(".svg"))
+                    .sorted().collect(java.util.stream.Collectors.toList())) {
+                contents.add(Files.readAllBytes(file));
             }
+        } catch (IOException e) {
+            log.warn("Cannot read Elle counterexample plots", e);
         }
+        return contents;
     }
 
     @Override
@@ -221,23 +246,13 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
         if (!plottingEnabled()) {
             throw new IllegalStateException("Elle plotting is disabled: graphviz is missing or checker.elle_plot is false");
         }
-        Path plotDirectory = Path.of(PLOT_DIRECTORY);
-        if (!Files.isDirectory(plotDirectory)) {
-            throw new IllegalStateException("Elle-cli did not create a plot directory");
-        }
-        List<Path> plots;
-        try (var files = Files.list(plotDirectory)) {
-            plots = files.filter(path -> path.toString().endsWith(".svg")).sorted()
-                    .collect(java.util.stream.Collectors.toList());
-        }
-        if (plots.isEmpty()) {
+        if (counterexamples.isEmpty()) {
             throw new IllegalStateException("Elle-cli did not render an SCC plot");
         }
         Path targetDirectory = Path.of(directory);
         Files.createDirectories(targetDirectory);
-        for (int index = 0; index < plots.size(); index++) {
-            Files.copy(plots.get(index), targetDirectory.resolve(String.format("conflict-%d.svg", index)),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        for (int index = 0; index < counterexamples.size(); index++) {
+            Files.write(targetDirectory.resolve(String.format("conflict-%d.svg", index)), counterexamples.get(index));
         }
     }
 

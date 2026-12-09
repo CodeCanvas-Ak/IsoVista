@@ -40,6 +40,13 @@ public class RuntimeStageRecorder {
 
     @SneakyThrows
     public static void close() {
-        csvWriter.close();
+        if (csvWriter != null) {
+            try {
+                csvWriter.close();
+            } finally {
+                csvWriter = null;
+                prevStage = null;
+            }
+        }
     }
 }

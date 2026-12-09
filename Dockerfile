@@ -1,63 +1,51 @@
-FROM maven:3.8.4-openjdk-11-slim AS build_jar
-
+FROM maven:3.9.11-eclipse-temurin-11 AS build_jar
 WORKDIR /jar
-COPY . .
-RUN mvn -DskipTests package
+COPY pom.xml .
+COPY src ./src
+RUN --mount=type=cache,target=/root/.m2 mvn -B -DskipTests package
 
-
-FROM ubuntu:22.04
-
-# Recorded in every run.json; pass the commit to make artifacts traceable:
-# docker build --build-arg ISOVISTA_COMMIT=$(git rev-parse HEAD) -t isovista .
-ARG ISOVISTA_COMMIT=unknown
-ENV ISOVISTA_COMMIT=${ISOVISTA_COMMIT}
-
-WORKDIR /app
-SHELL ["/bin/bash", "-c"]
-
-# copy shared libraries
-COPY src/main/resources/lib* /lib/x86_64-linux-gnu/
-RUN ln -s /lib/x86_64-linux-gnu/libmonosat.so /lib/x86_64-linux-gnu/liblibmonosat.so
-
-RUN apt update
-RUN apt install -y python3 python3-pip curl openjdk-11-jdk libgmp-dev libboost-log-dev graphviz
-
-# install Viper dependencies
-COPY third_party ./third_party
-RUN pip install --no-cache-dir --upgrade -U -r ./third_party/Viper/src/docker/requirements.txt
-
-# install MonoSAT
-WORKDIR third_party/monosat
-RUN apt install -y git g++ openjdk-11-jdk cmake libgmp-dev zlib1g-dev
-ENV JAVA_HOME=/usr/lib/jvm/java-11-openjdk
-RUN cmake -DJAVA=ON -DPYTHON=ON .
-RUN make && make install
-
-WORKDIR /app
-
-# install backend dependencies
-COPY backend/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir --upgrade -U -r ./requirements.txt
-COPY --from=build_jar /jar/target/*.jar ./
-COPY backend .
-
-# use nvm to install node and npm
-RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.5/install.sh | bash
-ENV NODE_VERSION=20.10.0
-ENV NVM_DIR=/root/.nvm
-RUN . "$NVM_DIR/nvm.sh" && nvm install ${NODE_VERSION}
-RUN . "$NVM_DIR/nvm.sh" && nvm use v${NODE_VERSION}
-RUN . "$NVM_DIR/nvm.sh" && nvm alias default v${NODE_VERSION}
-ENV PATH="/root/.nvm/versions/node/v${NODE_VERSION}/bin/:${PATH}"
-
-RUN npm install -g http-server
+FROM node:24.15.0-bookworm-slim AS build_frontend
+WORKDIR /web
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend .
 RUN npm run build
-EXPOSE 8080
-EXPOSE 8000
-COPY ./run.sh .
-RUN chmod +x ./run.sh
-RUN mkdir result
-CMD "./run.sh"
+
+FROM ubuntu:22.04 AS runtime_dependencies
+ENV JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates cmake g++ graphviz libboost-log-dev libgmp-dev make \
+    openjdk-11-jdk-headless python3 python3-pip zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY src/main/resources/lib* /lib/x86_64-linux-gnu/
+RUN ln -s /lib/x86_64-linux-gnu/libmonosat.so /lib/x86_64-linux-gnu/liblibmonosat.so
+
+COPY third_party ./third_party
+# Java checkers use the bundled JNI library. Build the Python binding used by Viper.
+RUN cmake -S third_party/monosat -B /tmp/monosat-build -DPYTHON=ON -DBUILD_STATIC=OFF -DSHOW_GIT_VERSION=OFF \
+    && cmake --build /tmp/monosat-build --parallel 2 \
+    && cmake --install /tmp/monosat-build \
+    && rm -rf /tmp/monosat-build
+
+RUN apt-get update && apt-get install -y --no-install-recommends procps \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY backend/requirements.txt /tmp/backend-requirements.txt
+RUN pip install --no-cache-dir -r third_party/Viper/src/docker/requirements.txt -r /tmp/backend-requirements.txt
+
+FROM runtime_dependencies
+ARG ISOVISTA_COMMIT=unknown
+ENV ISOVISTA_COMMIT=${ISOVISTA_COMMIT}
+
+COPY --from=build_jar /jar/target/DBTest-1.0-SNAPSHOT-shaded.jar ./
+COPY --from=build_frontend /web/dist ./dist
+COPY backend ./backend
+COPY examples/histories ./examples/histories
+COPY benchmarks/regression ./benchmarks/regression
+COPY run.sh .
+RUN chmod +x run.sh
+EXPOSE 8080 8000
+CMD ["./run.sh"]

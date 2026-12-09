@@ -10,9 +10,11 @@ import org.yaml.snakeyaml.Yaml;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,8 +27,6 @@ import java.util.stream.Collectors;
 @Slf4j
 @Data
 public class RuntimeDataSerializer {
-    static RuntimeDataSerializer instance;
-
     private static final Pattern SAFE_RUN_ID = Pattern.compile("[A-Za-z0-9._-]{1,128}");
 
     private final Path outputPath;
@@ -45,17 +45,14 @@ public class RuntimeDataSerializer {
      */
     @SneakyThrows
     public static synchronized RuntimeDataSerializer getInstance(String dirPath, String runId) {
-        if (instance == null) {
-            var currentTimestamp = System.currentTimeMillis();
-            var subDirPath = resolveRunDirectoryName(runId, currentTimestamp);
-            var outputPath = Paths.get(dirPath, subDirPath);
-
-            Files.createDirectories(outputPath);
-            log.info("Successfully created dir {}", outputPath);
-
-            instance = new RuntimeDataSerializer(outputPath, currentTimestamp, subDirPath);
+        var currentTimestamp = System.currentTimeMillis();
+        var subDirPath = resolveRunDirectoryName(runId, currentTimestamp);
+        var outputPath = Paths.get(dirPath, subDirPath);
+        Files.createDirectories(outputPath);
+        if (Files.exists(outputPath.resolve("metadata.json"))) {
+            throw new IOException("Run already archived: " + outputPath);
         }
-        return instance;
+        return new RuntimeDataSerializer(outputPath, currentTimestamp, subDirPath);
     }
 
     static String resolveRunDirectoryName(String runId, long timestamp) {
@@ -130,10 +127,6 @@ public class RuntimeDataSerializer {
         var objectMapper = new ObjectMapper();
         var json = objectMapper.writeValueAsString(outputMap);
 
-        log.info("{}", json);
-        var metadataPath = Paths.get(outputPath.toString(), "metadata.json");
-        Files.writeString(metadataPath, json);
-
         // checker results in the unified schema
         if (checkerResults != null && !checkerResults.isEmpty()) {
             var yaml = new Yaml();
@@ -147,12 +140,35 @@ public class RuntimeDataSerializer {
             if (runRecord.getRunId() == null || runRecord.getRunId().isBlank()) {
                 runRecord.setRunId(runId);
             }
-            runRecord.setArtifacts(listArtifacts(outputPath));
+            var artifacts = listArtifacts(outputPath);
+            if (!artifacts.contains("metadata.json")) {
+                artifacts.add("metadata.json");
+                artifacts.sort(String::compareTo);
+            }
+            runRecord.setArtifacts(artifacts);
             if (runRecord.getEndedAt() == null) {
                 runRecord.setEndedAt(Instant.now().toString());
             }
             Files.writeString(outputPath.resolve("run.json"), objectMapper.writerWithDefaultPrettyPrinter()
                     .writeValueAsString(runRecord));
+        }
+
+        publishMetadata(json);
+        log.info("{}", json);
+    }
+
+    private void publishMetadata(String json) throws IOException {
+        Path metadata = outputPath.resolve("metadata.json");
+        Path staging = Files.createTempFile(outputPath, "metadata-", ".tmp");
+        try {
+            Files.writeString(staging, json);
+            try {
+                Files.move(staging, metadata, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(staging, metadata, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(staging);
         }
     }
 

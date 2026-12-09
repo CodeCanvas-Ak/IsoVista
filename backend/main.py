@@ -3,13 +3,15 @@ import json
 import os
 import queue
 import re
+import shutil
+import signal
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
-import zipfile
 from dataclasses import dataclass, field
+from itertools import count
 from pathlib import Path
 from typing import Any, Optional
 
@@ -21,7 +23,20 @@ from fastapi import File, UploadFile
 from starlette.background import BackgroundTask
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-import shutil
+from starlette.concurrency import run_in_threadpool
+
+if __package__:
+    from .result_store import Bug, BugStore, Run, RunStore, load_run_metadata, write_json
+    from .run_inputs import (
+        HISTORY_EXTENSIONS, file_sha256, find_upload, normalize_options,
+        packaged_history, property_value, save_upload,
+    )
+else:
+    from result_store import Bug, BugStore, Run, RunStore, load_run_metadata, write_json
+    from run_inputs import (
+        HISTORY_EXTENSIONS, file_sha256, find_upload, normalize_options,
+        packaged_history, property_value, save_upload,
+    )
 
 
 app = FastAPI()
@@ -41,220 +56,9 @@ dbtest_path = "DBTest-1.0-SNAPSHOT-shaded.jar"
 config_path = "config.properties"
 result_path = "result"
 current_path = "current"
-current_log_path = os.path.join(current_path, "output.log")
 # Every run gets its own working directory, so parallel runs cannot overwrite each other's
 # config.properties, current/ log or result directory.
 workspace_path = "workspaces"
-
-
-class Bug:
-    """
-    Initializes the object with the given parameters.
-    Args:
-        bug_id (int): The ID of the bug.
-        db_type (str): The type of the database.
-        db_isolation (str): The isolation level of the database.
-        checker_isolation (str): The isolation level of the checker.
-        timestamp (int): The timestamp of the bug.
-        bug_dir (str): The directory of the bug.
-        config_path (str): The path of the config file.
-        metadata_path (str): The path of the metadata file.
-        log_path (str): The path of the log file.
-    Returns:
-        None
-    """
-
-    def __init__(self, bug_id, db_type, db_isolation, checker_isolation, timestamp, bug_dir, config_path,
-                 metadata_path, log_path, tag_name, tag_type):
-        self.bug_id = bug_id
-        self.db_type = db_type
-        self.db_isolation = db_isolation
-        self.checker_isolation = checker_isolation
-        self.timestamp = timestamp
-        self.bug_dir = bug_dir
-        self.dot_path = os.path.join(bug_dir, "conflict.dot")
-        self.config_path = config_path
-        self.metadata_path = metadata_path
-        self.log_path = log_path
-        self.tag_name = tag_name
-        self.tag_type = tag_type
-
-    def counterexample_path(self):
-        """Path of the archived counterexample: DOT graph, or an SVG plot for checkers that
-        only render one. Returns None when the checker does not provide a counterexample."""
-        if os.path.isfile(self.dot_path):
-            return self.dot_path
-        if not os.path.isdir(self.bug_dir):
-            return None
-        plots = sorted(
-            name for name in os.listdir(self.bug_dir)
-            if name.startswith("conflict-") and name.endswith(".svg")
-        )
-        return os.path.join(self.bug_dir, plots[0]) if plots else None
-
-    def zip(self, filename):
-        file_paths = [self.config_path, self.metadata_path, self.log_path]
-        for file in os.listdir(self.bug_dir):
-            file_paths.append(os.path.join(self.bug_dir, file))
-        with zipfile.ZipFile(filename, "w") as zip_file:
-            for file_path in file_paths:
-                file_name = os.path.basename(file_path)
-                zip_file.write(file_path, arcname=file_name)
-
-
-REQUIRED_METADATA_FIELDS = {
-    "db_type", "db_isolation", "checker_isolation", "timestamp", "history_count", "bug_count"
-}
-
-
-def load_run_metadata(metadata_path):
-    if not os.path.isfile(metadata_path):
-        return None
-    try:
-        with open(metadata_path, encoding="utf-8") as f:
-            metadata = json.load(f)
-    except (OSError, json.JSONDecodeError) as error:
-        print(f"Skip invalid run metadata {metadata_path}: {error}")
-        return None
-    if not isinstance(metadata, dict):
-        print(f"Skip invalid run metadata {metadata_path}: expected a JSON object")
-        return None
-    missing_fields = REQUIRED_METADATA_FIELDS - metadata.keys()
-    if missing_fields:
-        print(f"Skip incomplete run metadata {metadata_path}: missing {sorted(missing_fields)}")
-        return None
-    return metadata
-
-
-def load_bug_metadata(bug_dir):
-    """Optional per-bug attribution written by the Java runner; older runs have none."""
-    path = os.path.join(bug_dir, "bug.json")
-    if not os.path.isfile(path):
-        return {}
-    try:
-        with open(path, encoding="utf-8") as f:
-            metadata = json.load(f)
-    except (OSError, json.JSONDecodeError) as error:
-        print(f"Skip invalid bug metadata {path}: {error}")
-        return {}
-    return metadata if isinstance(metadata, dict) else {}
-
-
-class BugStore:
-    def __init__(self, directory):
-        if not os.path.exists(directory):
-            os.makedirs(directory)
-        self.directory = directory
-        self.bug_count = 0
-        self.hist_count = 0
-        self.bug_map = {}
-
-    def scan(self):
-        bug_list = []
-        bug_count = 0
-        hist_count = 0
-        for run_dir in os.listdir(self.directory):
-            if not run_dir.startswith("run_"):
-                continue
-            metadata_path = os.path.join(self.directory, run_dir, "metadata.json")
-            config_path = os.path.join(self.directory, run_dir, "config.properties")
-            log_path = os.path.join(self.directory, run_dir, "output.log")
-            run_meta = load_run_metadata(metadata_path)
-            if run_meta is None:
-                continue
-            bug_count += run_meta["bug_count"]
-            hist_count += run_meta["history_count"]
-            for bug_dir in os.listdir(os.path.join(self.directory, run_dir)):
-                if not bug_dir.startswith("bug_"):
-                    continue
-                tag_name = run_meta.get("tag_name", "")
-                tag_type = run_meta.get("tag_type", "")
-                bug_path = os.path.join(self.directory, run_dir, bug_dir)
-                bug_meta = load_bug_metadata(bug_path)
-                checker_isolation = bug_meta.get("isolation") or run_meta["checker_isolation"]
-                bug_list.append(Bug(0, run_meta["db_type"], run_meta["db_isolation"],
-                                    checker_isolation, run_meta["timestamp"],
-                                    bug_path,
-                                    config_path, metadata_path, log_path, tag_name, tag_type))
-        bug_list.sort(key=lambda bug: bug.timestamp)
-        for index, bug in enumerate(bug_list):
-            bug.bug_id = index + 1
-        self.bug_count = bug_count
-        self.hist_count = hist_count
-        self.bug_map = {bug.bug_id: bug for bug in bug_list}
-
-    def get(self, bug_id):
-        return self.bug_map[bug_id]
-
-
-class Run:
-    def __init__(self, run_id, db_type, db_isolation, checker_isolation, timestamp, hist_count, bug_count,
-                 dir_path, status="Finished", percentage=100, error='', run_uid=None):
-        self.run_id = run_id
-        self.db_type = db_type
-        self.db_isolation = db_isolation
-        self.checker_isolation = checker_isolation
-        self.timestamp = timestamp
-        self.hist_count = hist_count
-        self.bug_count = bug_count
-        self.dir_path = dir_path
-        self.status = status
-        self.percentage = percentage
-        self.error = error
-        self.run_uid = run_uid or os.path.basename(str(dir_path))
-        self.profile_path_list = glob.glob(os.path.join(dir_path, "*-profile.csv"))
-        runtime_info_path = os.path.join(dir_path, "runtime_info.csv")
-        if os.path.exists(runtime_info_path):
-            self.runtime_info_path = runtime_info_path
-        else:
-            self.runtime_info_path = None
-        runtime_stage_path = os.path.join(dir_path, "runtime_stage.csv")
-        if os.path.exists(runtime_stage_path):
-            self.runtime_stage_path = runtime_stage_path
-        else:
-            self.runtime_stage_path = None
-
-    def zip(self, filename):
-        with zipfile.ZipFile(filename, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for root, dirs, files in os.walk(self.dir_path):
-                for file in files:
-                    file_path = os.path.join(root, file)
-                    zipf.write(file_path, os.path.relpath(file_path, self.dir_path))
-
-
-class RunStore:
-    def __init__(self, directory):
-        if not os.path.exists(directory):
-            os.makedirs(directory)
-        self.directory = directory
-        self.run_count = 0
-        self.run_map = {}
-
-    def scan(self):
-        run_list = []
-        for run_dir in os.listdir(self.directory):
-            if not run_dir.startswith("run_"):
-                continue
-            metadata_path = os.path.join(self.directory, run_dir, "metadata.json")
-            run_meta = load_run_metadata(metadata_path)
-            if run_meta is None:
-                continue
-            run_list.append(Run(0, run_meta["db_type"], run_meta["db_isolation"],
-                                run_meta["checker_isolation"], run_meta["timestamp"],
-                                run_meta["history_count"], run_meta["bug_count"],
-                                os.path.join(self.directory, run_dir),
-                                status=run_meta.get("status", "Finished"),
-                                error=run_meta.get("error", "")))
-        run_list.sort(key=lambda run: run.timestamp)
-        for index, run in enumerate(run_list):
-            run.run_id = index + 1
-        self.run_count = len(run_list)
-        self.run_map = {run.run_id: run for run in run_list}
-
-    def get(self, run_id):
-        if run_id in self.run_map:
-            return self.run_map[run_id]
-        return None
 
 
 bug_store = BugStore(result_path)
@@ -284,15 +88,20 @@ class ActiveRun:
     percentage: float = 0
     error: str = ""
     submitted_at: float = field(default_factory=time.time)
+    submitted_order: int = 0
+    started_order: int = 0
     started_at: float = 0
     ended_at: float = 0
     stop_requested: bool = False
+    finalizing: bool = False
     process: Optional[subprocess.Popen] = None
+    history_input: Optional[Path] = None
 
 
-run_lock = threading.Lock()
+run_lock = threading.RLock()
 active_runs = {}
 run_queue = queue.Queue()
+run_order = count(1)
 
 
 def new_run(config):
@@ -307,6 +116,7 @@ def new_run(config):
 
 def register_run(run):
     with run_lock:
+        run.submitted_order = next(run_order)
         active_runs[run.run_uid] = run
 
 
@@ -317,19 +127,42 @@ def max_parallel_runs():
         return 1
 
 
-def build_config(params):
-    if not isinstance(params, dict) or not params:
-        raise HTTPException(status_code=400, detail="A non-empty configuration object is required")
-    config = ''
-    for key, value in params.items():
-        option = key.replace('_', '.')
-        config += f'{option}={value}\n'
-    return config
+def serialize_config(options):
+    return "".join(f"{key}={property_value(value)}\n" for key, value in options.items())
 
 
 @app.post("/run")
 def run_task(params: Any = Body(None)):
-    run = new_run(build_config(params))
+    try:
+        options = normalize_options(params)
+        upload = params.get("upload_id")
+        if upload is not None or str(options.get("workload.skipgeneration", "")).lower() == "true":
+            if str(options.get("workload.skipgeneration", "")).lower() != "true":
+                raise ValueError("upload_id requires workload_skipgeneration=true")
+            history_type = str(options.get("history.type", "text")).lower()
+            extension = HISTORY_EXTENSIONS.get(history_type)
+            if extension is None:
+                raise ValueError("history_type must be text or elle")
+            options["history.type"] = history_type
+            path = options.pop("history.path", None)
+            source = find_upload(workspace_path, upload) if upload is not None else packaged_history(path, extension)
+        else:
+            source = None
+            options.pop("history.path", None)
+        run = new_run(serialize_config(options))
+        if source is not None:
+            work_dir = Path(run.work_dir)
+            work_dir.mkdir(parents=True)
+            try:
+                run.history_input = work_dir / f"history_input{extension}"
+                shutil.copyfile(source, run.history_input)
+            except OSError:
+                shutil.rmtree(work_dir, ignore_errors=True)
+                raise
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     register_run(run)
     run_queue.put(run)
     return {"run_uid": run.run_uid}
@@ -370,61 +203,64 @@ def java_output_path(result_dir, work_dir):
     return relative
 
 
-def apply_run_paths(config, result_path_root, work_dir, run_uid):
-    """Rewrites the paths a run must not share with other runs.
-
-    The Java CLI resolves every relative path against its working directory, so each run
-    gets its own working directory. Java appends {@code output.run_id} to {@code output.path},
-    therefore the output path is the shared result root and the run id carves out the run
-    directory. A history path that points at an uploaded file in the repository root is made
-    absolute, because the working directory of the run is one level below it.
-    """
-    output_path = java_output_path(result_path_root, work_dir)
-    lines = []
-    for line in config.splitlines():
-        content = line.strip()
-        if not content or content.startswith("#"):
-            continue
-        if content.startswith("output.path=") or content.startswith("output.run_id="):
-            continue
-        if content.startswith("history.path="):
-            value = content[len("history.path="):].strip()
-            if value and not os.path.isabs(value) and os.path.exists(value):
-                content = "history.path=" + os.path.abspath(value)
-        lines.append(content)
-    lines.append(f"output.path={output_path}")
+def apply_run_paths(config, result_path_root, work_dir, run_uid, history_input=None):
+    """Assign the output directory and the immutable upload snapshot."""
+    managed_fields = ("output.path=", "output.run_id=")
+    if history_input is not None:
+        managed_fields += ("history.path=",)
+    lines = [line for line in config.splitlines() if not line.startswith(managed_fields)]
+    output_path = Path(java_output_path(result_path_root, work_dir)).as_posix()
+    lines.append(f"output.path={property_value(output_path)}")
     lines.append(f"output.run_id={run_uid}")
+    if history_input is not None:
+        lines.append(f"history.path={property_value(history_input.resolve().as_posix())}")
     return "\n".join(lines) + "\n"
 
 
 def record_failed_run(run, error, status="Failed"):
-    run_dir = run.result_dir
-    os.makedirs(run_dir, exist_ok=True)
-    with open(os.path.join(run_dir, "config.properties"), 'w', encoding="utf-8") as file:
-        file.write(without_database_password(run.config))
-    log_path = os.path.join(run_dir, "output.log")
-    source_log = os.path.join(run.work_dir, current_path, "output.log")
-    if os.path.isfile(source_log):
+    run_dir = Path(run.result_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    metadata_path = run_dir / "metadata.json"
+    metadata = load_run_metadata(metadata_path)
+    if metadata is None:
+        failed_run = config_to_run(run.config)
+        metadata = {
+            "db_type": failed_run.db_type,
+            "db_isolation": failed_run.db_isolation,
+            "checker_isolation": failed_run.checker_isolation,
+            "timestamp": failed_run.timestamp,
+            "history_count": 0,
+            "bug_count": 0,
+        }
+    metadata.update(status=status, error=str(error), run_id=run.run_uid)
+    if run.history_input is not None and run.history_input.is_file():
+        source_hash = file_sha256(run.history_input)
+        archived = run_dir / f"history_source{run.history_input.suffix}"
+        if not archived.is_file():
+            shutil.copyfile(run.history_input, archived)
+        elif file_sha256(archived) != source_hash:
+            archived = run_dir / run.history_input.name
+            shutil.copyfile(run.history_input, archived)
+        metadata.update(history_source_artifact=archived.name, history_source_sha256=source_hash)
+    manifest_path = run_dir / "run.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(manifest, dict):
+                manifest.update(status=status.lower(), error=str(error))
+                write_json(manifest_path, manifest)
+        except (ValueError, OSError) as manifest_error:
+            print(f"Failed to update interrupted manifest: {manifest_error}")
+    config_file = run_dir / "config.properties"
+    if not config_file.exists():
+        config_file.write_text(without_database_password(run.config), encoding="utf-8")
+    log_path = run_dir / "output.log"
+    source_log = Path(run.work_dir) / current_path / "output.log"
+    if not log_path.is_file() and source_log.is_file():
         shutil.copyfile(source_log, log_path)
-    with open(log_path, 'a', encoding="utf-8") as file:
+    with log_path.open("a", encoding="utf-8") as file:
         file.write(f"\n{status}: {error}\n")
-    if os.path.isfile(os.path.join(run_dir, "metadata.json")):
-        # Java already archived a metadata file; keep the artifact it produced.
-        return
-    failed_run = config_to_run(run.config)
-    metadata = {
-        "db_type": failed_run.db_type,
-        "db_isolation": failed_run.db_isolation,
-        "checker_isolation": failed_run.checker_isolation,
-        "timestamp": failed_run.timestamp,
-        "history_count": 0,
-        "bug_count": 0,
-        "status": status,
-        "error": str(error),
-        "run_id": run.run_uid,
-    }
-    with open(os.path.join(run_dir, "metadata.json"), 'w', encoding="utf-8") as file:
-        json.dump(metadata, file)
+    write_json(metadata_path, metadata)
 
 
 def resolve_jar_path():
@@ -433,50 +269,95 @@ def resolve_jar_path():
     return os.path.abspath(dbtest_path)
 
 
+def verify_archived_run(result_dir, source_input):
+    metadata = load_run_metadata(result_dir / "metadata.json")
+    if metadata is None or metadata.get("status") != "Finished" or metadata.get("run_id") != result_dir.name:
+        raise RuntimeError("Java exited without valid finished run metadata")
+    manifest = json.loads((result_dir / "run.json").read_text(encoding="utf-8"))
+    if manifest.get("run_id") != result_dir.name or manifest.get("status") != "completed":
+        raise RuntimeError("Java exited without a completed manifest for this run")
+    if source_input is not None:
+        archive = result_dir / f"history_source{source_input.suffix}"
+        source_hash = file_sha256(source_input)
+        if (manifest.get("history_path") != archive.name or manifest.get("history_source_sha256") != source_hash
+                or file_sha256(archive) != source_hash):
+            raise RuntimeError("Archived history does not match the pinned input")
+
+
+def refresh_archives(run):
+    with run_lock:
+        excluded = set(active_runs) - {run.run_uid}
+        try:
+            bug_store.scan(excluded)
+            run_store.scan(excluded)
+        finally:
+            active_runs.pop(run.run_uid, None)
+
+
+def terminate_run(process):
+    try:
+        if os.name == "posix" and isinstance(process.pid, int):
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
+    except ProcessLookupError:
+        pass
+
+
 def execute_run(run):
     work_dir = Path(run.work_dir)
     result_dir = Path(run.result_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    result_dir.mkdir(parents=True, exist_ok=True)
-    runtime_config = apply_run_paths(run.config, result_path, run.work_dir, run.run_uid)
-    config_file = work_dir / config_path
-    config_file.write_text(runtime_config, encoding="utf-8")
-    with run_lock:
-        run.status = "Running"
-        run.started_at = time.time()
+    source_input = run.history_input
     try:
+        if run.stop_requested:
+            raise RuntimeError("Run cancelled before launch")
+        work_dir.mkdir(parents=True, exist_ok=True)
+        result_dir.mkdir(parents=True, exist_ok=True)
+        runtime_config = apply_run_paths(run.config, result_path, run.work_dir, run.run_uid, source_input)
+        config_file = work_dir / config_path
+        config_file.write_text(runtime_config, encoding="ascii")
+        with run_lock:
+            if run.stop_requested:
+                raise RuntimeError("Run cancelled before launch")
+            run.status = "Running"
+            run.started_at = time.time()
+            run.started_order = next(run_order)
         print("start running", run.run_uid)
+        environment = os.environ.copy()
+        environment.setdefault("ISOVISTA_ROOT", str(Path.cwd()))
         process = subprocess.Popen(["java", "-jar", resolve_jar_path(), str(config_file.resolve())],
-                                   cwd=str(work_dir))
+                                   cwd=str(work_dir), env=environment, start_new_session=os.name == "posix")
         with run_lock:
             run.process = process
+            if run.stop_requested:
+                terminate_run(process)
         exit_code = process.wait()
+        with run_lock:
+            run.finalizing = True
         if exit_code != 0:
             raise RuntimeError(f"Java process exited with code {exit_code}")
-    except Exception as e:
+        if run.stop_requested:
+            raise RuntimeError("Run stopped")
+        verify_archived_run(result_dir, source_input)
+    except Exception as error:
         status = "Stopped" if run.stop_requested else "Failed"
-        print(f"Run {status.lower()}: {e}")
+        print(f"Run {status.lower()}: {error}")
         with run_lock:
-            run.status = status
-            run.error = str(e)
+            run.finalizing = True
+            run.error = str(error)
         try:
-            record_failed_run(run, e, status)
+            record_failed_run(run, error, status)
         except Exception as record_error:
-            print(f"Failed to record {status.lower()} run: {record_error}")
+            print(f"Failed to archive {status.lower()} run: {record_error}")
     finally:
         with run_lock:
             run.process = None
             run.ended_at = time.time()
-            if run.status == "Running":
-                run.status = "Finished"
         shutil.rmtree(work_dir, ignore_errors=True)
         try:
-            bug_store.scan()
-            run_store.scan()
-        except Exception as e:
-            print(f"Failed to refresh run results: {e}")
-        with run_lock:
-            active_runs.pop(run.run_uid, None)
+            refresh_archives(run)
+        except Exception as error:
+            print(f"Failed to refresh run results: {error}")
 
 
 def run_worker():
@@ -484,6 +365,8 @@ def run_worker():
         run = run_queue.get()
         try:
             execute_run(run)
+        except Exception as error:
+            print(f"Unexpected worker error for {run.run_uid}: {error}")
         finally:
             run_queue.task_done()
 
@@ -499,17 +382,24 @@ for _ in range(max_parallel_runs()):
 @app.put("/stop")
 async def stop_run(run: Optional[str] = None):
     target = active_run(run)
-    if target is None or target.process is None or target.process.poll() is not None:
-        return JSONResponse(status_code=409, content={"message": "No active run"})
     with run_lock:
+        if (target is None or active_runs.get(target.run_uid) is not target
+                or target.finalizing
+                or target.status not in ("Pending", "Running")
+                or (target.process is not None and target.process.poll() is not None)):
+            return JSONResponse(status_code=409, content={"message": "No active run"})
+        if target.process is None and run is None:
+            return JSONResponse(status_code=409, content={"message": "No active process"})
         target.stop_requested = True
-    target.process.terminate()
+        if target.process is not None:
+            terminate_run(target.process)
+        target.status = "Stopping"
     return {"message": "Stop requested", "run_uid": target.run_uid}
 
 
 def config_to_run(config):
-    pattern = r'(db\.type|db\.isolation|checker\.isolation|workload\.history)=(.+)\n'
-    matches = re.findall(pattern, config)
+    pattern = r'^(db\.type|db\.isolation|checker\.isolation|workload\.history)=(.+)$'
+    matches = re.findall(pattern, config, re.MULTILINE)
     result = {}
 
     for match in matches:
@@ -542,6 +432,7 @@ def to_run(record):
     run.error = record.error
     run.dir_path = record.result_dir
     run.run_uid = record.run_uid
+    run.timestamp = int(record.submitted_at * 1000)
     if record.status == "Running":
         run.percentage = get_current_run_percentage(record)
     return run
@@ -562,18 +453,17 @@ def active_run(run_uid=None):
         candidates = [record for record in active_runs.values() if record.status in ("Running", "Pending")]
         if not candidates:
             return None
-        return max(candidates, key=lambda record: (record.started_at, record.submitted_at))
+        return max(candidates, key=lambda record: (record.started_order, record.submitted_order))
 
 
 def current_runs():
     result = []
     with run_lock:
-        records = [record for record in active_runs.values() if record.status in ("Running", "Pending")]
+        records = [record for record in active_runs.values() if record.status in ("Running", "Pending", "Stopping")]
+        archived_ids = list(run_store.run_map)
     for record in records:
         result.append(to_run(record))
-    max_run_id = 0
-    if run_store.run_map:
-        max_run_id = max(run_store.run_map)
+    max_run_id = max(archived_ids, default=0)
     for item in result:
         item.run_id = max_run_id + 1
         max_run_id += 1
@@ -587,7 +477,27 @@ async def get_bug_list():
 
 @app.get("/run_list")
 async def get_run_list():
-    return list(run_store.run_map.values()) + current_runs()
+    with run_lock:
+        running = current_runs()
+        archived = list(run_store.run_map.values())
+    active_uids = {run.run_uid for run in running}
+    return [run for run in archived if run.run_uid not in active_uids] + running
+
+
+@app.get("/run/{run_id}")
+async def get_run(run_id: str):
+    record = active_run(run_id)
+    if record is not None:
+        return to_run(record)
+    with run_lock:
+        return run_store.get(run_id)
+
+
+def get_bug(bug_id):
+    try:
+        return bug_store.get(bug_id)
+    except (KeyError, TypeError, ValueError) as error:
+        raise HTTPException(status_code=404, detail="Bug not found") from error
 
 
 def dot_attr(element, name):
@@ -600,8 +510,8 @@ def dot_relations(element):
 
 
 @app.get("/view/{bug_id}")
-async def view_bug(bug_id: int):
-    bug = bug_store.get(bug_id)
+async def view_bug(bug_id: str):
+    bug = get_bug(bug_id)
     counterexample = bug.counterexample_path()
     if not os.path.isfile(bug.dot_path):
         if counterexample:
@@ -655,18 +565,24 @@ def zip_download_response(item, filename):
 
 
 @app.get("/download/{bug_id}")
-async def download_bug(bug_id: int):
-    return zip_download_response(bug_store.get(bug_id), f"bug-{bug_id}.zip")
+async def download_bug(bug_id: str):
+    return zip_download_response(get_bug(bug_id), f"bug-{bug_id}.zip")
 
 
 @app.get("/download_run/{run_id}")
-async def download_run(run_id: int):
-    return zip_download_response(run_store.get(run_id), f"run-{run_id}.zip")
+async def download_run(run_id: str):
+    run = run_store.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return zip_download_response(run, f"run-{run_id}.zip")
 
 
 @app.get("/download_dot/{bug_id}")
-async def download_dot(bug_id: int):
-    return FileResponse(bug_store.get(bug_id).dot_path, filename="conflict.dot")
+async def download_dot(bug_id: str):
+    bug = get_bug(bug_id)
+    if not os.path.isfile(bug.dot_path):
+        raise HTTPException(status_code=404, detail="DOT artifact not found")
+    return FileResponse(bug.dot_path, filename="conflict.dot")
 
 
 @app.get("/current_log")
@@ -684,17 +600,12 @@ def current_log(run: Optional[str] = None):
 @app.post("/bug/tag")
 async def change_bug_tag(request: Request):
     data = await request.json()
-    bug = bug_store.get(data["bug_id"])
-    bug.tag_name = data["tag_name"]
-    bug.tag_type = data["tag_type"]
-    # save to metadata
-    path = bug.metadata_path
-    with open(path, "r") as f:
-        metadata = json.load(f)
-    metadata["tag_name"] = bug.tag_name
-    metadata["tag_type"] = bug.tag_type
-    with open(path, "w") as f:
-        json.dump(metadata, f)
+    tags = {"tag_name": data["tag_name"], "tag_type": data["tag_type"]}
+    with run_lock:
+        bug = get_bug(data["bug_id"])
+        write_json(Path(bug.bug_dir) / "tags.json", tags)
+        bug.tag_name = tags["tag_name"]
+        bug.tag_type = tags["tag_type"]
 
 
 def build_profile_result(profile_paths):
@@ -720,7 +631,7 @@ def build_profile_result(profile_paths):
 
 
 @app.get("/run_profile/{run_id}")
-async def get_profile(run_id: int):
+async def get_profile(run_id: str):
     run = run_store.get(run_id)
     if run is None or not run.profile_path_list:
         return None
@@ -728,7 +639,7 @@ async def get_profile(run_id: int):
 
 
 @app.get("/runtime_info/{run_id}")
-async def get_runtime_info(run_id: int):
+async def get_runtime_info(run_id: str):
     run = run_store.get(run_id)
     if run is None or run.runtime_info_path is None:
         return None
@@ -741,7 +652,7 @@ async def get_runtime_info(run_id: int):
 
 
 @app.get("/runtime_stage/{run_id}")
-async def get_runtime_stage(run_id: int):
+async def get_runtime_stage(run_id: str):
     run = run_store.get(run_id)
     if run is None or run.runtime_stage_path is None:
         return None
@@ -794,13 +705,10 @@ async def get_current_runtime_stage(run: Optional[str] = None):
 
 @app.get("/current_run_id")
 async def get_current_run_id():
-    if active_runs:
-        if run_store.run_map:
-            return max(run_store.run_map) + 1
-        else:
-            return 1
-    else:
-        return None
+    target = active_run()
+    if target is not None:
+        return next((run.run_id for run in current_runs() if run.run_uid == target.run_uid), None)
+    return None
 
 
 @app.get("/current_runtime_info")
@@ -834,14 +742,11 @@ async def get_current_profile(run: Optional[str] = None):
 @app.post("/upload/")
 async def upload_file(file: UploadFile = File(...)):
     try:
-        out_file_path = "user_history.txt"
-        with open(out_file_path, "wb") as out_file:
-            content = await file.read()
-            out_file.write(content)
-        return JSONResponse(status_code=200, content={"message": "Upload succeeded!"})
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"message": "Upload failed!", "details": str(e)})
+        upload_id = await run_in_threadpool(save_upload, workspace_path, file.file)
+        return JSONResponse(status_code=200, content={"message": "Upload succeeded!", "upload_id": upload_id})
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="Could not store upload") from error
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=8000)

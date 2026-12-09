@@ -19,7 +19,6 @@ public class TextHistoryLoader implements HistoryLoader<Long, Long> {
         try (var in = new BufferedReader(new FileReader(path))) {
             var history = new History<Long, Long>();
             var sessionIdMap = new HashMap<Long, Long>();
-            long minSessionId = 0;
             long lineNumber = 0;
             String line;
 
@@ -33,13 +32,7 @@ public class TextHistoryLoader implements HistoryLoader<Long, Long> {
                 var op = match.group(1);
                 var key = Long.parseLong(match.group(2));
                 var value = Long.parseLong(match.group(3));
-                var session = Long.parseLong(match.group(4));
-                if (sessionIdMap.containsKey(session)) {
-                    session = sessionIdMap.get(session);
-                } else {
-                    sessionIdMap.put(session, minSessionId);
-                    session = minSessionId++;
-                }
+                var sourceSession = Long.parseLong(match.group(4));
                 var txn = Long.parseLong(match.group(5));
 
                 // txn == -1 => aborted
@@ -50,16 +43,20 @@ public class TextHistoryLoader implements HistoryLoader<Long, Long> {
                     continue;
                 }
 
-                if (history.getSession(session) == null) {
-                    history.addSession(session);
-                }
-
-                if (history.getTransaction(txn) == null) {
-                    var transaction = history.addTransaction(history.getSession(session), txn);
+                var session = sessionIdMap.computeIfAbsent(sourceSession, ignored -> (long) sessionIdMap.size());
+                var transaction = history.getTransaction(txn);
+                if (transaction == null) {
+                    if (history.getSession(session) == null) {
+                        history.addSession(session);
+                    }
+                    transaction = history.addTransaction(history.getSession(session), txn);
                     transaction.setSuccess(true);
+                } else if (transaction.getSession().getId() != session) {
+                    throw new IllegalArgumentException("Transaction " + txn
+                            + " belongs to multiple sessions at line " + lineNumber);
                 }
 
-                history.addOperation(history.getTransaction(txn),
+                history.addOperation(transaction,
                         op.equals("r") ? Operation.Type.READ : Operation.Type.WRITE, key,
                         value);
             }

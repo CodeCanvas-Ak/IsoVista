@@ -34,14 +34,14 @@ docker run --name IsoVista \
   ghcr.io/hengxin/isovista:main
 ```
 
-Use a dedicated test database. Existing collectors create and remove the `dbtest` database or its tables.
+Use a dedicated test database. JDBC collectors create one private table per collection in the `dbtest` database or schema and remove that table when the run ends.
 
 ## Local development
 
 Prerequisites:
 
 - JDK 11 for Java builds and tests
-- Node.js 20 and npm for the frontend
+- Node.js 24 and npm for the frontend
 - Python 3.10 with `backend/requirements.txt` (the CI baseline)
 - Additional native or external dependencies for MonoSAT, VeriStrong, Viper, Elle, and database integration tests
 
@@ -75,7 +75,7 @@ IsoVista can load Jepsen/Elle-style list-append histories. See the [Jepsen histo
 
 ## Known limitations
 
-- The backend uses a serial queue and shared `config.properties` and `current/` paths; concurrent runs are not isolated.
+- The backend defaults to one worker and gives each run its own input and work directory. Concurrent runs still share machine resources.
 - Native libraries and external checkers require a compatible runtime. A successful frontend build does not prove that the full checking pipeline works.
 - Large workloads can exhaust local resources. Start with small histories and record timeout, OOM, and execution errors separately from semantic verdicts.
 

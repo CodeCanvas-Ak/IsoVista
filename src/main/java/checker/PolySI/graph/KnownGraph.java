@@ -7,7 +7,6 @@ import history.History;
 import history.Transaction;
 import history.loader.ElleHistoryLoader;
 import lombok.Getter;
-import lombok.Setter;
 import org.apache.commons.lang3.tuple.Pair;
 
 import java.util.ArrayList;
@@ -20,9 +19,6 @@ import static history.Operation.Type.WRITE;
 @SuppressWarnings("UnstableApiUsage")
 @Getter
 public class KnownGraph<KeyType, ValueType> {
-    @Setter
-    private static boolean isElleHistory = false;
-
     private final MutableValueGraph<Transaction<KeyType, ValueType>, Collection<Edge<KeyType>>> readFrom = ValueGraphBuilder
             .directed().build();
     private final MutableValueGraph<Transaction<KeyType, ValueType>, Collection<Edge<KeyType>>> knownGraphA = ValueGraphBuilder
@@ -36,6 +32,10 @@ public class KnownGraph<KeyType, ValueType> {
      * The built graph contains SO and WR edges
      */
     public KnownGraph(History<KeyType, ValueType> history) {
+        this(history, false);
+    }
+
+    public KnownGraph(History<KeyType, ValueType> history, boolean isElleHistory) {
         history.getTransactions().values().forEach(txn -> {
             knownGraphA.addNode(txn);
             knownGraphB.addNode(txn);

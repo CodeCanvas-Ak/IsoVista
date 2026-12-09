@@ -1,7 +1,10 @@
 import asyncio
-import importlib.util
+import hashlib
+import importlib
+import io
 import json
 import os
+import queue
 import shutil
 import tempfile
 import unittest
@@ -10,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 
 
 class BackendMainTest(unittest.TestCase):
@@ -19,12 +22,9 @@ class BackendMainTest(unittest.TestCase):
         cls.original_cwd = os.getcwd()
         cls.import_dir = tempfile.TemporaryDirectory()
         os.chdir(cls.import_dir.name)
-        module_path = Path(__file__).with_name("main.py")
-        spec = importlib.util.spec_from_file_location("backend_main_under_test", module_path)
-        cls.main = importlib.util.module_from_spec(spec)
         try:
             with mock.patch("threading.Thread") as thread:
-                spec.loader.exec_module(cls.main)
+                cls.main = importlib.import_module("backend.main")
                 thread.return_value.start.assert_called_once_with()
         finally:
             os.chdir(cls.original_cwd)
@@ -83,6 +83,34 @@ class BackendMainTest(unittest.TestCase):
             store.scan()
             self.assertEqual(2, store.run_count)
             self.assertEqual(2, len(store.run_map))
+
+    def test_archive_routes_keep_stable_identity_when_numeric_order_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = self.write_run(root, name="run_original", timestamp=2)
+            metadata_path = run_dir / "metadata.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata["checker_results"] = [{"checker": "PolySI", "status": "timeout"}]
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+            run_store = self.main.RunStore(tmp)
+            bug_store = self.main.BugStore(tmp)
+            run_store.scan()
+            bug_store.scan()
+            bug_uid = bug_store.get(1).bug_uid
+            self.write_run(root, name="run_earlier", timestamp=1)
+            run_store.scan()
+            bug_store.scan()
+            self.assertEqual("run_earlier", run_store.get("1").run_uid)
+            self.assertEqual(2, bug_store.get(bug_uid).bug_id)
+            with mock.patch.object(self.main, "run_store", run_store):
+                record = asyncio.run(self.main.get_run("run_original"))
+                self.assertEqual(metadata["checker_results"], record.checker_results)
+                archive = asyncio.run(self.main.download_run("run_original"))
+                try:
+                    with zipfile.ZipFile(archive.path) as contents:
+                        self.assertEqual(metadata, json.loads(contents.read("metadata.json")))
+                finally:
+                    asyncio.run(archive.background())
 
     def test_run_without_profile_returns_none(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,6 +171,83 @@ class BackendMainTest(unittest.TestCase):
             archived_config = (metadata_path.parent / "config.properties").read_text(encoding="utf-8")
             self.assertNotIn("db.password", archived_config)
             self.assertNotIn("secret", archived_config)
+
+    def test_nonzero_java_exit_replaces_stale_finished_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result_path = root / "result"
+            with mock.patch.object(self.main, "result_path", str(result_path)), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                    mock.patch.object(self.main, "run_store", self.main.RunStore(str(result_path))):
+                run = self.main.new_run("db.type=MYSQL\n")
+                run_dir = self.write_run(result_path, name=run.run_uid, bug_count=0)
+                metadata_path = run_dir / "metadata.json"
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                metadata["status"] = "Finished"
+                metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+                manifest_path = run_dir / "run.json"
+                manifest_path.write_text('{"status":"completed"}', encoding="utf-8")
+                process = mock.Mock()
+                process.wait.return_value = 7
+                with mock.patch.object(self.main.subprocess, "Popen", return_value=process):
+                    self.main.execute_run(run)
+                self.assertEqual("Failed", self.main.run_store.get(run.run_uid).status)
+                self.assertEqual("failed", json.loads(manifest_path.read_text())["status"])
+
+    def test_worker_processes_next_job_after_workspace_failure(self):
+        class EmptyTestQueue(Exception):
+            pass
+
+        class TestQueue(queue.Queue):
+            def get(self):
+                try:
+                    return super().get(block=False)
+                except queue.Empty:
+                    raise EmptyTestQueue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result_path = root / "result"
+            run_store = self.main.RunStore(str(result_path))
+            with mock.patch.object(self.main, "result_path", str(result_path)), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                    mock.patch.object(self.main, "run_store", run_store), \
+                    mock.patch.object(self.main, "active_runs", {}), \
+                    mock.patch.object(self.main, "run_queue", TestQueue()):
+                for _ in range(2):
+                    self.main.run_task({"db_type": "MYSQL"})
+                first, second = self.main.active_runs.values()
+                blocked_path = Path(first.work_dir)
+                blocked_path.parent.mkdir(parents=True)
+                blocked_path.write_text("Cannot run in a file", encoding="ascii")
+                process = mock.Mock()
+                process.wait.return_value = 0
+
+                def finish_second(*args, **kwargs):
+                    self.assertEqual(second.work_dir, kwargs["cwd"])
+                    run_path = Path(second.result_dir) / "metadata.json"
+                    run_path.write_text(json.dumps({
+                        "db_type": "MYSQL", "db_isolation": "SER", "checker_isolation": "SI",
+                        "timestamp": 1, "history_count": 1, "bug_count": 0, "status": "Finished",
+                        "run_id": second.run_uid,
+                    }), encoding="utf-8")
+                    (run_path.parent / "run.json").write_text(json.dumps({
+                        "status": "completed", "run_id": second.run_uid,
+                    }), encoding="utf-8")
+                    # Terminal metadata may exist on disk while this run is still active.
+                    self.assertEqual("Running", asyncio.run(self.main.get_run(second.run_uid)).status)
+                    return process
+
+                with mock.patch.object(self.main.subprocess, "Popen", side_effect=finish_second) as popen:
+                    with self.assertRaises(EmptyTestQueue):
+                        self.main.run_worker()
+                    popen.assert_called_once()
+                self.assertEqual({}, self.main.active_runs)
+                self.assertEqual(0, self.main.run_queue.unfinished_tasks)
+                self.assertEqual("Failed", run_store.get(first.run_uid).status)
+                self.assertEqual("Finished", run_store.get(second.run_uid).status)
 
     def test_stop_request_records_stopped_run_and_resets_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,6 +332,8 @@ class BackendMainTest(unittest.TestCase):
             root = Path(tmp)
             first = self.main.new_run("db.type=MYSQL\nworkload.history=1\n")
             second = self.main.new_run("db.type=MYSQL\nworkload.history=2\n")
+            first.submitted_at = second.submitted_at = 100
+            first.started_at = second.started_at = 101
             for record, message in ((first, "first log"), (second, "second log")):
                 record.work_dir = str(root / record.run_uid)
                 record.status = "Running"
@@ -239,6 +346,79 @@ class BackendMainTest(unittest.TestCase):
                 self.assertEqual("second log", self.main.current_log())
             finally:
                 self.main.active_runs.clear()
+
+    def test_upload_ids_pin_distinct_inputs_at_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "result_path", str(root / "result")), \
+                    mock.patch.object(self.main, "active_runs", {}), \
+                    mock.patch.object(self.main, "run_queue", queue.Queue()):
+                first = asyncio.run(self.main.upload_file(UploadFile(io.BytesIO(b"first"), filename="first.txt")))
+                first_id = json.loads(first.body)["upload_id"]
+                self.main.run_task({"workload_skipgeneration": True, "history_type": "text", "upload_id": first_id})
+                second = asyncio.run(self.main.upload_file(UploadFile(io.BytesIO(b"second"), filename="second.edn")))
+                second_id = json.loads(second.body)["upload_id"]
+                self.main.run_task({"workload_skipgeneration": True, "history_type": "elle", "upload_id": second_id})
+                self.assertNotEqual(first_id, second_id)
+                for expected in (b"first", b"second"):
+                    run = self.main.run_queue.get_nowait()
+                    self.assertEqual(expected, run.history_input.read_bytes())
+                    with mock.patch.object(self.main, "bug_store", self.main.BugStore(self.main.result_path)), \
+                            mock.patch.object(self.main, "run_store", self.main.RunStore(self.main.result_path)), \
+                            mock.patch.object(self.main.subprocess, "Popen", side_effect=FileNotFoundError("java")):
+                        self.main.execute_run(run)
+                    source = next(Path(run.result_dir).glob("history_source.*"))
+                    self.assertEqual(expected, source.read_bytes())
+                    metadata = json.loads((source.parent / "metadata.json").read_text())
+                    self.assertEqual(hashlib.sha256(expected).hexdigest(), metadata["history_source_sha256"])
+
+    def test_packaged_fixture_is_pinned_at_submission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = root / "case.txt"
+            fixture.write_bytes(b"initial")
+            with mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "active_runs", {}), \
+                    mock.patch.object(self.main, "run_queue", queue.Queue()), \
+                    mock.patch.object(self.main, "packaged_history", return_value=fixture):
+                self.main.run_task({"workload_skipgeneration": True, "history_path": "examples/histories/case.txt"})
+                fixture.write_bytes(b"later edit")
+                run = self.main.run_queue.get_nowait()
+                self.assertEqual(b"initial", run.history_input.read_bytes())
+
+    def test_successful_uploaded_history_checks_archived_bytes_and_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result_dir = Path(tmp)
+            source = result_dir / "history_input.txt"
+            source.write_bytes(b"checked input")
+            self.write_run(result_dir, name="run_verify")
+            run_dir = result_dir / "run_verify"
+            metadata_path = run_dir / "metadata.json"
+            metadata = json.loads(metadata_path.read_text())
+            metadata["status"] = "Finished"
+            metadata["run_id"] = "run_verify"
+            metadata_path.write_text(json.dumps(metadata))
+            (run_dir / "run.json").write_text(json.dumps({
+                "run_id": "run_verify", "status": "completed", "history_path": "history_source.txt",
+                "history_source_sha256": hashlib.sha256(b"checked input").hexdigest(),
+            }), encoding="utf-8")
+            archive = run_dir / "history_source.txt"
+            shutil.copyfile(source, archive)
+            self.main.verify_archived_run(run_dir, source)
+            archive.write_bytes(b"other input")
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                self.main.verify_archived_run(run_dir, source)
+
+    def test_java_properties_quotes_non_ascii_and_preserves_multiline_value(self):
+        config = self.main.serialize_config({"db.username": " name",
+                                            "db.password": "中\\p\ndb.type=H2",
+                                            "workload.skipgeneration": True,
+                                            "checker.isolation": ["SNAPSHOT_ISOLATION", "SERIALIZABLE"]})
+        self.assertEqual(
+            "db.username=\\ name\ndb.password=\\u4e2d\\\\p\\ndb.type=H2\n"
+            "workload.skipgeneration=true\nchecker.isolation=[SNAPSHOT_ISOLATION,SERIALIZABLE]\n", config)
+        self.assertNotIn("db.type", self.main.without_database_password(config))
 
 
     def test_config_archiving_sanitizes_embedded_url_credentials(self):

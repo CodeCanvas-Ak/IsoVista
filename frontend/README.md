@@ -4,7 +4,7 @@ Vue 3 and Vite frontend for experiment configuration, run monitoring, bug lists,
 
 ## Prerequisites
 
-- Node.js 20 and npm (`Dockerfile` currently uses Node 20.10.0)
+- Node.js 24 and npm
 - The FastAPI backend started from the repository root as described in [ROADMAP.md](../ROADMAP.md)
 
 The backend URL is read from `VITE_BACKEND_URL`. The current `.env` uses:
@@ -35,9 +35,10 @@ npm run preview
 
 ## Code map
 
-- `src/components/Configuration.vue`: database, workload, and checker configuration.
-- `src/components/RunList.vue` and `RunView.vue`: runs, logs, profiles, and downloads.
-- `src/components/BugList.vue` and `BugView.vue`: bug tags, graph rendering, expansion, and export.
+- `src/features/configuration/` handles configuration and history upload.
+- `src/features/runs/` shows run status, checker results, logs, profiles, and downloads.
+- `src/features/bugs/` shows and annotates counterexamples.
+- `src/components/` contains shared navigation. `src/api/` and `src/utils/` contain HTTP and browser utilities.
 - `src/api/api.js`: backend endpoint wrappers.
 - `src/utils/request.js`: Axios instance and backend base URL.
 

@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -119,10 +120,23 @@ class RuntimeDataSerializerTest {
         assertTrue(runJson.contains("\"code_revision\" : \"abc123\""));
         assertTrue(runJson.contains("\"history_sha256\" : \"deadbeef\""));
         assertTrue(runJson.contains("output.log"));
+        assertTrue(runJson.contains("metadata.json"));
 
         String metadata = Files.readString(outputPath.resolve("metadata.json"));
         assertTrue(metadata.contains("\"checker_results\""));
         assertTrue(metadata.contains("\"run_id\":\"run_7\""));
+    }
+
+    @Test
+    void incompleteManifestDoesNotPublishFinishedMetadata() throws IOException {
+        Path input = Files.createDirectory(tempDir.resolve("current"));
+        Path output = Files.createDirectory(tempDir.resolve("run_7"));
+        Files.createDirectory(output.resolve("run.json"));
+
+        var serializer = new RuntimeDataSerializer(output, 7L);
+        assertThrows(IOException.class, () -> serializer.outputToPath(1, 0, new Properties(), false,
+                input, java.util.List.of(), new RunRecord()));
+        assertFalse(Files.exists(output.resolve("metadata.json")));
     }
 
     @Test

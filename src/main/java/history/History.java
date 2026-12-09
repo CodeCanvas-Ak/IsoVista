@@ -79,15 +79,30 @@ public class History<KeyType, ValType> {
         initTransaction.setSuccess(true);
     }
 
-    public void addInitSessionElle() {
-        // Since ElleHistory's Session0 and Txn0 might be occupied, create a new maximum Session and Txn id to add an init transaction.
-        Long maxSession = Collections.max(sessions.keySet()) + 1;
-        Long maxTransaction = Collections.max(transactions.keySet()) + 1;
-        Session<KeyType, ValType> initSession = addSession(maxSession);
-        Transaction<KeyType, ValType> initTransaction = addTransaction(initSession, maxTransaction);
-        for (var i : keySet) {
-            addOperation(initTransaction, Operation.Type.WRITE, i, (ValType) new ElleHistoryLoader.ElleValue(null, null));
+    /** Adds the synthetic list-append initial state to a private copy of the history structure. */
+    public History<KeyType, ValType> withElleInitialization() {
+        History<KeyType, ValType> copy = new History<>();
+        for (var sourceSession : sessions.values()) {
+            var session = copy.addSession(sourceSession.getId());
+            for (var sourceTransaction : sourceSession.getTransactions()) {
+                var transaction = copy.addTransaction(session, sourceTransaction.getId());
+                transaction.setSuccess(sourceTransaction.isSuccess());
+                for (var op : sourceTransaction.getOps()) {
+                    copy.addOperation(transaction, op.getType(), op.getKey(), op.getValue());
+                }
+            }
         }
-        initTransaction.setSuccess(true);
+        copy.abortedWrites.addAll(abortedWrites);
+        copy.keySet.addAll(keySet);
+
+        long sessionId = sessions.keySet().stream().mapToLong(Long::longValue).max().orElse(-1) + 1;
+        long transactionId = transactions.keySet().stream().mapToLong(Long::longValue).max().orElse(-1) + 1;
+        var session = copy.addSession(sessionId);
+        var init = copy.addTransaction(session, transactionId);
+        for (var key : keySet) {
+            copy.addOperation(init, Operation.Type.WRITE, key, (ValType) new ElleHistoryLoader.ElleValue(null, null));
+        }
+        init.setSuccess(true);
+        return copy;
     }
 }

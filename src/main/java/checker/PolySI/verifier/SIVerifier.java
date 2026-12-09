@@ -27,6 +27,7 @@ import java.util.function.Consumer;
 @SuppressWarnings("UnstableApiUsage")
 public class SIVerifier<KeyType, ValueType> {
     private final History<KeyType, ValueType> history;
+    private final boolean elleHistory;
 
     @Getter
     @Setter
@@ -41,7 +42,12 @@ public class SIVerifier<KeyType, ValueType> {
     private Map<String, Long> stageTime;
 
     public SIVerifier(History<KeyType, ValueType> history) {
+        this(history, false);
+    }
+
+    public SIVerifier(History<KeyType, ValueType> history, boolean elleHistory) {
         this.history = history;
+        this.elleHistory = elleHistory;
     }
 
     public boolean audit() {
@@ -57,7 +63,7 @@ public class SIVerifier<KeyType, ValueType> {
         }
 
         profiler.startTick("SI_GEN_PREC_GRAPH");
-        var graph = new KnownGraph<>(history);
+        var graph = new KnownGraph<>(history, elleHistory);
         profiler.endTick("SI_GEN_PREC_GRAPH");
         System.err.printf("Known edges: %d\n", graph.getKnownGraphA().edges().size());
 

@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 代码核对基线：`aa60dcd`（2026-11-24）。
+> 代码核对：2026-12-09，阶段 2 的输入与判定验收，基于阶段 1 提交 `9c70275`。
 >
 > 本文只维护当前代码事实、配置与运行、已知风险和执行入口。目标态设计在 [docs/plans/](docs/plans/README.md)，完整单人路线在 [11-roadmap](docs/plans/11-roadmap.md)；规划内容不得当作已实现能力。
 
@@ -40,8 +40,8 @@ Vue：Configuration / RunList / RunView / BugList / BugView
 | `checker/result/` | 统一结果：`CheckerStatus`、`CheckerResult`、`CheckerRunner`（超时、OOM、错误分类与反例归档） | `CheckerRunner.run` |
 | `regression/` | 回归套件与分进程 `CheckExecutor` | `RegressionSuite.run`、`benchmarks/regression/` |
 | `util/` | 配置映射、profile、运行时记录、结果打包、输入指纹与版本信息 | `Profiler`、`Runtime*Recorder`、`RuntimeDataSerializer`、`RunRecord`、`HistoryFingerprint` |
-| `backend/main.py` | 队列与 worker 池、进程、运行隔离、存储、API 与 DOT 解析 | 端点及其前端消费者 |
-| `frontend/src/` | 配置、运行、bug、图与请求封装 | `api/api.js`、`components/` |
+| `backend/` | `main.py` 管理 API、任务队列与进程。`run_inputs.py` 管理上传及 Java 配置。`result_store.py` 索引运行和反例 | 端点及其前端消费者 |
+| `frontend/src/` | `features/` 按配置、运行、反例分组。`components/` 放通用导航。`api/` 封装请求 | `features/configuration`、`features/runs`、`features/bugs` |
 | `src/test/java/` | SI/SER 算法、主流程、Elle 适配、统一结果、回归套件、结果归档与历史 round-trip | `TestSIVerifier`、`TestSERVerifier`、`MainTest`、`ElleTest`、`CheckerRunnerTest`、`RegressionSuiteTest`、`RuntimeDataSerializerTest`、`HistoryFingerprintTest` |
 | `backend/test_main.py` | 后端存储、失败记录、运行隔离、活动运行列表、DOT 与下载的隔离回归 | 使用临时目录，禁止真实 worker 启动 |
 | `benchmarks/regression/` | 8 个回归用例（`case.yaml` + 历史），逐条声明 checker、隔离级别、预期 verdict 与依赖 | `regression.RegressionSuite` |
@@ -52,25 +52,25 @@ Vue：Configuration / RunList / RunView / BugList / BugView
 ### 1.3 Java 主流程
 
 1. `Main.run()` 先扫描 `collector` 并校验 `db.type`，缺失或未知类型会在 checker 扫描和原生库初始化前失败；实现类以静态 `NAME` 注册，并需要 `Properties` 构造函数。
-2. `workload.skipgeneration=false` 时由 `GeneralGenerator` 生成历史，再由 collector 执行并回填实际读值；为 `true` 时按 `history.type` 加载 `history.path`。类型按值且忽略大小写解析，路径保留原始大小写。
+2. `workload.skipgeneration=false` 时生成并采集历史。每次采集在专用 `dbtest` 命名空间使用独立表，执行失败会传给调用者。为 `true` 时先快照 `history.path`，再按 `history.type` 解析。归档中 `history_source.txt` 或 `history_source.edn` 保留原始字节，`run.json` 记录相对路径及源 SHA-256。
 3. 一个历史可依次运行多个 checker，每个 checker 由 `CheckerRunner` 包成一条 `CheckerResult`：`ACCEPT`/`REJECT` 是结论，`TIMEOUT`/`OOM`/`ERROR`/`SKIPPED` 是非结论状态，不会被写成 accept 或 reject。返回 `false` 时写入 `current/bug_N/`：text 历史保存为 `bug_hist.txt`，Elle 历史保存为 `bug_hist.edn`，`bug.json` 记录 checker、隔离级别、状态、反例引用与历史哈希。checker 未实现反例图时只保留历史并写明 `counterexample_format=none`，不伪造 `conflict.dot`。
 4. `workload.variable` 支持单维批量扫描；每次覆盖一个 `workload.*` 值。
 5. `RuntimeDataSerializer` 将配置、日志、profile 和 bug 写入 `<output.path>/<output.run_id>`，未指定 `output.run_id` 时使用 `run_<timestamp>`；归档配置使用副本并移除 `db.password`，同时将 `db.url` 的 userinfo 密码和敏感参数替换为 `<redacted>`，运行时原始配置不变。文件移动失败会向上传播，不再生成看似完整的成功结果。
-6. 每次运行额外写 `results.yaml`（逐 checker 结果）与 `run.json`（`run_id`、状态、起止时间、代码版本、配置与历史 sha256、环境、结果与产物清单）。`CheckerResult` 与 `RunRecord` 均以 snake_case 序列化，`CheckerStatus` 写小写值。
+6. 写入逐 checker 的 `results.yaml` 和运行清单 `run.json` 后发布终态 `metadata.json`。`CheckerResult` 与 `RunRecord` 均以 snake_case 序列化，`CheckerStatus` 写小写值。Viper 每次验证使用独立目录，成功退出并取得本次的布尔判定才进入语义结果。
 
-CLI `main()` 仅在退出码为 0 时清理 `./current`，失败时保留现场供后端归档和排障。CLI 直接运行时仍使用进程工作目录，不要在同一工作目录并行启动多个 CLI。
+CLI 失败会保留 `current/`。下次执行会把已有的非日志产物移到 `workspaces/cli_previous_<uid>/`。直接启动多个 CLI 时，每个进程需要自己的工作目录。
 
 ### 1.4 FastAPI 与 Vue 契约
 
 - 后端从工作目录读取 `DBTest-1.0-SNAPSHOT-shaded.jar`，因此按仓库约定从根目录启动。
-- `/run` 只入队。每次运行获得 `workspaces/run_<uid>/` 工作目录和 `result/run_<uid>/` 结果目录，后端重写 `output.path`（相对工作目录的结果根）并追加 `output.run_id`，因此并行运行不会互相覆盖配置、`current/` 或产物；工作目录在运行结束后删除。
-- worker 数由 `ISOVISTA_MAX_PARALLEL_RUNS` 控制，默认 1（串行）。并行是显式开启的：多个运行会竞争同一 CPU、内存和数据库。
-- Java 启动异常和非零退出会写入 `result/run_<uid>/metadata.json`，状态为 `Failed` 并保留 `error`；用户停止记为 `Stopped`。`/stop?run=<uid>` 在无对应活动进程时返回 409，进程清理由 worker 收尾。
-- 所有 `current_*` 端点接受可选 `run` 参数，缺省时跟随最近启动的活动运行；`/run_list` 由已完成运行与活动运行合并而成。`active_run` 同时接受 run uid 和活动记录。
+- `POST /upload/` 接受 multipart，返回 `upload_id`。`POST /run` 提交任务时将上传字节复制到运行工作目录。程序化调用也可使用 `examples/histories/` 或 `benchmarks/regression/` 中的历史。工作目录为 `workspaces/run_<uid>/`，结果归档为 `result/run_<uid>/`。
+- `ISOVISTA_MAX_PARALLEL_RUNS` 默认 1。并行任务使用独立目录和采集表，仍共享 CPU、内存及数据库资源。
+- 准备或执行异常会发布 `Failed`。`PUT /stop?run=<uid>` 支持指定运行中或待执行的任务，停止后归档为 `Stopped`。Linux 下 worker 向运行的进程组发送终止信号。
+- `GET /run/{run_id}` 提供同一运行的活动或归档详情，列表和详情透传 `checker_results`。前端用 `run_uid` 定位详情、停止、日志和归档，用 `bug_uid` 定位反例和标签。归档读取端点继续接受旧数字 ID。实时端点支持 `?run=<uid>`，默认运行用启动和提交顺序裁决。
 - `RunStore`、`BugStore` 每次扫描都重建计数与索引，损坏或字段不全的 metadata 会记录并跳过；实时信息来自该运行自己的 `current/`。
 - `/view/{bug_id}` 使用 pydot 解析 DOT，返回 nodes/edges JSON；缺失图、缺失 `relate_to` 等可选属性或解析失败会降级为空图和说明。`BugStore` 读取 `bug.json` 的 `isolation`，`counterexample_path()` 按 `counterexample_format` 解析 DOT 或 SVG。`BugView.vue` 消费 JSON 并由 G6 绘图，修改 DOT 属性时仍须同时检查这两处。
 - bug/run 下载按请求创建独立临时 ZIP；前端分别使用 `bug-<id>.zip`、`run-<id>.zip` 文件名。配置写入 localStorage 前移除 `db.password`；Java 与后端的成功/失败归档还会清洗 `db.url` 内嵌凭据，实际运行仍使用当次输入的原始配置。运行列表区分 `Failed` 与 `Stopped`。
-- HTTP 请求主要集中在 `frontend/src/api/api.js`；文件上传使用 multipart。后端地址来自 `VITE_BACKEND_URL`，当前 `frontend/.env` 指向 `http://127.0.0.1:8000/`。
+- 后端通过 `ISOVISTA_ROOT` 告知 Java 外部工具资产的根目录。浏览器可见的 API 地址由 `VITE_BACKEND_URL` 指定，默认是 `http://127.0.0.1:8000/`。
 
 ## 2. 配置与运行
 
@@ -99,7 +99,7 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 
 ### 2.2 环境与常用命令
 
-- Java 使用 **JDK 11**；前端以 Docker 中的 Node 20.10.0 为基准；Python 使用 **3.10** 并安装 `backend/requirements.txt`，与 CI 基线一致。
+- Java 使用 **JDK 11**，前端使用 **Node 24**，Python 容器与 CI 使用 **3.10** 并安装 `backend/requirements.txt`。
 - 所有相对路径以仓库根目录为基准。MonoSAT、Viper、Elle、VeriStrong 和数据库有额外依赖，完整验证优先 Linux/容器。
 
 ```bash
@@ -136,9 +136,20 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 1. 在 JDK 11 下打包，并将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到仓库根目录。
 2. 从根目录运行 `python backend/main.py`。
 3. 在 `frontend/` 运行 `npm ci` 和 `npm run dev`。
-4. 使用专用测试数据库；现有 collector 会创建并清理 `dbtest`，不要指向有数据的业务库。
+4. 使用有权限在 `dbtest` 命名空间创建和删除私有表的专用测试数据库账号。
 
 ### 2.3 已记录验证状态
+
+2026-12-09，阶段 2 输入与判定验收。
+
+| 检查 | 结果 |
+| --- | --- |
+| Java 与外部 checker | Linux JDK 11 容器全量测试 77 项通过，0 跳过。打包回归 8 个用例、12 条检查全部通过。另以最终镜像确认 Elle 拒绝样例保留原始 EDN 和 SVG。 |
+| 镜像与后端 | 应用镜像构建通过，镜像内 Python 回归 25 项通过。 |
+| 数据库采集 | MySQL 9.3 的两次并发采集通过，完成和停止后无遗留测试表。PostgreSQL 16.16 的两个 collector 和 MariaDB 11.4.14 均通过活库冒烟。H2 回归覆盖并发表隔离、失败传播及下一次采集。 |
+| Web | Node 24 生产构建及 Ego 浏览器验证通过。两份历史得到各自的判定，下载 ZIP 的源文件字节及 SHA-256 分别匹配。按 UID 停止第二个任务时第一个仍在运行，超时显示为 `Incomplete`。 |
+
+阶段 1 的历史记录如下。
 
 | 项目 | 当前记录 |
 | --- | --- |
@@ -155,12 +166,12 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### P1：影响实验与维护
 
-- 已有真实浏览器端到端记录，但没有持久化的前端组件/E2E 自动化；修改可视化拆包、路由或图形组件后必须重跑浏览器冒烟，不能只依赖 Vite build。本轮只重跑了后端容器冒烟。
+- 浏览器已有人工冒烟验收记录，前端组件和 E2E 回归尚未纳入 CI。修改路由或图形组件后需在浏览器重新核验。
 - `yugabyte_tcc.txt` 是 text RW-register 历史，Elle 使用 list-append EDN；两者没有通用等价转换，当前分别用于 C4 与真实 EDN 核验，不得混用 verdict 口径。
 - 反例图能力按 checker 不同：PolySI 与 SMT 输出 DOT，Elle 只能输出 SVG 且需要 graphviz（缺失时自动不绘图），Viper 当前没有反例图。`counterexample_format` 如实记录，Bug 页面可打开不等于该 checker 有冲突图。
 - `chart` 与 `graph` 为避免运行时循环初始化错误而保留完整懒加载单元，体积即 ECharts/G6 运行时本身；后续优化必须同时验证 Run/Bug 路由。
 - SMT 求解器（`SMT_SI`/`SMT_SER`）的 native 库在同一 JVM 内第二次加载会 SIGSEGV，回归套件因此逐条 fork 子进程；CLI 单次运行内不要对同一历史重复实例化同一 SMT checker。求解器还要求 text 历史的事务号从 0 开始，1 起始的历史会以 `vector::_M_range_check` 崩溃。
-- 并行运行只是目录隔离，多个运行仍竞争同一数据库与 CPU；`ISOVISTA_MAX_PARALLEL_RUNS` 保持默认 1，除非明确要做吞吐实验。
+- 并行运行隔离目录和写入表，多个运行仍竞争同一数据库与 CPU。对照实验应固定资源预算。硬性内存限额、对比矩阵及离线报告在阶段 2 的实验任务中实现。
 
 ## 4. 执行路线
 
@@ -174,6 +185,6 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 | 阶段 3 | 图数据契约、异常解释与演示闭环 | 08 |
 | 阶段 4 | 论文、干净环境复现与答辩交付 | 11 |
 
-**阶段 0 与阶段 1 已完成：回归套件、统一 checker 结果与 run manifest 已落地并验证，当前从阶段 2 开始。** SQL IR、完整插件框架、reducer、历史合成和大规模数据库扩展均不阻塞主线。
+**阶段 2 当前先固化输入、判定归属和运行身份。** 下一项交付是复用 SI 正反例完成同预算对照、YAML 矩阵及离线报告。SQL IR、reducer、历史合成和数据库覆盖按各自的课题验收项推进。
 
 修改目录、入口、配置键、API、结果字段或测试命令后，同步更新本文及直接消费者；阶段性流水账和长期设计细节不要写入本文件。

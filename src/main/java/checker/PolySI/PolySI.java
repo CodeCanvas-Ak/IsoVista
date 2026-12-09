@@ -2,7 +2,6 @@ package checker.PolySI;
 
 import checker.Checker;
 import checker.IsolationLevel;
-import checker.PolySI.graph.KnownGraph;
 import checker.PolySI.verifier.Pruning;
 import checker.PolySI.verifier.SIVerifier;
 import config.Config;
@@ -39,15 +38,12 @@ public class PolySI<VarType, ValType> implements Checker<VarType, ValType> {
         Pruning.setEnablePruning(!noPruning);
         SIVerifier.setCoalesceConstraints(!noCoalescing);
 
-        if (config.getOrDefault(Config.HISTORY_TYPE, "text").equals("elle")) {
-            history.addInitSessionElle();
-            KnownGraph.setElleHistory(true);
-        }
+        boolean elleHistory = "elle".equalsIgnoreCase(config.getProperty(Config.HISTORY_TYPE));
+        var input = elleHistory ? history.withElleInitialization() : history;
 
         profiler.startTick("ENTIRE_EXPERIMENT");
-        var pass = true;
-        verifier = new SIVerifier<>(history);
-        pass = verifier.audit();
+        verifier = new SIVerifier<>(input, elleHistory);
+        var pass = verifier.audit();
         profiler.endTick("ENTIRE_EXPERIMENT");
 
         return pass;

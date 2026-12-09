@@ -10,7 +10,7 @@ import {
   VisualMapComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import {defineProps, onMounted, onUnmounted, ref, watch} from "vue";
+import {computed, onMounted, onUnmounted, ref} from "vue";
 
 echarts.use([
   BarChart,
@@ -25,11 +25,12 @@ echarts.use([
 ])
 import {
   get_current_profile,
-  get_current_run_id,
+  get_run,
   get_current_runtime_info, get_current_runtime_stage,
   get_run_profile,
   get_runtime_info, get_runtime_stage,
 } from "@/api/api.js";
+import {runStatus} from './runStatus.js';
 
 const props = defineProps({
   run_id: {
@@ -369,22 +370,15 @@ const createRuntimeInfoCharts = () => {
   runtimeMemoryCOption && runTimeMemoryChart.setOption(runtimeMemoryCOption);
 }
 
-let shouldRefresh = ref(false);
-let currentRunId;
-let refreshInterval;
-
-const updateShouldRefresh = async () => {
-  await get_current_run_id().then((res) => {
-    console.log("current run_id: " + res.data)
-    currentRunId = res.data
-    shouldRefresh.value = (currentRunId !== null && currentRunId.toString() === props.run_id.toString())
-    console.log("set shouldRefresh to " + shouldRefresh.value)
-  })
-}
+const run = ref(null);
+const loadError = ref('');
+const presentation = computed(() => run.value ? runStatus(run.value) : null);
+let refreshTimer;
+let disposed = false;
 
 const handleGetRuntimeInfoRes = (res_info, res_stage) => {
   runtimeInfoData = res_info.data
-  runtimeInfoData.stages = res_stage.data
+  runtimeInfoData.stages = res_stage.data ?? []
   runtimeInfoData.cpuUsage = []
   runtimeInfoData.memoryUsage = []
   for (let i = 0; i < runtimeInfoData.x_axis.length; i++) {
@@ -487,33 +481,6 @@ const handleGetProfileRes = (res)=> {
   console.log(profileData)
 }
 
-const getData = async () => {
-  await get_runtime_info(props.run_id).then(async (res_info) => {
-    if (!res_info.data) {
-      console.log("no runtime info data")
-      return
-    }
-    console.log(res_info.data)
-    await get_runtime_stage(props.run_id).then((res_stage) => {
-      if (!res_stage.data) {
-        console.log("no runtime stage data")
-        return
-      }
-      console.log(res_stage.data)
-      handleGetRuntimeInfoRes(res_info, res_stage)
-    })
-  })
-
-
-  await get_run_profile(props.run_id).then((res) => {
-    if (!res.data) {
-      console.log("no profile data")
-      return
-    }
-    handleGetProfileRes(res)
-  })
-}
-
 const setProfileData = ()=> {
   profileTimeChart.setOption({
     series: profileData.timeSeries,
@@ -566,46 +533,48 @@ const setRuntimeData = ()=> {
   })
 }
 
-onMounted(async () => {
-  await updateShouldRefresh()
-
-  if (!shouldRefresh.value) {
-    await getData()
-  } else {
-    console.log("should refresh")
-    refreshInterval = setInterval(() => {
-      get_current_runtime_info().then(async (res_info) => {
-        if (!res_info.data) {
-          console.log("no runtime info data")
-          return
-        }
-        await get_current_runtime_stage().then((res_stage) => {
-          if (!res_stage.data) {
-            console.log("no runtime stage data")
-            return
-          }
-          handleGetRuntimeInfoRes(res_info, res_stage)
-        })
-        setRuntimeData()
-      })
-      get_current_profile().then((res) => {
-        if (!res.data) {
-          console.log("no profile data")
-          return
-        }
-        handleGetProfileRes(res)
-        setProfileData()
-      })
-      updateShouldRefresh()
-    }, 1000)
+async function refresh() {
+  try {
+    const {data} = await get_run(props.run_id)
+    if (disposed) return
+    run.value = data
+    if (!data) {
+      loadError.value = 'Run was not found.'
+      return
+    }
+    loadError.value = ''
+    const uid = data.run_uid ?? props.run_id
+    const active = ['Pending', 'Running', 'Stopping'].includes(data.status)
+    const [info, stages, profile] = await Promise.all(active
+      ? [get_current_runtime_info(uid), get_current_runtime_stage(uid), get_current_profile(uid)]
+      : [get_runtime_info(uid), get_runtime_stage(uid), get_run_profile(uid)])
+    if (disposed) return
+    if (info.data?.x_axis) {
+      handleGetRuntimeInfoRes(info, stages)
+      setRuntimeData()
+    }
+    if (profile.data?.series) {
+      handleGetProfileRes(profile)
+      setProfileData()
+    }
+    if (active) refreshTimer = setTimeout(refresh, 1000)
+  } catch {
+    if (!disposed) {
+      loadError.value = 'Run details could not be loaded.'
+      refreshTimer = setTimeout(refresh, 3000)
+    }
   }
+}
 
+onMounted(() => {
   createProfileCharts()
   createRuntimeInfoCharts()
+  refresh()
 })
 
 onUnmounted(() => {
-  clearInterval(refreshInterval)
+  disposed = true
+  clearTimeout(refreshTimer)
   const charts = [profileTimeChart, profileMemoryChart, profileStagesChart, runTimeCPUChart, runTimeMemoryChart]
   charts.forEach(chart => {
     if (chart) {
@@ -614,21 +583,28 @@ onUnmounted(() => {
   })
 })
 
-watch(shouldRefresh, async (newVal) => {
-  if (!newVal) {
-    console.log("stop refresh runtime info and profile")
-    clearInterval(refreshInterval)
-    await getData()
-    setRuntimeData()
-    setProfileData()
-  }
-})
-
 
 </script>
 
 <template>
   <el-container>
+    <el-main class="checker-results">
+      <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" />
+      <template v-if="run">
+        <h2>Checker results</h2>
+        <el-tag :type="presentation.type">{{ presentation.label }}</el-tag>
+        <p v-if="run.error">{{ run.error }}</p>
+        <el-table v-if="run.checker_results?.length" :data="run.checker_results">
+          <el-table-column prop="checker" label="Checker" />
+          <el-table-column prop="isolation" label="Isolation" />
+          <el-table-column prop="status" label="Status" width="140" />
+          <el-table-column prop="duration_ms" label="Duration (ms)" width="150" />
+          <el-table-column label="Details">
+            <template #default="{ row }">{{ row.error || row.skipped_reason }}</template>
+          </el-table-column>
+        </el-table>
+      </template>
+    </el-main>
     <el-header>
       <span class="info">
         Runtime Info
@@ -653,6 +629,10 @@ watch(shouldRefresh, async (newVal) => {
 </template>
 
 <style scoped>
+.checker-results {
+  flex: none;
+}
+
 .runtime-info-container {
   display: flex;
 }

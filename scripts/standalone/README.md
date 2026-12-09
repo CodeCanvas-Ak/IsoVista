@@ -25,7 +25,7 @@ Default development connection settings:
 | MySQL | `jdbc:mysql://127.0.0.1:3306/` | `dbtest` | `dbtest` | `dbtest_pwd` |
 | PostgreSQL | `jdbc:postgresql://127.0.0.1:5432/` | `dbtest` | `dbtest` | `dbtest_pwd` |
 
-Select the collector name that matches the Java implementation; see the registration table in [ROADMAP.md](../../ROADMAP.md). IsoVista collectors may create, clear, or drop `dbtest` objects.
+Select the collector from the registration table in [ROADMAP.md](../../ROADMAP.md). IsoVista creates and removes a private table per collection in the dedicated `dbtest` namespace.
 
 ## Inspect and stop
 

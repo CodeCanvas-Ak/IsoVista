@@ -1,10 +1,10 @@
 import { createRouter, createWebHashHistory } from "vue-router"
 
-const Configuration = () => import("@/components/Configuration.vue")
-const BugList = () => import("@/components/BugList.vue")
-const BugView = () => import("@/components/BugView.vue")
-const RunList = () => import("@/components/RunList.vue")
-const RunView = () => import("@/components/RunView.vue")
+const Configuration = () => import("@/features/configuration/Configuration.vue")
+const BugList = () => import("@/features/bugs/BugList.vue")
+const BugView = () => import("@/features/bugs/BugView.vue")
+const RunList = () => import("@/features/runs/RunList.vue")
+const RunView = () => import("@/features/runs/RunView.vue")
 
 const routes = [
   { path: '/', component: Configuration },

@@ -33,7 +33,7 @@ export function get_run_list() {
 const downloadUrl = "/download/"
 
 export function download_bug(bug_id) {
-    return request.get(downloadUrl + bug_id, {
+    return request.get(downloadUrl + encodeURIComponent(bug_id), {
         responseType: 'blob'
     })
 }
@@ -41,7 +41,7 @@ export function download_bug(bug_id) {
 const downloadRunUrl = "/download_run/"
 
 export function download_run(run_id) {
-    return request.get(downloadRunUrl + run_id, {
+    return request.get(downloadRunUrl + encodeURIComponent(run_id), {
         responseType: 'blob'
     })
 }
@@ -49,13 +49,13 @@ export function download_run(run_id) {
 const viewUrl = "/view/"
 
 export function get_graph(bug_id) {
-    return request.get(viewUrl + bug_id)
+    return request.get(viewUrl + encodeURIComponent(bug_id))
 }
 
 const currentLogUrl = "/current_log"
 
-export function get_current_log() {
-    return request.get(currentLogUrl)
+export function get_current_log(run) {
+    return request.get(currentLogUrl, {params: {run}})
 }
 
 const bugTagUrl = "/bug/tag"
@@ -80,28 +80,26 @@ export function get_runtime_info(run_id) {
     return request.get(runtimeInfoUrl + run_id)
 }
 
-const currentRunIdUrl = "/current_run_id"
-
-export function get_current_run_id() {
-    return request.get(currentRunIdUrl)
+export function get_run(run) {
+    return request.get(runUrl + "/" + encodeURIComponent(run))
 }
 
 const currentRunInfoUrl = "/current_runtime_info"
 
-export function get_current_runtime_info() {
-    return request.get(currentRunInfoUrl)
+export function get_current_runtime_info(run) {
+    return request.get(currentRunInfoUrl, {params: {run}})
 }
 
 const currentProfileUrl = "/current_profile"
 
-export function get_current_profile() {
-    return request.get(currentProfileUrl)
+export function get_current_profile(run) {
+    return request.get(currentProfileUrl, {params: {run}})
 }
 
 const stopRunUrl = "/stop"
 
-export function stop_run() {
-    return request.put(stopRunUrl)
+export function stop_run(run) {
+    return request.put(stopRunUrl, null, {params: {run}})
 }
 
 const runtimeStageUrl = "/runtime_stage/"
@@ -112,6 +110,6 @@ export function get_runtime_stage(run_id) {
 
 const currentRunStageUrl = "/current_runtime_stage"
 
-export function get_current_runtime_stage() {
-    return request.get(currentRunStageUrl)
+export function get_current_runtime_stage(run) {
+    return request.get(currentRunStageUrl, {params: {run}})
 }

@@ -1,7 +1,8 @@
 package checker.Viper;
 
-
 import checker.Checker;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
 import exceptions.NotImplementedException;
@@ -9,22 +10,20 @@ import history.History;
 import history.serializer.ViperHistorySerializer;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.io.FileUtils;
 import org.yaml.snakeyaml.Yaml;
 import util.RuntimeInfoRecorder;
+import util.RuntimePaths;
 import util.utils;
 
-import java.io.BufferedReader;
-import java.io.FileWriter;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Properties;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static util.Profiler.updateMemory;
 
@@ -32,117 +31,159 @@ import static util.Profiler.updateMemory;
 public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
 
     public static final String NAME = "Viper";
-    private static final String TMP_DIR_PATH = "./viper_tmp";
-    private static final String TMP_HIST_PATH = "./viper_tmp/logs/json";
-    private static final String PERF_PATH = "./viper_tmp/test_perf.txt";
-    private static final String PYTHON_INTERPRETER = "python3";
-    private static final String PYTHON_MAIN_SCRIPT = "./third_party/Viper/src/main_allcases.py";
-    private static final String CONFIG_PTH = "./viper_tmp/config.yaml";
-    private static final Map<String, Object> configYamlMap;
-    // magic words in perf file
+    private static final String PYTHON_MAIN_SCRIPT = "third_party/Viper/src/main_allcases.py";
     private static final String TEST_RUN = "test_run";
-    private static final String SATISFY = "sat";
-    private static final String CONSTRUCTION = "constructing_graph";
-    private static final String SOLVING = "solving";
-    private static final String ENCODING = "encoding";
-
-    static {
-        try {
-            Files.createDirectories(Path.of(TMP_DIR_PATH));
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-        configYamlMap = new HashMap<>() {{
-            put("PREFIX", TMP_DIR_PATH);
-            put("LOG_DIR", FilenameUtils.concat(TMP_DIR_PATH, "logs"));
-            put("GRAPH_DIR", FilenameUtils.concat(TMP_DIR_PATH, "graphs"));
-            put("ANALYSIS_DIR", FilenameUtils.concat(TMP_DIR_PATH, "Analysis_logs"));
-            put("DEBUG", false);
-            put("REGENERATE", true);
-            put("HASFINAL", false);
-            put("ALGO", 6);
-        }};
-        Yaml yaml = new Yaml();
-        try (FileWriter writer = new FileWriter(CONFIG_PTH)) {
-            yaml.dump(configYamlMap, writer);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-    }
+    private static final ObjectMapper RESULT_MAPPER = new ObjectMapper()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private final Properties config;
-    private Map<String, Object> result;
+    private final List<String> commandPrefix;
+    private volatile Map<String, Long> profile = Map.of();
 
     public Viper(Properties config) {
+        this(config, List.of("python3", "-B", RuntimePaths.resolve(PYTHON_MAIN_SCRIPT).toString()));
+    }
+
+    Viper(Properties config, List<String> commandPrefix) {
         this.config = config;
+        this.commandPrefix = List.copyOf(commandPrefix);
     }
-
-    @SneakyThrows
-    private void runPython() {
-        // python3 ./main_allcases.py --config_file config.yaml --sub_dir json --perf_file ./test_perf.txt --strong-session --exp_name test_run
-        ProcessBuilder pb = new ProcessBuilder(PYTHON_INTERPRETER, PYTHON_MAIN_SCRIPT, "--config_file", CONFIG_PTH,
-                "--sub_dir", "json", "--perf_file", PERF_PATH, "--strong-session", "--exp_name", TEST_RUN);
-
-        Process process = pb.start();
-
-        RuntimeInfoRecorder.addPid(process.pid());
-
-        AtomicBoolean done = new AtomicBoolean(false);
-        var t = new Thread(() -> {
-            log.info("Start a thread to update python memory usage");
-            while (!done.get()) {
-                long mem = utils.getProcessMemoryUsage(process.pid());
-//                double cpu = utils.getProcessCPUUsage(process.pid());
-//                log.info("Python memory usage: " + mem + "KB");
-//                log.info("Python cpu usage: " + cpu + "%");
-                updateMemory(mem * 1024);
-                try {
-                    Thread.sleep(100);
-                } catch (InterruptedException e) {
-                }
-            }
-            log.info("Python memory monitor thread stopped");
-        });
-        t.setDaemon(true);
-        t.start();
-
-        BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-        String line;
-        while ((line = reader.readLine()) != null) {
-            log.info(line);
-        }
-
-        int exitCode = process.waitFor();
-        done.set(true);
-        RuntimeInfoRecorder.removePid(process.pid());
-
-        log.info("Python script exited with code: " + exitCode);
-    }
-
-    @SneakyThrows
-    private void getResult() {
-        Optional<String> lastLine = Files.lines(Path.of(PERF_PATH))
-                .reduce((first, second) -> second);
-        if (lastLine.isEmpty()) {
-            log.warn("Last line not found in " + PERF_PATH);
-            return;
-        }
-        ObjectMapper mapper = new ObjectMapper();
-        result = (Map<String, Object>) mapper.readValue(lastLine.get(), Map.class).get(TEST_RUN);
-    }
-
 
     @Override
     @SneakyThrows
     public boolean verify(History<VarType, ValType> history) {
-        if (config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE).equals("elle")) {
+        profile = Map.of();
+        if (!supportsHistoryType(config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE))) {
             throw new NotImplementedException();
-        } else {
-            new ViperHistorySerializer().serializeHistory((History<Long, Long>) history, TMP_HIST_PATH);
         }
-        runPython();
-        getResult();
-        return (boolean) result.get(SATISFY);
+
+        Path scratch = Files.createDirectories(Path.of("viper_tmp"));
+        Path directory = Files.createTempDirectory(scratch, "check-").toAbsolutePath();
+        try {
+            Path logDirectory = directory.resolve("logs");
+            Path configFile = directory.resolve("config.yaml");
+            Path resultFile = directory.resolve("test_perf.txt");
+            new ViperHistorySerializer().serializeHistory((History<Long, Long>) history,
+                    logDirectory.resolve("json").toString());
+            writeConfig(directory, logDirectory, configFile);
+
+            runPython(directory, configFile, resultFile);
+            JsonNode result = readResult(resultFile);
+            profile = stageTimes(result);
+            return result.path("sat").booleanValue();
+        } finally {
+            if (!FileUtils.deleteQuietly(directory.toFile())) {
+                log.warn("Could not clean Viper workspace {}", directory);
+            }
+        }
+    }
+
+    private static void writeConfig(Path directory, Path logDirectory, Path configFile) throws IOException {
+        var config = Map.of(
+                "PREFIX", directory.toString(),
+                "LOG_DIR", logDirectory.toString(),
+                "GRAPH_DIR", directory.resolve("graphs").toString(),
+                "ANALYSIS_DIR", directory.resolve("Analysis_logs").toString(),
+                "DEBUG", false,
+                "REGENERATE", true,
+                "HASFINAL", false,
+                "ALGO", 6);
+        try (var writer = Files.newBufferedWriter(configFile)) {
+            new Yaml().dump(config, writer);
+        }
+    }
+
+    private void runPython(Path directory, Path configFile, Path resultFile) throws IOException, InterruptedException {
+        var command = new ArrayList<>(commandPrefix);
+        command.addAll(List.of("--config_file", configFile.toString(), "--sub_dir", "json",
+                "--perf_file", resultFile.toString(), "--strong-session", "--exp_name", TEST_RUN));
+        Path outputFile = directory.resolve("process.log");
+        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
+                .redirectOutput(outputFile.toFile()).start();
+
+        Thread monitor = memoryMonitor(process);
+        RuntimeInfoRecorder.addPid(process.pid());
+        try {
+            monitor.start();
+            int exitCode = process.waitFor();
+            String lastLine = logOutput(outputFile);
+            if (exitCode != 0) {
+                throw new IllegalStateException("Viper exited with code " + exitCode + lastLine);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } finally {
+            monitor.interrupt();
+            try {
+                if (process.isAlive()) {
+                    process.destroyForcibly().onExit().join();
+                }
+            } finally {
+                RuntimeInfoRecorder.removePid(process.pid());
+            }
+        }
+    }
+
+    private static Thread memoryMonitor(Process process) {
+        Thread monitor = new Thread(() -> {
+            try {
+                while (process.isAlive()) {
+                    updateMemory(utils.getProcessMemoryUsage(process.pid()) * 1024);
+                    Thread.sleep(100);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                log.debug("Viper memory sampling unavailable", e);
+            }
+        }, "viper-memory-monitor");
+        monitor.setDaemon(true);
+        return monitor;
+    }
+
+    private static String logOutput(Path outputFile) throws IOException {
+        String lastLine = "";
+        try (var reader = Files.newBufferedReader(outputFile)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                log.info(line);
+                if (!line.isBlank()) {
+                    lastLine = ": " + line;
+                }
+            }
+        }
+        return lastLine;
+    }
+
+    private static JsonNode readResult(Path resultFile) throws IOException {
+        if (!Files.isRegularFile(resultFile)) {
+            throw new IllegalStateException("Viper did not write a result file");
+        }
+        JsonNode root = RESULT_MAPPER.readTree(resultFile.toFile());
+        JsonNode result = root == null ? null : root.path(TEST_RUN);
+        if (result == null || !result.path("sat").isBoolean()) {
+            throw new IllegalStateException("Viper result must contain a boolean " + TEST_RUN + ".sat");
+        }
+        return result;
+    }
+
+    private static Map<String, Long> stageTimes(JsonNode result) {
+        Map<String, Long> stages = new LinkedHashMap<>();
+        addStage(result, "constructing_graph", "Construction", stages);
+        addStage(result, "encoding", "Encoding", stages);
+        addStage(result, "solving", "Solving", stages);
+        return Map.copyOf(stages);
+    }
+
+    private static void addStage(JsonNode result, String field, String stage, Map<String, Long> stages) {
+        JsonNode duration = result.path(field);
+        if (duration.isNumber()) {
+            double seconds = duration.doubleValue();
+            if (Double.isFinite(seconds) && seconds >= 0) {
+                stages.put(stage, (long) (seconds * 1000));
+            }
+        }
     }
 
     @Override
@@ -162,10 +203,6 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
 
     @Override
     public Map<String, Long> getProfileInfo() {
-        return new HashMap<>() {{
-            put("Construction", (long) ((double) result.get(CONSTRUCTION) * 1000));
-            put("Encoding", (long) ((double) result.get(ENCODING) * 1000));
-            put("Solving", (long) ((double) result.get(SOLVING) * 1000));
-        }};
+        return profile;
     }
 }

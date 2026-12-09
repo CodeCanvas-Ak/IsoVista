@@ -1,7 +1,7 @@
 <template>
   <el-container class="layout-container-demo" style="height: 100%">
     <Sidebar />
-    <router-view></router-view>
+    <router-view :key="$route.path" />
   </el-container>
 </template>
 

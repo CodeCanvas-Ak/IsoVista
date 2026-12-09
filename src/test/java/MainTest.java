@@ -2,6 +2,7 @@ import config.Config;
 import history.History;
 import history.Operation;
 import history.loader.TextHistoryLoader;
+import history.loader.ElleHistoryLoader;
 import history.loader.ElleHistoryLoader.ElleValue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -63,6 +64,29 @@ class MainTest {
         Main.outputBugHistory(history, config, tempDir);
 
         assertTrue(Files.exists(tempDir.resolve("bug_hist.edn")));
+    }
+
+    @Test
+    void rejectedImportedElleHistoryKeepsItsEventBytes() throws IOException {
+        Path input = tempDir.resolve("input.edn");
+        String original = "{:index 1, :type :invoke, :process 7, :value [[:append 0 1]]}\n"
+                + "{:index 2, :type :invoke, :process 8, :value [[:append 0 2]]}\n"
+                + "{:index 3, :type :ok, :process 7, :value [[:append 0 1]]}\n"
+                + "{:index 4, :type :fail, :process 8, :value [[:append 0 2]]}\n";
+        Files.writeString(input, original);
+        Properties config = new Properties();
+        config.setProperty(Config.HISTORY_TYPE, "ELLE");
+        config.setProperty(Config.WORKLOAD_SKIP_GENERATION, "true");
+        config.setProperty(Config.HISTORY_PATH, input.toString());
+
+        Path snapshot = Main.snapshotHistory(config, tempDir);
+        Files.writeString(input, "new input");
+        config.setProperty(Config.HISTORY_PATH, snapshot.toString());
+        History<Integer, ElleValue> history = new ElleHistoryLoader().loadHistory(snapshot.toString());
+
+        Main.outputBugHistory(history, config, tempDir);
+
+        assertEquals(original, Files.readString(tempDir.resolve("bug_hist.edn")));
     }
 
     @Test

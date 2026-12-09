@@ -8,13 +8,12 @@ import lombok.SneakyThrows;
 import org.apache.commons.math3.distribution.IntegerDistribution;
 import org.apache.commons.math3.distribution.UniformIntegerDistribution;
 import org.apache.commons.math3.distribution.ZipfDistribution;
+import util.SessionTasks;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Properties;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class GeneralGenerator implements Generator<Long, Long> {
     private final long session;
@@ -41,6 +40,9 @@ public class GeneralGenerator implements Generator<Long, Long> {
                 break;
             case "hotspot":
                 this.keyDistribution = new HotspotIntegerDistribution(1, (int) key, 0.2);
+                break;
+            default:
+                throw new IllegalArgumentException("Unknown key distribution: " + distribution);
         }
         this.readProbability = new BernoulliDistribution(readProportion);
     }
@@ -50,7 +52,6 @@ public class GeneralGenerator implements Generator<Long, Long> {
     public History<Long, Long> generate() {
         var history = new History<Long, Long>();
         var counts = new HashMap<Long, Long>();
-        ExecutorService executor = Executors.newFixedThreadPool((int) this.session);
         var todo = new ArrayList<Callable<Void>>();
         for (var iSession = 1; iSession <= this.session; iSession++) {
             int finalISession = iSession;
@@ -85,7 +86,7 @@ public class GeneralGenerator implements Generator<Long, Long> {
             };
             todo.add(task);
         }
-        executor.invokeAll(todo);
+        SessionTasks.run(todo);
         return history;
     }
 }

@@ -13,6 +13,7 @@ import org.yaml.snakeyaml.Yaml;
 import util.ConfigParser;
 import util.HistoryFingerprint;
 import util.HistoryLoaderFactory;
+import util.RuntimePaths;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -197,7 +198,7 @@ public final class RegressionSuite {
             boolean finished = process.waitFor(timeoutMs + STARTUP_GRACE_MS, TimeUnit.MILLISECONDS);
             result.setDurationMs((System.nanoTime() - startedAt) / 1_000_000L);
             if (!finished) {
-                process.destroyForcibly();
+                util.RuntimeInfoRecorder.destroyProcessTree(process.toHandle());
                 result.setActual("timeout");
                 result.setOutcome(CaseResult.ERROR);
                 result.setDetail("checker process did not finish within " + timeoutMs + " ms");
@@ -299,7 +300,8 @@ public final class RegressionSuite {
             result.setDetail("cannot load history: " + e.getMessage());
             return result;
         }
-        String historySha256 = HistoryFingerprint.ofHistory(history, historyType);
+        String historySha256 = "elle".equals(historyType) ? HistoryFingerprint.sha256(historyPath)
+                : HistoryFingerprint.ofHistory(history, historyType);
         result.setHistorySha256(historySha256);
 
         List<String> missing = check.requiresOrEmpty().stream()
@@ -330,6 +332,7 @@ public final class RegressionSuite {
         Properties config = new Properties();
         config.setProperty(Config.HISTORY_TYPE, historyType);
         config.setProperty(Config.HISTORY_PATH, historyPath.toString());
+        config.setProperty(Config.WORKLOAD_SKIP_GENERATION, "true");
         config.setProperty(Config.CHECKER_ISOLATION, resolved.getRight().toString());
 
         CheckerResult checkerResult = CheckerRunner.run(checkerClass, resolved.getRight(), check.getIsolation(),
@@ -418,7 +421,7 @@ public final class RegressionSuite {
             case "viper":
                 return commandSucceeds("python3", "-c", "import networkx, numpy, yaml");
             case "elle-cli":
-                return Files.isRegularFile(Paths.get("third_party", "elle-cli-0.1.7-standalone.jar"));
+                return Files.isRegularFile(RuntimePaths.resolve("third_party/elle-cli-0.1.7-standalone.jar"));
             default:
                 log.warn("Unknown regression requirement {}", requirement);
                 return false;

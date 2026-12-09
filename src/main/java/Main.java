@@ -24,6 +24,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,6 +45,14 @@ public class Main implements Callable<Integer> {
         var config = new Properties();
         try (var fileInputStream = new FileInputStream(configFile)) {
             config.load(fileInputStream);
+        }
+        // Archived imports keep a path relative to their archived configuration.
+        var historyPath = config.getProperty(Config.HISTORY_PATH);
+        if ("history_source.txt".equals(historyPath) || "history_source.edn".equals(historyPath)) {
+            Path sibling = Path.of(configFile).toAbsolutePath().getParent().resolve(historyPath);
+            if (Files.isRegularFile(sibling)) {
+                config.setProperty(Config.HISTORY_PATH, sibling.toString());
+            }
         }
         run(config);
         return 0;
@@ -66,7 +75,8 @@ public class Main implements Callable<Integer> {
             throw new IllegalArgumentException("Missing required configuration: " + Config.DB_TYPE);
         }
         var collector = collectors.get(databaseType.toLowerCase(Locale.ROOT));
-        if (collector == null) {
+        if (collector == null && !("NONE".equalsIgnoreCase(databaseType)
+                && Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION)))) {
             throw new IllegalArgumentException("Unknown database type: " + databaseType);
         }
 
@@ -79,10 +89,21 @@ public class Main implements Callable<Integer> {
             checkers.put(name.toLowerCase(Locale.ROOT), checkerImplClass);
         }
 
-        Files.createDirectories(Paths.get(Config.DEFAULT_CURRENT_PATH));
-        RuntimeInfoRecorder.start();
-        RuntimeStageRecorder.createCSV();
+        var currentDirectory = Files.createDirectories(Paths.get(Config.DEFAULT_CURRENT_PATH));
+        preservePreviousArtifacts(currentDirectory);
+        try {
+            RuntimeInfoRecorder.start();
+            RuntimeStageRecorder.createCSV();
+            runPrepared(config, startedAt, collector, checkers, currentDirectory);
+        } finally {
+            stopRecording();
+        }
+    }
 
+    @SneakyThrows
+    private static void runPrepared(Properties config, java.time.Instant startedAt,
+                                    Class<? extends Collector> collector,
+                                    Map<String, Class<? extends Checker>> checkers, Path currentDirectory) {
         var isolationStr = config.getProperty(Config.CHECKER_ISOLATION);
         List<Triple<Class<? extends Checker>, IsolationLevel, String>> checkerIsoList = new ArrayList<>();
         if (isolationStr.startsWith("[")) {
@@ -111,7 +132,9 @@ public class Main implements Callable<Integer> {
             config.setProperty(Config.WORKLOAD_HISTORY, "1");
             config.setProperty(Config.WORKLOAD_VARIABLE, "");
         }
-        var isolationLevel = config.getProperty(Config.CHECKER_ISOLATION);
+        var historyType = readHistoryType(config);
+        var historySource = skipGeneration ? snapshotHistory(config, currentDirectory) : null;
+        var historySourceSha256 = historySource == null ? null : HistoryFingerprint.sha256(historySource);
         var checkerTimeoutMs = Long.parseLong(config.getProperty(Config.CHECKER_TIMEOUT_MS, "0"));
         int nBatch = 1;
         AtomicInteger bugCount = new AtomicInteger();
@@ -122,6 +145,11 @@ public class Main implements Callable<Integer> {
         Map<String, Map<String, Long>> profileInfo = new HashMap<>();
         TriFunction<Integer, Integer, Integer, Void> runOneShot = (Integer currentBatch, Integer totalBatch, Integer nHist) -> {
             for (int i = 1; i <= nHist; i++) {
+                var verificationConfig = (Properties) config.clone();
+                verificationConfig.setProperty(Config.HISTORY_TYPE, historyType);
+                if (historySource != null) {
+                    verificationConfig.setProperty(Config.HISTORY_PATH, historySource.toString());
+                }
                 History history = null;
                 if (!skipGeneration) {
                     // generate history
@@ -143,18 +171,20 @@ public class Main implements Callable<Integer> {
                         throw new RuntimeException(e);
                     }
                 } else {
-                    history = loadHistory(config);
+                    history = loadHistory(verificationConfig);
                 }
 
-                var historyType = config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE).toLowerCase(Locale.ROOT);
-                var historySha256 = HistoryFingerprint.ofHistory(history, historyType);
+                // Imported EDN contains events the in-memory list-append model cannot reconstruct.
+                var historySha256 = "elle".equals(historyType) && historySourceSha256 != null
+                        ? historySourceSha256 : HistoryFingerprint.ofHistory(history, historyType);
                 log.info("History sha256: {}", historySha256);
 
                 // verify history
                 for (var checkerAndIsolation : checkerIsoList) {
                     var checker = checkerAndIsolation.getLeft();
                     var isolation = checkerAndIsolation.getMiddle();
-                    config.setProperty(Config.CHECKER_ISOLATION, isolation.toString());
+                    var checkerConfig = (Properties) verificationConfig.clone();
+                    checkerConfig.setProperty(Config.CHECKER_ISOLATION, isolation.toString());
                     log.info("Start history verification using checker {}", checker.getName() + "-" + isolation);
                     String tag = checker.getName() + "-" + isolation;
                     if (enableProfile) {
@@ -163,7 +193,7 @@ public class Main implements Callable<Integer> {
                     RuntimeStageRecorder.updateStage(ConfigParser.getCheckerIsolationAbbreviation(checkerAndIsolation.getRight()) + " Verification");
                     Checker checkerInstance;
                     try {
-                        checkerInstance = checker.getDeclaredConstructor(Properties.class).newInstance(config);
+                        checkerInstance = checker.getDeclaredConstructor(Properties.class).newInstance(checkerConfig);
                     } catch (InstantiationException | IllegalAccessException | InvocationTargetException |
                              NoSuchMethodException e) {
                         throw new RuntimeException(e);
@@ -183,13 +213,13 @@ public class Main implements Callable<Integer> {
                         case REJECT:
                             log.info("FIND BUG!");
                             // serialize history and output the counterexample
-                            var bugDir = Paths.get(Config.DEFAULT_CURRENT_PATH, String.format("bug_%d", bugCount.getAndIncrement()));
+                            var bugDir = currentDirectory.resolve("bug_" + bugCount.getAndIncrement());
                             try {
                                 Files.createDirectories(bugDir);
                             } catch (IOException e) {
                                 throw new RuntimeException("Failed to create bug directory " + bugDir, e);
                             }
-                            outputBugHistory(history, config, bugDir);
+                            outputBugHistory(history, checkerConfig, bugDir);
                             var counterexample = CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
                             writeBugMetadata(bugDir, result, counterexample, historySha256);
                             break;
@@ -257,38 +287,58 @@ public class Main implements Callable<Integer> {
             }
         }
 
-        RuntimeInfoRecorder.stop();
-        RuntimeStageRecorder.close();
+        stopRecording();
 
         // output to the specific dir
         var outputPath = config.getProperty(Config.OUTPUT_PATH, Config.DEFAULT_OUTPUT_PATH);
-        config.setProperty(Config.CHECKER_ISOLATION, isolationLevel);
 
         RunRecord runRecord = new RunRecord();
         runRecord.setStartedAt(startedAt.toString());
         runRecord.setEndedAt(java.time.Instant.now().toString());
         runRecord.setCodeRevision(BuildInfo.revision());
         runRecord.setCodeVersion(BuildInfo.version());
-        runRecord.setConfigSha256(HistoryFingerprint.ofProperties(config));
-        runRecord.setHistoryType(config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE));
-        runRecord.setHistoryPath(config.getProperty(Config.HISTORY_PATH));
+        var archivedConfig = (Properties) config.clone();
+        if (historySource != null) {
+            archivedConfig.setProperty(Config.HISTORY_PATH, historySource.getFileName().toString());
+        } else {
+            archivedConfig.remove(Config.HISTORY_PATH);
+        }
+        runRecord.setConfigSha256(HistoryFingerprint.ofProperties(archivedConfig));
+        runRecord.setHistoryType(historyType);
+        runRecord.setHistoryPath(archivedConfig.getProperty(Config.HISTORY_PATH));
         runRecord.setHistorySha256(checkerResults.isEmpty() ? null : checkerResults.get(0).getHistorySha256());
         runRecord.setHistoryHashes(checkerResults.stream().map(CheckerResult::getHistorySha256)
                 .distinct().collect(Collectors.toList()));
-        var historyPath = config.getProperty(Config.HISTORY_PATH);
-        if (historyPath != null && skipGeneration) {
-            try {
-                runRecord.setHistorySourceSha256(HistoryFingerprint.sha256(Paths.get(historyPath)));
-            } catch (RuntimeException e) {
-                log.warn("Cannot hash the history source {}: {}", historyPath, e.getMessage());
-            }
-        }
+        runRecord.setHistorySourceSha256(historySourceSha256);
         runRecord.setEnvironment(RunRecord.environment());
         runRecord.setCheckerResults(checkerResults);
         runRecord.setStatus("completed");
         RuntimeDataSerializer.getInstance(outputPath, config.getProperty(Config.OUTPUT_RUN_ID))
-                .outputToPath(historyNum * nBatch, bugCount.get(), config, enableProfile,
-                        Paths.get(Config.DEFAULT_CURRENT_PATH), checkerResults, runRecord);
+                .outputToPath(historyNum * nBatch, bugCount.get(), archivedConfig, enableProfile,
+                        currentDirectory, checkerResults, runRecord);
+    }
+
+    private static void stopRecording() {
+        try {
+            RuntimeInfoRecorder.stop();
+        } finally {
+            RuntimeStageRecorder.close();
+        }
+    }
+
+    private static void preservePreviousArtifacts(Path currentDirectory) throws IOException {
+        // Logback owns the active output.log. Move completed files from an earlier failed CLI run.
+        List<Path> previous;
+        try (var items = Files.list(currentDirectory)) {
+            previous = items.filter(path -> !path.getFileName().toString().startsWith("output.log"))
+                    .collect(Collectors.toList());
+        }
+        if (!previous.isEmpty()) {
+            Path archive = Files.createDirectories(Path.of("workspaces", "cli_previous_" + UUID.randomUUID()));
+            for (Path item : previous) {
+                Files.move(item, archive.resolve(item.getFileName()));
+            }
+        }
     }
 
     @SneakyThrows
@@ -308,23 +358,45 @@ public class Main implements Callable<Integer> {
     }
 
     static History loadHistory(Properties config) {
-        var historyPath = config.getProperty(Config.HISTORY_PATH);
-        var historyType = config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE).toLowerCase(Locale.ROOT);
-        return HistoryLoaderFactory.getHistoryLoader(historyType).loadHistory(historyPath);
+        return HistoryLoaderFactory.getHistoryLoader(readHistoryType(config))
+                .loadHistory(config.getProperty(Config.HISTORY_PATH));
     }
 
-    static void outputBugHistory(History history, Properties config, Path bugDir) {
-        var historyType = config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE).toLowerCase(Locale.ROOT);
-        String fileName;
-        if (Config.DEFAULT_HISTORY_TYPE.equals(historyType)) {
-            fileName = "bug_hist.txt";
-        } else if ("elle".equals(historyType)) {
-            fileName = "bug_hist.edn";
-        } else {
-            throw new IllegalArgumentException("Unsupported history type: " + historyType);
+    @SneakyThrows
+    static Path snapshotHistory(Properties config, Path directory) {
+        String source = config.getProperty(Config.HISTORY_PATH);
+        if (source == null || source.isBlank()) {
+            throw new IllegalArgumentException("Missing required configuration: " + Config.HISTORY_PATH);
         }
-        HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer(historyType);
-        serializer.serializeHistory(history, bugDir.resolve(fileName).toString());
+        Path snapshot = directory.resolve("history_source." + historyExtension(readHistoryType(config)));
+        return Files.copy(Paths.get(source), snapshot, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    @SneakyThrows
+    static void outputBugHistory(History history, Properties config, Path bugDir) {
+        var historyType = readHistoryType(config);
+        Path destination = bugDir.resolve("bug_hist." + historyExtension(historyType));
+        if ("elle".equals(historyType) && Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION))) {
+            Files.copy(Paths.get(config.getProperty(Config.HISTORY_PATH)), destination);
+        } else {
+            HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer(historyType);
+            serializer.serializeHistory(history, destination.toString());
+        }
+    }
+
+    private static String readHistoryType(Properties config) {
+        return config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE).toLowerCase(Locale.ROOT);
+    }
+
+    private static String historyExtension(String historyType) {
+        switch (historyType) {
+            case "text":
+                return "txt";
+            case "elle":
+                return "edn";
+            default:
+                throw new IllegalArgumentException("Unsupported history type: " + historyType);
+        }
     }
 
     @SneakyThrows

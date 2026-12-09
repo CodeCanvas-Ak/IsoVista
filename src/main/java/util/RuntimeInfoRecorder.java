@@ -5,137 +5,95 @@ import config.Config;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.File;
-import java.io.FileWriter;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
-import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantLock;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class RuntimeInfoRecorder {
-    static final Lock lock = new ReentrantLock();
-    static final String ExportCSVPath = Paths.get(Config.DEFAULT_CURRENT_PATH, "runtime_info.csv").toString();
-    static ArrayList<Long> pidList = new ArrayList<>();
-    static ArrayList<Long> timestampList = new ArrayList<>();
-    static ArrayList<Double> cpuUsageList = new ArrayList<>();
-    static ArrayList<Long> memoryUsageList = new ArrayList<>();
-    static Thread recordThread;
-    static Thread flushThread;
-    static FileWriter csvWriter;
-    static AtomicInteger atomicInt = new AtomicInteger(0);
+    private static final Set<Long> PIDS = ConcurrentHashMap.newKeySet();
+    private static final Path OUTPUT = Path.of(Config.DEFAULT_CURRENT_PATH, "runtime_info.csv");
+    private static final OperatingSystemMXBean OS_BEAN =
+            ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
+    private static ScheduledExecutorService sampler;
+    private static BufferedWriter writer;
 
     @SneakyThrows
-    public static void start() {
-        log.info("Create csv file: {}", ExportCSVPath);
-        File file = new File(ExportCSVPath);
-        file.createNewFile();
-        csvWriter = new FileWriter(file, true);
-        csvWriter.write("timestamp,cpu(%),memory(byte)\n");
-
-        recordThread = new Thread(() -> {
-            while (true) {
-                lock.lock();
-                timestampList.add(System.currentTimeMillis());
-                updateCPU();
-                updateMemory();
-                lock.unlock();
-                try {
-                    Thread.sleep(500);
-                } catch (InterruptedException e) {
-                }
-            }
+    public static synchronized void start() {
+        writer = Files.newBufferedWriter(OUTPUT);
+        writer.write("timestamp,cpu(%),memory(byte)\n");
+        writer.flush();
+        sampler = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "runtime-info");
+            thread.setDaemon(true);
+            return thread;
         });
-        log.info("Start record thread");
-        recordThread.setDaemon(true);
-        recordThread.start();
-
-        flushThread = new Thread(() -> {
-            while (true) {
-                writeToCSV();
-                try {
-                    Thread.sleep(2000);
-                } catch (InterruptedException e) {
-                    writeToCSV();
-                }
-            }
-        });
-        log.info("Start flush thread");
-        flushThread.setDaemon(true);
-        flushThread.start();
+        sampler.scheduleWithFixedDelay(RuntimeInfoRecorder::record, 0, 500, TimeUnit.MILLISECONDS);
     }
 
     @SneakyThrows
-    public static void stop() {
-        recordThread.interrupt();
-        recordThread = null;
-        flushThread.interrupt();
-        flushThread = null;
-        csvWriter.close();
-    }
-
-    static void writeToCSV() {
-        lock.lock();
-        for (int i = atomicInt.get(); i < timestampList.size(); i++) {
-            long timestamp = timestampList.get(i);
-            double cpuUsage = cpuUsageList.get(i);
-            long memoryUsage = memoryUsageList.get(i);
+    public static synchronized void stop() {
+        if (sampler != null) {
+            sampler.shutdownNow();
+            sampler = null;
+        }
+        if (writer != null) {
             try {
-                csvWriter.write(String.format("%d,%.2f,%d\n", timestamp, cpuUsage, memoryUsage));
-                csvWriter.flush();
-            } catch (IOException e) {
+                writer.close();
+            } finally {
+                writer = null;
             }
         }
-        atomicInt.set(timestampList.size());
-        lock.unlock();
+    }
+
+    private static synchronized void record() {
+        if (writer == null) {
+            return;
+        }
+        long timestamp = System.currentTimeMillis();
+        var runtime = Runtime.getRuntime();
+        long memory = runtime.totalMemory() - runtime.freeMemory();
+        double cpu = OS_BEAN.getProcessCpuLoad() * 100;
+        for (long pid : PIDS) {
+            try {
+                cpu += utils.getProcessCPUUsage(pid);
+                memory += utils.getProcessMemoryUsage(pid) * 1024;
+            } catch (Exception e) {
+                log.debug("Cannot sample external process {}", pid, e);
+            }
+        }
+        try {
+            writer.write(String.format(Locale.ROOT, "%d,%.2f,%d%n", timestamp, cpu, memory));
+            writer.flush();
+        } catch (IOException e) {
+            log.warn("Cannot write runtime metrics", e);
+        }
     }
 
     public static void addPid(long pid) {
-        lock.lock();
-        pidList.add(pid);
-        lock.unlock();
+        PIDS.add(pid);
     }
 
     public static void removePid(long pid) {
-        lock.lock();
-        pidList.remove(pid);
-        lock.unlock();
+        PIDS.remove(pid);
     }
 
-    /**
-     * Stops the external processes registered by checkers. Used when a verification is
-     * abandoned because of a timeout, so a timed out external checker cannot keep running.
-     */
     public static void destroyRegisteredProcesses() {
-        lock.lock();
-        try {
-            for (var pid : new ArrayList<>(pidList)) {
-                ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
-            }
-        } finally {
-            lock.unlock();
+        for (long pid : PIDS) {
+            ProcessHandle.of(pid).ifPresent(RuntimeInfoRecorder::destroyProcessTree);
         }
     }
 
-
-    static void updateCPU() {
-        OperatingSystemMXBean osBean = ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
-        double processCpuUsage = osBean.getProcessCpuLoad() * 100;
-        for (var pid : pidList) {
-            processCpuUsage += utils.getProcessCPUUsage(pid);
-        }
-        cpuUsageList.add(processCpuUsage);
-    }
-
-    static void updateMemory() {
-        var runtime = Runtime.getRuntime();
-        var currentMemory = runtime.totalMemory() - runtime.freeMemory();
-        for (var pid : pidList) {
-            currentMemory += utils.getProcessMemoryUsage(pid) * 1024;
-        }
-        memoryUsageList.add(currentMemory);
+    public static void destroyProcessTree(ProcessHandle process) {
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
     }
 }

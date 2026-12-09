@@ -43,16 +43,16 @@ public class SMTCheckerSI<VarType, ValType> implements Checker<VarType, ValType>
     @Override
     @SneakyThrows
     public boolean verify(History<VarType, ValType> history) {
-        this.history = history;
         String historyType = config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE);
         if (historyType.equals("elle")) {
-            history.addInitSessionElle();
-            new ElleTextHistorySerializer().serializeHistory((History<Integer, ElleHistoryLoader.ElleValue>) history, TMP_HIST_PATH);
+            this.history = history.withElleInitialization();
+            new ElleTextHistorySerializer().serializeHistory((History<Integer, ElleHistoryLoader.ElleValue>) this.history, TMP_HIST_PATH);
         } else {
-            new TextHistorySerializer().serializeHistory((History<Long, Long>) history, TMP_HIST_PATH);
+            this.history = history;
+            new TextHistorySerializer().serializeForNative((History<Long, Long>) history, TMP_HIST_PATH);
         }
 
-        satisfyINT = Utils.verifyInternalConsistency(history);
+        satisfyINT = Utils.verifyInternalConsistency(this.history);
         if (satisfyINT != null) {
             return false;
         }
