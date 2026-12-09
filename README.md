@@ -69,6 +69,7 @@ IsoVista can load Jepsen/Elle-style list-append histories. See the [Jepsen histo
 ## Usage and extension guides
 
 - [Reproduce the SI checker comparison](docs/run-si-experiment.md). Run a Docker-budgeted YAML experiment and regenerate the figures from its archive.
+- Shorten a PolySI counterexample while retaining a verified cycle. [Offline history reduction](docs/run-history-reduction.md)
 - [Contributing guide](CONTRIBUTING.md): development workflow, change expectations, and pull-request checklist.
 - Walk through the SI demo, checker comparisons, and generated workloads. [Use cases](docs/use-cases.md)
 - [How to check a new database](docs/how-to-check-a-new-database.md): current collector extension steps.

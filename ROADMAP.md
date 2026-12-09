@@ -45,7 +45,7 @@ Vue：Configuration / RunList / RunView / BugList / BugView
 | `src/test/java/` | SI/SER 算法、主流程、Elle 适配、统一结果、回归套件、结果归档与历史 round-trip | `TestSIVerifier`、`TestSERVerifier`、`MainTest`、`ElleTest`、`CheckerRunnerTest`、`RegressionSuiteTest`、`RuntimeDataSerializerTest`、`HistoryFingerprintTest` |
 | `backend/test_main.py`、`backend/test_graph_view.py` | 后端存储、运行隔离、归档读写及 DOT 契约回归 | 使用临时目录，禁止真实 worker 启动 |
 | `benchmarks/regression/` | 回归历史和用例清单，逐条声明 checker、隔离级别、预期 verdict 与依赖 | `regression.RegressionSuite` |
-| `scripts/experiments/` | Docker 同预算 SI 实验及离线分析 | [命令与归档口径](docs/run-si-experiment.md) |
+| `scripts/experiments/` | Docker 同预算 SI 实验、离线分析及 PolySI 历史归约 | [实验归档](docs/run-si-experiment.md) · [历史归约](docs/run-history-reduction.md) |
 | `examples/histories/` | SI、SER、TCC 原始历史样例 | 预期结论已在回归用例中实际验证 |
 | `scripts/standalone/` | MySQL、PostgreSQL 本地 Compose | 对应 compose 文件 |
 | `third_party/` | Viper、MonoSAT、Elle CLI 等资产 | 不手改 |
@@ -195,5 +195,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **阶段 2 已实现 SI 正反例的同预算 YAML 对照及离线报告。** 当前矩阵按导入历史、checker 和重复编号展开。参见 [实验运行指南](docs/run-si-experiment.md)。后续按课题需求扩展负载参数和代表性历史。
 
 阶段 3 的本地入口见 [Docker 启动](README.md#run-this-checkout-with-docker) 和 [SI 演示](docs/use-cases.md#demonstrate-si-with-uploaded-histories)。演示使用上传历史，覆盖接受、拒绝和非法历史导致的运行失败。
+
+主线后的离线历史归约支持带初始事务和唯一写值的文本历史。它保留 PolySI 的 SI 反例环，并在独立容器中复核最终历史。 [运行指南](docs/run-history-reduction.md)
 
 修改目录、入口、配置键、API、结果字段或测试命令后，同步更新本文及直接消费者；阶段性流水账和长期设计细节不要写入本文件。
