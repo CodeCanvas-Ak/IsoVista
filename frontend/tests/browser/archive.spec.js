@@ -1,0 +1,139 @@
+import {readFile} from 'node:fs/promises'
+import {expect, test} from '@playwright/test'
+
+const runUid = 'run_browser'
+const bugUid = `${runUid}:bug_0`
+const invalidUid = `${runUid}:bug_1`
+const isolation = 'SNAPSHOT_ISOLATION'
+
+function graphArchive(uid, fields) {
+  return {
+    schema_version: 1,
+    name: 'Bug',
+    nodes: [],
+    edges: [],
+    warnings: [],
+    counterexample: {format: 'dot', ref: 'conflict.dot'},
+    context: {checker: 'PolySI', isolation, run_uid: runUid, bug_uid: uid},
+    ...fields,
+  }
+}
+
+async function stubArchive(page, responses, files = {}) {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+
+  await page.route('**/*', async route => {
+    const request = route.request()
+    if (!['xhr', 'fetch'].includes(request.resourceType())) return route.continue()
+
+    const path = decodeURIComponent(new URL(request.url()).pathname)
+    const headers = {'Access-Control-Allow-Origin': '*'}
+    if (request.method() === 'GET') {
+      if (Object.hasOwn(responses, path)) return route.fulfill({headers, json: responses[path]})
+      if (Object.hasOwn(files, path)) {
+        return route.fulfill({headers, body: files[path], contentType: 'text/vnd.graphviz'})
+      }
+    }
+    errors.push(`Unexpected archive request: ${request.method()} ${path}`)
+    return route.abort()
+  })
+  return errors
+}
+
+async function expectPainted(canvas) {
+  await expect(canvas).toBeVisible()
+  await expect.poll(() => canvas.evaluate(source => {
+    const sample = document.createElement('canvas')
+    sample.width = sample.height = 32
+    const context = sample.getContext('2d')
+    context.drawImage(source, 0, 0, sample.width, sample.height)
+    const {data} = context.getImageData(0, 0, sample.width, sample.height)
+    return data.some((channel, index) => channel !== data[index % 4])
+  }), {message: 'The canvas should contain painted content'}).toBe(true)
+}
+
+test('archived checker results and counterexample graph render in one session', async ({page}) => {
+  const errors = await stubArchive(page, {
+    [`/run/${runUid}`]: {
+      run_uid: runUid,
+      status: 'Finished',
+      bug_count: 1,
+      checker_results: [{checker: 'PolySI', isolation, status: 'reject', duration_ms: 14}],
+    },
+    [`/runtime_info/${runUid}`]: {x_axis: [100, 200], cpu: [5, 10], memory: [1048576, 2097152]},
+    [`/runtime_stage/${runUid}`]: [],
+    [`/run_profile/${runUid}`]: {
+      name: 'transactions', x_axis: [3], series: [
+        {checker: 'PolySI', time: [14], memory: [1024], stage_times: {Verify: [12]}},
+      ],
+    },
+    '/bug_list': [{
+      bug_id: 1, bug_uid: bugUid, checker_isolation: isolation, db_type: 'H2',
+      db_isolation: 'REPEATABLE_READ', timestamp: 1765324800000,
+    }],
+    [`/view/${bugUid}`]: graphArchive(bugUid, {
+      nodes: [
+        {id: 't1', label: 'T1', in_cycle: true, ops: 'w(x, 1)', relate_to: []},
+        {id: 't2', label: 'T2', in_cycle: true, relate_to: []},
+        {id: 't3', label: 'T3', in_cycle: false, relate_to: []},
+      ],
+      edges: [
+        {id: 'e1', source: 't1', target: 't2', label: 'WR(x)', style: 'solid', in_cycle: true, relate_to: []},
+        {id: 'e2', source: 't2', target: 't1', label: 'RW(y)', style: 'solid', in_cycle: true, relate_to: []},
+        {id: 'e3', source: 't2', target: 't3', label: 'WW(z)', style: 'dotted', in_cycle: false, relate_to: ['e1']},
+      ],
+    }),
+  })
+
+  await Promise.all([
+    ...['runtime_info', 'runtime_stage', 'run_profile'].map(endpoint => page.waitForResponse(
+      response => new URL(response.url()).pathname === `/${endpoint}/${runUid}` && response.ok(),
+    )),
+    page.goto(`/#/run_view/${runUid}`),
+  ])
+  await expect(page.getByRole('heading', {name: 'Checker results'})).toBeVisible()
+  await expect(page.getByText('Violations found', {exact: true})).toBeVisible()
+  await expect(page.getByRole('row').filter({hasText: 'PolySI'})).toContainText('reject')
+  await expectPainted(page.locator('#runtime-cpu canvas').first())
+  await expectPainted(page.locator('#profile-time canvas').first())
+  await expect(page.getByRole('alert')).toHaveCount(0)
+
+  await page.getByRole('menuitem', {name: 'Bugs', exact: true}).click()
+  await page.getByRole('button', {name: 'View', exact: true}).click()
+  const graph = page.getByRole('region', {name: 'Dependency graph'})
+  const status = graph.getByRole('status')
+  await expectPainted(graph.locator('canvas'))
+  await expect(status).toHaveText(/Counterexample cycle.*2 of 3 transactions.*2 of 3 dependencies/)
+  await page.getByLabel('Inspect transaction or dependency').selectOption('node:t1')
+  await expect(page.getByLabel('Graph item details')).toContainText('w(x, 1)')
+  await graph.getByRole('button', {name: 'View full graph'}).click()
+  await expect(status).toHaveText(/Full graph.*3 of 3 transactions.*3 of 3 dependencies/)
+  await graph.getByRole('button', {name: 'Focus cycle'}).click()
+  await expect(status).toContainText('2 of 3 transactions')
+  await expect(graph.getByRole('button', {name: 'View full graph'})).toBeEnabled()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('an unparseable graph still offers the exact original DOT', async ({page}) => {
+  const original = 'digraph { invalid -> }\n'
+  const message = 'Conflict graph could not be parsed. Download the original DOT for inspection.'
+  const errors = await stubArchive(page, {
+    [`/view/${invalidUid}`]: graphArchive(invalidUid, {message}),
+  }, {[`/download_dot/${invalidUid}`]: original})
+
+  await page.goto(`/#/bug_view/${encodeURIComponent(invalidUid)}`)
+  await expect(page.getByRole('status')).toHaveText(message)
+  await expect(page.getByRole('region', {name: 'Dependency graph'})).toHaveCount(0)
+  const downloadEvent = page.waitForEvent('download')
+  await page.getByRole('button', {name: 'Original DOT'}).click()
+  const download = await downloadEvent
+  expect(await download.failure()).toBeNull()
+  expect(download.suggestedFilename()).toBe(`bug-${runUid}_bug_1.dot`)
+  expect(await readFile(await download.path())).toEqual(Buffer.from(original))
+  expect(errors).toEqual([])
+})

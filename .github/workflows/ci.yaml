@@ -72,3 +72,14 @@ jobs:
         run: node --test src/features/bugs/graphPresentation.test.js
       - name: Build the frontend
         run: npm run build
+      - name: Install the headless Chromium browser
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: Run browser smoke tests against the production build
+        run: npm run test:browser
+      - name: Upload browser failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-browser-failures
+          path: result/frontend-browser/
+          if-no-files-found: ignore

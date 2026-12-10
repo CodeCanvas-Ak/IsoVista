@@ -122,6 +122,8 @@ python -m unittest backend.test_main backend.test_graph_view
 npm ci
 node --test src/features/bugs/graphPresentation.test.js
 npm run build
+npx playwright install --only-shell chromium
+npm run test:browser
 
 # 正式集成镜像
 docker build --no-cache -t isovista .
@@ -173,7 +175,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### P1：影响实验与维护
 
-- 浏览器已有人工冒烟验收记录，前端组件和 E2E 回归尚未纳入 CI。修改路由或图形组件后需在浏览器重新核验。
+- 前端 CI 在生产构建后使用 Chromium 和固定归档 API 响应，覆盖运行详情图表、反例环与完整图切换、无预览时下载原始 DOT。上传、队列与真实 FastAPI 联调沿用人工端到端验收。
 - `yugabyte_tcc.txt` 是 text RW-register 历史，Elle 使用 list-append EDN；两者没有通用等价转换，当前分别用于 C4 与真实 EDN 核验，不得混用 verdict 口径。
 - 反例图能力按 checker 不同：PolySI 与 SMT 输出 DOT，Elle 只能输出 SVG 且需要 graphviz（缺失时自动不绘图），Viper 当前没有反例图。`counterexample_format` 如实记录，Bug 页面可打开不等于该 checker 有冲突图。
 - `chart` 与 `graph` 为避免运行时循环初始化错误而保留完整懒加载单元，体积即 ECharts/G6 运行时本身；后续优化必须同时验证 Run/Bug 路由。

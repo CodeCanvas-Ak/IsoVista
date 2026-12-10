@@ -33,6 +33,18 @@ npm run build
 npm run preview
 ```
 
+## Browser smoke tests
+
+With the locked dependencies installed, run these commands from `frontend/`:
+
+```bash
+npx playwright install --only-shell chromium
+npm run build
+npm run test:browser
+```
+
+The tests start a local preview of `dist/` and serve fixed archive API responses inside Chromium. They cover the archived run charts, the counterexample cycle and full graph, and the original DOT download when the graph has no preview. The frontend CI job runs the same tests after building and saves traces for failures.
+
 ## Code map
 
 - `src/features/configuration/` handles configuration and history upload.
