@@ -47,6 +47,8 @@ The tests start a local preview of `dist/` and serve fixed archive API responses
 
 To exercise the real upload, queue, checker, and archive flow, [start a disposable Docker container](../README.md#run-this-checkout-with-docker) and run `npm run test:docker-web`. The tests use the checkout's SI demo histories and create three runs in that container. Set `ISOVISTA_WEB_URL` if the container's frontend is published at an address other than `http://127.0.0.1:8080`. The container's `VITE_BACKEND_URL` must be reachable from the browser.
 
+Docker Image CI runs this suite against the digest it just published to GHCR. A failed run records container logs and uploads any available Playwright traces.
+
 ## Code map
 
 - `src/features/configuration/` handles configuration and history upload.

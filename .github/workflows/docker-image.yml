@@ -17,6 +17,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -34,6 +36,7 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
       - name: Build and push Docker image
+        id: image
         uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
         with:
           context: .
@@ -41,3 +44,66 @@ jobs:
           build-args: ISOVISTA_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  web-smoke:
+    needs: build-and-push-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies and headless Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+      - name: Log in to read the published image
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the published image in Chromium
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ needs.build-and-push-image.outputs.digest }}
+          ISOVISTA_WEB_URL: http://127.0.0.1:18081
+          BACKEND_URL: http://127.0.0.1:18080
+        run: |
+          image="${REGISTRY}/${IMAGE_NAME,,}@${IMAGE_DIGEST}"
+          container=$(docker create --pull always \
+            --env "VITE_BACKEND_URL=${BACKEND_URL}/" \
+            --publish 127.0.0.1:18081:8080 \
+            --publish 127.0.0.1:18080:8000 \
+            "$image")
+          cleanup() {
+            if [[ $1 -ne 0 ]]; then
+              docker logs --tail 200 "$container" || true
+            fi
+            docker rm -f "$container" >/dev/null || true
+          }
+          trap 'cleanup "$?"' EXIT
+
+          docker start "$container" >/dev/null
+          curl --fail --silent --show-error --output /dev/null --max-time 3 \
+            --retry 30 --retry-all-errors --retry-delay 1 --retry-max-time 35 "$ISOVISTA_WEB_URL/"
+          curl --fail --silent --show-error --output /dev/null --max-time 3 \
+            --retry 30 --retry-all-errors --retry-delay 1 --retry-max-time 35 "$BACKEND_URL/run_list"
+          npm run test:docker-web
+      - name: Upload browser failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-web-failures
+          path: result/frontend-docker-web/
+          if-no-files-found: ignore
