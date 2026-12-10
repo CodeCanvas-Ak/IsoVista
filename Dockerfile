@@ -15,9 +15,16 @@ FROM ubuntu:22.04 AS runtime_dependencies
 ENV JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# A mirror can briefly serve package indexes from different syncs.
+RUN attempt=1; \
+    until apt-get -o APT::Update::Error-Mode=any update; do \
+        if [ "$attempt" -eq 3 ]; then exit 1; fi; \
+        sleep "$((attempt * 5))"; \
+        attempt=$((attempt + 1)); \
+    done; \
+    apt-get install -y --no-install-recommends \
     ca-certificates cmake g++ graphviz libboost-log-dev libgmp-dev make \
-    openjdk-11-jdk-headless python3 python3-pip zlib1g-dev \
+    openjdk-11-jdk-headless procps python3 python3-pip zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY src/main/resources/lib* /lib/x86_64-linux-gnu/
@@ -29,9 +36,6 @@ RUN cmake -S third_party/monosat -B /tmp/monosat-build -DPYTHON=ON -DBUILD_STATI
     && cmake --build /tmp/monosat-build --parallel 2 \
     && cmake --install /tmp/monosat-build \
     && rm -rf /tmp/monosat-build
-
-RUN apt-get update && apt-get install -y --no-install-recommends procps \
-    && rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.txt /tmp/backend-requirements.txt
 RUN pip install --no-cache-dir -r third_party/Viper/src/docker/requirements.txt -r /tmp/backend-requirements.txt
