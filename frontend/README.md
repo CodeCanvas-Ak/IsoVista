@@ -45,6 +45,8 @@ npm run test:browser
 
 The tests start a local preview of `dist/` and serve fixed archive API responses inside Chromium. They cover the archived run charts, the counterexample cycle and full graph, and the original DOT download when the graph has no preview. The frontend CI job runs the same tests after building and saves traces for failures.
 
+To exercise the real upload, queue, checker, and archive flow, [start a disposable Docker container](../README.md#run-this-checkout-with-docker) and run `npm run test:docker-web`. The tests use the checkout's SI demo histories and create three runs in that container. Set `ISOVISTA_WEB_URL` if the container's frontend is published at an address other than `http://127.0.0.1:8080`. The container's `VITE_BACKEND_URL` must be reachable from the browser.
+
 ## Code map
 
 - `src/features/configuration/` handles configuration and history upload.
