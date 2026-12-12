@@ -100,6 +100,28 @@ class TransactionPlanTest {
         }
     }
 
+    @Test
+    void ycsbPinsSingleRecordTransactionsAndHasAnIndependentSeedDomain() throws IOException {
+        Path root = Path.of("benchmarks/workloads/ycsb");
+        var props = new Properties();
+        try (var in = Files.newInputStream(root.resolve("default.properties"))) {
+            props.load(in);
+        }
+        var plan = TransactionPlan.load(root.resolve("plan.json"),
+                "14cc562b907419429b8d7b49fa0e591f52c02d88055623aae055fef20245230d");
+        assertArrayEquals(plan.bytes(), new GeneralGenerator(props).plan(1).bytes());
+        var history = plan.newHistory();
+        assertEquals(24, history.getTransactions().size());
+        assertTrue(history.getTransactions().values().stream().allMatch(t -> t.getOps().size() == 1));
+        assertEquals(12, history.getOperations().stream().filter(o -> o.getType() == Operation.Type.READ).count());
+        props.setProperty(Config.WORKLOAD_TYPE, "general");
+        assertNotEquals(plan.instanceId(), new GeneralGenerator(props).plan(1).instanceId());
+        plan.parameters().applyTo(props);
+        assertEquals("ycsb", props.getProperty(Config.WORKLOAD_TYPE));
+        props.setProperty(Config.WORKLOAD_OPERATION, "2");
+        assertThrows(IllegalArgumentException.class, () -> new PlanBatch(props));
+    }
+
     private TransactionPlan scheduled(PlanSpec spec, int workers) throws Exception {
         var pool = new ForkJoinPool(workers);
         try {

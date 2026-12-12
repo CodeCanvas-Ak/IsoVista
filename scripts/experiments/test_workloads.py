@@ -10,7 +10,7 @@ from workloads import ROOT, WORKLOADS, execute, select
 class WorkloadTest(unittest.TestCase):
     def test_defaults_and_incompatible_selections(self):
         workloads = {p.parent.name for p in WORKLOADS.glob("*/benchmark.yaml")}
-        self.assertTrue({"rw-register", "list-append", "blind-write"} <= workloads)
+        self.assertTrue({"rw-register", "list-append", "blind-write", "ycsb"} <= workloads)
         for name in workloads:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 _, spec, checker, source = select(name)

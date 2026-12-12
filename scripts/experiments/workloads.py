@@ -38,7 +38,11 @@ def select(name, override=None):
         plan = json.loads(source.read_bytes())
         operations = [op for session in plan["sessions"] for txn in session["transactions"]
                       for op in txn["operations"]]
-        if (plan["template"] != "rw-register/v1" or not operations
+        template = "ycsb/v1" if name == "ycsb" else "rw-register/v1"
+        if name == "ycsb" and (plan["parameters"].get("workload") != "ycsb"
+                               or any(len(t["operations"]) != 1 for s in plan["sessions"] for t in s["transactions"])):
+            raise ValueError("Expected single-record YCSB transactions")
+        if (plan["template"] != template or not operations
                 or spec["initial_state"] != "preloaded_zero"
                 or any(op["type"].lower() not in spec["operations"] for op in operations)):
             raise ValueError(f"Plan does not match the operations of {name}")

@@ -67,7 +67,7 @@ public final class TransactionPlan {
     static TransactionPlan assemble(PlanSpec spec, int index, int[][] samples) {
         var doc = new Document();
         doc.version = 1;
-        doc.template = PlanSpec.TEMPLATE;
+        doc.template = spec.template();
         doc.generator = PlanSpec.GENERATOR;
         doc.parameters = spec;
         doc.distributionParameters = spec.distributionParameters();
@@ -142,7 +142,8 @@ public final class TransactionPlan {
     }
 
     private void validate() throws IOException {
-        require(data != null && data.version == 1 && PlanSpec.TEMPLATE.equals(data.template)
+        require(data != null && data.version == 1 && data.parameters != null
+                && data.parameters.template().equals(data.template)
                 && PlanSpec.GENERATOR.equals(data.generator), "unsupported version");
         var spec = data.parameters;
         require(spec != null && data.historyIndex > 0 && spec.instanceId(data.historyIndex).equals(data.instanceId)

@@ -187,6 +187,10 @@ public class Main implements Callable<Integer> {
         var profiler = Profiler.getInstance();
         var skipGeneration = Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION));
         var batch = skipGeneration || replay != null ? null : new PlanBatch(config);
+        if (!skipGeneration && "ycsb".equalsIgnoreCase(config.getProperty(Config.WORKLOAD_TYPE))
+                && "POSTGRES".equalsIgnoreCase(config.getProperty(Config.DB_TYPE))) {
+            throw new IllegalArgumentException("YCSB requires preloaded keys. Use POSTGRES-SAVE instead of POSTGRES");
+        }
         int historyNum = batch == null ? 1 : batch.getHistories();
         if (skipGeneration) {
             log.info("Skip workload generation");

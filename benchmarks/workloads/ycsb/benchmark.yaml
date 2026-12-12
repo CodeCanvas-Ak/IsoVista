@@ -1,0 +1,16 @@
+version: 1
+id: ycsb
+model: kv-rw
+format: text
+operations: [read, write]
+initial_state: preloaded_zero
+capabilities: [generate, execute, import]
+coverage: One field per record. One point read or whole-field update per transaction. No inserts, scans, deletes or read-modify-write.
+reference: https://github.com/brianfrankcooper/YCSB/blob/master/workloads/workloada
+source: benchmarks/workloads/ycsb/default.properties
+default:
+  mode: execute
+  input: benchmarks/workloads/ycsb/plan.json
+  checker: SNAPSHOT_ISOLATION
+  expected: unknown
+incompatible: ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY

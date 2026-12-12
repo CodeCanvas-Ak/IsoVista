@@ -59,7 +59,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | 分组 | 当前键 |
 | --- | --- |
 | 数据库 | `db.url`、`db.username`、`db.password`、`db.type`、`db.isolation` |
-| 负载 | `workload.type`、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
+| 负载 | `workload.type`（生成支持 general、ycsb，后者每事务一次操作）、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
 | 已有历史 | `history.path`、`history.type`（`text` 或 `elle`） |
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |
@@ -109,7 +109,7 @@ docker build -f scripts/standalone/test-env.Dockerfile -t isovista-test-env:loca
 docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace isovista-test-env:local mvn -B clean test
 ```
 
-**负载与对照**　[默认实例](docs/guides/workload-defaults.md)支持寄存器、list-append 和 blind-write。v1 导入 text 做 [SI](benchmarks/experiments/si-comparison.yaml) 或 [SER](benchmarks/experiments/ser-comparison.yaml) 对照，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。用 `python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml` 离线预览多维组合和串行预算，指定 `--output` 后生成计划并执行。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析。FastAPI 原样传递 `checker.isolation`，Vue 增加 PolySER 选项并限制输入为 text。实验脚本版本变更后需切回原版续跑旧实验。
+**负载与对照**　[默认实例](docs/guides/workload-defaults.md)支持寄存器、list-append、blind-write 和 YCSB 点读写。v1 导入 text 做 [SI](benchmarks/experiments/si-comparison.yaml) 或 [SER](benchmarks/experiments/ser-comparison.yaml) 对照，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。用 `python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml` 离线预览多维组合和串行预算，指定 `--output` 后生成计划并执行。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析。FastAPI 原样传递 `checker.isolation`，Vue 增加 PolySER 选项并限制输入为 text。实验脚本版本变更后需切回原版续跑旧实验。
 
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
@@ -117,6 +117,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M5.4，2026-12-12 | YCSB 子集固定计划在 H2 实测 24 笔提交，PolySI 返回 accept。预期未知 |
 | M5，2026-12-12 | JDK 11 完整测试 97 项、固定历史 16 条均通过，零跳过。SER 同预算 12 项符合预期。打包 CLI 验证 PolySER 的反例、阶段、错误、超时和跳过。脚本 25 项、后端 29 项、前端图逻辑 2 项通过。三个负载默认例和不兼容例已验证。Docker 浏览器实测 4 项通过，含选择 PolySER、上传、归档与原始 DOT 下载 |
 | 已推送 `a0e039a` | M2、M3、M4 三笔一并推送。[CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48937520599) 和 [Docker Image CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48937520643) 通过 |
 | M4，2026-12-12 | PostgreSQL 16.16 小规模矩阵 6 份计划、12 次独立采集、108 次检查全部完成，均为未知预期。续跑保留原始证据，10 个分析文件离线重建一致。试跑副本模拟缺一项，断库只补该项。另做读比例 × 键空间 4 点扫描。实验脚本 20 项通过 |
@@ -139,4 +140,4 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 4. 执行路线
 
-下一步是 [M5 负载扩展中的 YCSB 子集](docs/plans/11-roadmap.md#m5)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步是 [M5 负载扩展中的 SmallBank](docs/plans/11-roadmap.md#m5)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

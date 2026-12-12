@@ -1,5 +1,6 @@
 package generator.general;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import config.Config;
 import lombok.Value;
@@ -13,7 +14,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** Resolved parameters for one scan point. Batch size and execution settings never enter the seed. */
 @Value
-@JsonPropertyOrder({"sessions", "transactions", "operations", "readRatio", "keys", "distribution", "seed"})
+@JsonPropertyOrder({"sessions", "transactions", "operations", "readRatio", "keys", "distribution", "seed", "workload"})
 public class PlanSpec {
     static final String TEMPLATE = "rw-register/v1";
     static final String GENERATOR = "general/v1";
@@ -27,10 +28,26 @@ public class PlanSpec {
     int keys;
     String distribution;
     long seed;
+    // Omit this discriminator for the original register format to preserve existing plan bytes.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    String workload;
 
-    @ConstructorProperties({"sessions", "transactions", "operations", "readRatio", "keys", "distribution", "seed"})
     public PlanSpec(int sessions, int transactions, int operations, double readRatio, int keys,
                     String distribution, long seed) {
+        this(sessions, transactions, operations, readRatio, keys, distribution, seed, null);
+    }
+
+    String template() {
+        return workload == null ? TEMPLATE : "ycsb/v1";
+    }
+
+    @ConstructorProperties({"sessions", "transactions", "operations", "readRatio", "keys", "distribution", "seed", "workload"})
+    public PlanSpec(int sessions, int transactions, int operations, double readRatio, int keys,
+                    String distribution, long seed, String workload) {
+        if (workload != null && (!"ycsb".equals(workload) || operations != 1)) {
+            throw new IllegalArgumentException("YCSB requires one read or update per transaction");
+        }
+        this.workload = workload;
         if (sessions <= 0 || transactions <= 0 || operations <= 0 || keys <= 0) {
             throw new IllegalArgumentException("Session, transaction, operation and key counts must be positive");
         }
@@ -56,15 +73,17 @@ public class PlanSpec {
     }
 
     public static PlanSpec from(Properties config) {
-        if (!"general".equalsIgnoreCase(config.getProperty(Config.WORKLOAD_TYPE, "general"))) {
-            throw new IllegalArgumentException("Only workload.type=general supports register plans");
+        String type = config.getProperty(Config.WORKLOAD_TYPE, "general").toLowerCase(Locale.ROOT);
+        if (!"general".equals(type) && !"ycsb".equals(type)) {
+            throw new IllegalArgumentException("Unsupported register workload: " + type);
         }
         return new PlanSpec(Integer.parseInt(config.getProperty(Config.WORKLOAD_SESSION)),
                 Integer.parseInt(config.getProperty(Config.WORKLOAD_TRANSACTION)),
                 Integer.parseInt(config.getProperty(Config.WORKLOAD_OPERATION)),
                 Double.parseDouble(config.getProperty(Config.WORKLOAD_READ_PROPORTION, "NaN")),
                 Integer.parseInt(config.getProperty(Config.WORKLOAD_KEY)),
-                config.getProperty(Config.WORKLOAD_DISTRIBUTION), resolveSeed(config));
+                config.getProperty(Config.WORKLOAD_DISTRIBUTION), resolveSeed(config),
+                "general".equals(type) ? null : type);
     }
 
     public static long resolveSeed(Properties config) {
@@ -76,7 +95,7 @@ public class PlanSpec {
     }
 
     public void applyTo(Properties config) {
-        config.setProperty(Config.WORKLOAD_TYPE, "general");
+        config.setProperty(Config.WORKLOAD_TYPE, workload == null ? "general" : workload);
         config.setProperty(Config.WORKLOAD_SESSION, Integer.toString(sessions));
         config.setProperty(Config.WORKLOAD_TRANSACTION, Integer.toString(transactions));
         config.setProperty(Config.WORKLOAD_OPERATION, Integer.toString(operations));
@@ -96,7 +115,7 @@ public class PlanSpec {
 
     String instanceId(int historyIndex) {
         if (historyIndex < 1) throw new IllegalArgumentException("History index must be positive");
-        String identity = TEMPLATE + "/" + GENERATOR + "/" + seed + "/" + sessions + "/" + transactions
+        String identity = template() + "/" + GENERATOR + "/" + seed + "/" + sessions + "/" + transactions
                 + "/" + operations + "/" + readRatio + "/" + keys + "/" + distribution + "/"
                 + distributionParameters() + "/" + historyIndex;
         return HistoryFingerprint.sha256(identity.getBytes(StandardCharsets.UTF_8));
