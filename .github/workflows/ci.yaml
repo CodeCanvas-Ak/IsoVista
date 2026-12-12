@@ -26,7 +26,7 @@ jobs:
           cache: maven
       # The full solver suite additionally requires a compatible native MonoSAT runtime.
       - name: Run isolated Java regressions
-        run: mvn -B -Dtest=MainTest,TransactionPlanTest,HistoryLoaderSerializerTest,ElleTest,ViperTest,CheckerRunnerTest,RegisterCollectorTest,ConfigParserTest,RuntimeDataSerializerTest,HistoryFingerprintTest test
+        run: mvn -B -Dtest=MainTest,TransactionPlanTest,CaptureTest,HistoryLoaderSerializerTest,ElleTest,ViperTest,CheckerRunnerTest,RegisterCollectorTest,ConfigParserTest,RuntimeDataSerializerTest,HistoryFingerprintTest test
       - name: Package the shaded JAR
         run: mvn -B -DskipTests package
 

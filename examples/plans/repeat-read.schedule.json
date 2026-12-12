@@ -1,0 +1,4 @@
+[
+  {"before_txn":2,"before_op":1,"after_txn":1,"after_op":1},
+  {"before_txn":1,"before_op":2,"after_txn":2,"after_op":0}
+]

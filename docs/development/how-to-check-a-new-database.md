@@ -1,6 +1,6 @@
 # Add a JDBC collector
 
-Use [MySQLCollector](../../src/main/java/collector/mysql/MySQLCollector.java) as a working example for read-write registers. Start with a disposable database and a dedicated `dbtest` namespace. The proposed [capture format](../plans/workload-and-history.md#capture) is future work.
+Use [MySQLCollector](../../src/main/java/collector/mysql/MySQLCollector.java) as a working example for read-write registers. Start with a disposable database and a dedicated `dbtest` namespace. Follow the [capture guide](../guides/capture-registers.md) to inspect attempts and committed histories.
 
 ## Register the driver and collector
 

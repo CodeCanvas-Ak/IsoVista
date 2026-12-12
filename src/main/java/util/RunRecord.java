@@ -33,6 +33,8 @@ public class RunRecord {
     private String historySha256;
     private List<String> historyHashes = new ArrayList<>();
     private String historySourceSha256;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    private List<Map<String, Object>> captures = new ArrayList<>();
     private Map<String, Object> environment = new LinkedHashMap<>();
     private List<CheckerResult> checkerResults = new ArrayList<>();
     private List<String> artifacts = new ArrayList<>();

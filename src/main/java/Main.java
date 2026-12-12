@@ -3,6 +3,7 @@ import checker.IsolationLevel;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import collector.Collector;
+import collector.Capture;
 import config.Config;
 import generator.general.GeneralGenerator;
 import generator.general.PlanBatch;
@@ -50,11 +51,22 @@ public class Main implements Callable<Integer> {
     @Option(names = "--sha256", description = "Require this SHA-256 when loading or executing a plan")
     private String expectedHash;
 
+    @Option(names = "--collect-only", description = "Archive observed histories without starting checkers")
+    private boolean collectOnly;
+
+    @Option(names = "--schedule", description = "Cross-session wait rules for --execute-plan")
+    private Path schedule;
+
+    @Option(names = "--no-trace", description = "Omit per-attempt events for overhead measurements")
+    private boolean noTrace;
+
     @Override
     @SneakyThrows
     public Integer call() {
         if ((savePlans != null ? 1 : 0) + (loadPlan != null ? 1 : 0) + (executePlan != null ? 1 : 0) > 1
                 || (expectedHash != null && loadPlan == null && executePlan == null)
+                || (schedule != null && executePlan == null)
+                || ((collectOnly || noTrace) && (savePlans != null || loadPlan != null))
                 || (loadPlan == null) != (configFile != null)) {
             throw new IllegalArgumentException("Use CONFIG, --save-plans DIR CONFIG, --load-plan FILE or --execute-plan FILE CONFIG");
         }
@@ -74,6 +86,10 @@ public class Main implements Callable<Integer> {
             new PlanBatch(config).saveAll(savePlans);
             return 0;
         }
+        if ((collectOnly || noTrace) && Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION))) {
+            throw new IllegalArgumentException("Collection requires workload.skipgeneration=false");
+        }
+        if (collectOnly) config.remove(Config.CHECKER_ISOLATION);
         if (executePlan != null) {
             var plan = TransactionPlan.load(executePlan, expectedHash);
             if (Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION))
@@ -126,8 +142,8 @@ public class Main implements Callable<Integer> {
             throw new IllegalArgumentException("Unknown database type: " + databaseType);
         }
 
-        var checkerReflections = new Reflections("checker");
-        Set<Class<? extends Checker>> checkerImpls = checkerReflections.getSubTypesOf(Checker.class);
+        Set<Class<? extends Checker>> checkerImpls = collectOnly ? Collections.emptySet()
+                : new Reflections("checker").getSubTypesOf(Checker.class);
         Map<String, Class<? extends Checker>> checkers = new HashMap<>();
         for (var checkerImplClass : checkerImpls) {
             log.info("Find checker {}", checkerImplClass.getName());
@@ -154,15 +170,13 @@ public class Main implements Callable<Integer> {
         var log = LoggerFactory.getLogger(Main.class);
         var isolationStr = config.getProperty(Config.CHECKER_ISOLATION);
         List<Triple<Class<? extends Checker>, IsolationLevel, String>> checkerIsoList = new ArrayList<>();
-        if (isolationStr.startsWith("[")) {
-            var isolationList = ConfigParser.parseListString(isolationStr);
-            for (var isolation : isolationList) {
+        if (!collectOnly) {
+            if (isolationStr == null) throw new IllegalArgumentException("Missing checker.isolation");
+            var names = isolationStr.startsWith("[") ? ConfigParser.parseListString(isolationStr) : new String[]{isolationStr};
+            for (var isolation : names) {
                 var checkerIso = ConfigParser.parseIsolationConfig(isolation);
                 checkerIsoList.add(Triple.of(checkers.get(checkerIso.getKey().toLowerCase(Locale.ROOT)), checkerIso.getRight(), isolation));
             }
-        } else {
-            var checkerIso = ConfigParser.parseIsolationConfig(isolationStr);
-            checkerIsoList.add(Triple.of(checkers.get(checkerIso.getKey().toLowerCase(Locale.ROOT)), checkerIso.getRight(), isolationStr));
         }
 
         // TODO: remove ENABLE_PROFILER
@@ -185,9 +199,10 @@ public class Main implements Callable<Integer> {
         }
         var historySource = skipGeneration ? snapshotHistory(config, currentDirectory) : null;
         var historySourceSha256 = historySource == null ? null : HistoryFingerprint.sha256(historySource);
-        var checkerTimeoutMs = Long.parseLong(config.getProperty(Config.CHECKER_TIMEOUT_MS, "0"));
+        var checkerTimeoutMs = collectOnly ? 0L : Long.parseLong(config.getProperty(Config.CHECKER_TIMEOUT_MS, "0"));
         int nBatch = batch == null ? 1 : batch.size();
         int bugCount = 0;
+        RunRecord runRecord = new RunRecord();
         List<CheckerResult> checkerResults = new ArrayList<>();
         if (enableProfile) {
             profiler.startTick("run_total_time");
@@ -221,33 +236,34 @@ public class Main implements Callable<Integer> {
                     verificationConfig.setProperty(Config.HISTORY_PATH, historySource.toString());
                 }
                 History history;
+                String historySha256;
                 if (!skipGeneration) {
                     log.info("Prepare transaction plan {} of {}", i + 1 + historyNum * point, historyNum * nBatch);
                     RuntimeStageRecorder.updateStage("History Collection");
                     var plan = replay != null ? replay : new GeneralGenerator(batch.spec(point)).plan(i + 1);
                     PlanBatch.save(currentDirectory.resolve("plans"), point, plan);
-                    history = plan.newHistory();
-
-                    // collect result
-                    log.info("Start history collection");
-                    try {
-                        var collectorInstance = collector.getDeclaredConstructor(Properties.class).newInstance(pointConfig);
+                    var pending = plan.newHistory();
+                    String id = "capture-" + (1 + i + historyNum * point);
+                    String file = "plans/" + PlanBatch.filename(point, plan);
+                    String hash = HistoryFingerprint.sha256(currentDirectory.resolve(file));
+                    try (var capture = new Capture(currentDirectory, id, file, hash, pointConfig, pending, schedule, !noTrace)) {
+                        var instance = collector.getDeclaredConstructor(Properties.class).newInstance(pointConfig);
                         try {
-                            history = collectorInstance.collect(history);
+                            instance.setCapture(capture);
+                            history = instance.collect(pending);
                         } finally {
-                            collectorInstance.close();
+                            instance.close();
                         }
-                    } catch (InstantiationException | InvocationTargetException | NoSuchMethodException |
-                             IllegalAccessException e) {
-                        throw new RuntimeException(e);
+                        var record = capture.publish(history);
+                        runRecord.getCaptures().add(record);
+                        historySha256 = (String) record.get("history_sha256");
                     }
                 } else {
                     history = loadHistory(verificationConfig);
+                    // EDN includes events the in-memory model cannot reconstruct.
+                    historySha256 = "elle".equals(historyType) ? historySourceSha256
+                            : HistoryFingerprint.ofHistory(history, historyType);
                 }
-
-                // Imported EDN contains events the in-memory list-append model cannot reconstruct.
-                var historySha256 = "elle".equals(historyType) && historySourceSha256 != null
-                        ? historySourceSha256 : HistoryFingerprint.ofHistory(history, historyType);
                 log.info("History sha256: {}", historySha256);
 
                 // verify history
@@ -306,7 +322,7 @@ public class Main implements Callable<Integer> {
                 }
             }
             boolean scanning = batch != null && !batch.getVariable().isEmpty();
-            outputProfileInfo.accept(scanning ? batch.getVariable() : null, scanning ? batch.value(point) : "0");
+            if (!collectOnly) outputProfileInfo.accept(scanning ? batch.getVariable() : null, scanning ? batch.value(point) : "0");
         }
 
         if (enableProfile) {
@@ -328,7 +344,6 @@ public class Main implements Callable<Integer> {
         // output to the specific dir
         var outputPath = config.getProperty(Config.OUTPUT_PATH, Config.DEFAULT_OUTPUT_PATH);
 
-        RunRecord runRecord = new RunRecord();
         runRecord.setStartedAt(startedAt.toString());
         runRecord.setEndedAt(java.time.Instant.now().toString());
         runRecord.setCodeRevision(BuildInfo.revision());
@@ -342,13 +357,15 @@ public class Main implements Callable<Integer> {
         runRecord.setConfigSha256(HistoryFingerprint.ofProperties(archivedConfig));
         runRecord.setHistoryType(historyType);
         runRecord.setHistoryPath(archivedConfig.getProperty(Config.HISTORY_PATH));
-        runRecord.setHistorySha256(checkerResults.isEmpty() ? null : checkerResults.get(0).getHistorySha256());
-        runRecord.setHistoryHashes(checkerResults.stream().map(CheckerResult::getHistorySha256)
-                .distinct().collect(Collectors.toList()));
+        List<String> hashes = runRecord.getCaptures().isEmpty()
+                ? checkerResults.stream().map(CheckerResult::getHistorySha256).distinct().collect(Collectors.toList())
+                : runRecord.getCaptures().stream().map(row -> (String) row.get("history_sha256")).distinct().collect(Collectors.toList());
+        runRecord.setHistorySha256(hashes.isEmpty() ? null : hashes.get(0));
+        runRecord.setHistoryHashes(hashes);
         runRecord.setHistorySourceSha256(historySourceSha256);
         runRecord.setEnvironment(RunRecord.environment());
         runRecord.setCheckerResults(checkerResults);
-        runRecord.setStatus("completed");
+        runRecord.setStatus(collectOnly ? "collected" : "completed");
         if (configFile != null) closeCliLog();
         RuntimeDataSerializer.getInstance(outputPath, config.getProperty(Config.OUTPUT_RUN_ID))
                 .outputToPath(historyNum * nBatch, bugCount, archivedConfig, enableProfile,

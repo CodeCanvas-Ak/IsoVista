@@ -11,7 +11,7 @@
 <a id="plan"></a>
 ## 生成与重载
 
-[事务计划 v1](../guides/transaction-plans.md)已接入 CLI，支持自由并发，等待事件留给 M2。复用 [GeneralGenerator](../../src/main/java/generator/general/GeneralGenerator.java)。实验层解析批量扫描，生成器一次只处理一组确定参数。下列参数名用于[拟议的实验配置](checking-and-analysis.md#experiment)。
+[事务计划 v1](../guides/transaction-plans.md)已接入 CLI，默认自由并发。执行时可附加[同步点文件](../guides/capture-registers.md)。复用 [GeneralGenerator](../../src/main/java/generator/general/GeneralGenerator.java)。实验层解析批量扫描，生成器一次只处理一组确定参数。下列参数名用于[拟议的实验配置](checking-and-analysis.md#experiment)。
 
 | 参数 | 现有 `workload.*` 后缀 | 边界 |
 | --- | --- | --- |
@@ -31,7 +31,7 @@
 
 每个会话使用独立连接，记录实际隔离、初始化策略、重试策略和数据库版本。`POSTGRES-SAVE` 预置零值 BIGINT 行，用 UPDATE 写入。`POSTGRES` 从空表开始，用 INT 和 upsert，额外随机等待 0–19 ms。比较时分别分组。新产品按[数据库接入指南](../development/how-to-check-a-new-database.md)验证驱动、隔离映射、类型、失败恢复和清理。
 
-[DBClient](../../src/main/java/collector/DBClient.java) 在请求、返回、提交与回滚边界写事件。[Collector](../../src/main/java/collector/Collector.java) 在过滤未提交事务前记录各次尝试的结局。以下是拟议 JSON Lines 片段，纳秒值相对本次运行的单调时钟。
+[DBClient](../../src/main/java/collector/DBClient.java) 在请求、返回、提交与回滚边界写事件。[Collector](../../src/main/java/collector/Collector.java) 在过滤未提交事务前记录各次尝试的结局。实际事件以 [Capture](../../src/main/java/collector/Capture.java) 为准。以下是早期设计的 JSON Lines 片段，纳秒值相对本次运行的单调时钟。
 
 ```jsonl
 {"record_type":"run","schema_version":1,"capture_id":"c1"}

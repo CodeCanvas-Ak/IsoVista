@@ -1,6 +1,6 @@
 # IsoVista 平台目标
 
-**下一步做 [M2 采集与归档](11-roadmap.md#m2)。** [事务计划](../guides/transaction-plans.md)已支持保存和独立重载。接下来逐次取回实测历史，再让不同 checker 检查同一份输入。
+**下一步做 [M3 实测与 SI 对照](11-roadmap.md#m3)。** 已能保存[事务计划](../guides/transaction-plans.md)并[逐次归档](../guides/capture-registers.md)。
 
 | 想解决的问题 | 唯一维护位置 |
 | --- | --- |

@@ -77,9 +77,13 @@ public final class PlanBatch {
         }
     }
 
+    public static String filename(int point, TransactionPlan plan) {
+        return "point-" + (point + 1) + "-history-" + plan.historyIndex() + ".json";
+    }
+
     public static String save(Path directory, int point, TransactionPlan plan) throws IOException {
         Files.createDirectories(directory);
-        String file = "point-" + (point + 1) + "-history-" + plan.historyIndex() + ".json";
+        String file = filename(point, plan);
         var entry = new LinkedHashMap<String, Object>();
         entry.put("file", file);
         entry.put("instance_id", plan.instanceId());

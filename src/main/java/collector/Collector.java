@@ -17,6 +17,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 public abstract class Collector<KeyType, ValType> {
+    private Capture capture;
+
+    public void setCapture(Capture capture) {
+        this.capture = capture;
+    }
+
     protected String url;
     protected String username;
     protected String password;
@@ -66,10 +72,13 @@ public abstract class Collector<KeyType, ValType> {
                     try (var client = clients.get()) {
                         activeClients.add(client);
                         try {
-                            client.execSession(session, isolation);
+                            client.execSession(session, isolation, capture);
                         } finally {
                             activeClients.remove(client);
                         }
+                    } catch (Exception failure) {
+                        if (capture != null) capture.cancel();
+                        throw failure;
                     }
                     return null;
                 });

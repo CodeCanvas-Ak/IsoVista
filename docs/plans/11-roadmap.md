@@ -1,8 +1,8 @@
 # IsoVista 实施路线图
 
-> 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2–M7 仍有待实现或验证的部分。
+> 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 已在 PostgreSQL 16 实测。M3–M7 仍有待实现或验证的部分。
 
-**下一步做 [M2](#m2)。** 同一份寄存器计划可以离线保存、校验、重载并交给 JDBC。接下来为每次执行留存真实读值、提交与失败记录，供后续 SI 对照复用。
+**下一步做 [M3](#m3)。** 接通采集和同历史 SI 检查。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -23,6 +23,8 @@
 
 <a id="m2"></a>
 ## M2 · 执行并逐次归档
+
+[采集指南](../guides/capture-registers.md)给出独立运行方式和同步点样例。已在 H2 与 PostgreSQL 的 `POSTGRES-SAVE` 策略验证。
 
 先用 H2 验证初值读、写后读和失败路径，再用 PostgreSQL 的 `POSTGRES-SAVE` 实测。沿用现有 JDBC 和 [RunRecord](../../src/main/java/util/RunRecord.java)，按[采集约定](workload-and-history.md#capture)记录每次尝试，在检查前逐份保存历史。增加只采集入口，保留原有采集后检查流程。
 
