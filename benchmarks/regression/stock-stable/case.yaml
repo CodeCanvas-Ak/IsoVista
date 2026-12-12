@@ -1,0 +1,18 @@
+schema_version: 1
+id: stock-stable
+kind: regression
+model: tpcc-stock-level
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/stock-stable/history.json
+  description: Both reads see the initial stock versions across a committed update.
+anomalies: []
+assumptions: [fixed-order-window, complete-stock-versions, single-stock-writer]
+checks:
+  - checker: StockSnapshot
+    isolation: STOCK_SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept

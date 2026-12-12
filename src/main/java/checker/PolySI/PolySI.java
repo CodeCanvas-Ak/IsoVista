@@ -6,8 +6,10 @@ import checker.PolySI.verifier.Pruning;
 import checker.PolySI.verifier.SIVerifier;
 import config.Config;
 import history.History;
+import history.StockLevelHistory;
 import util.Profiler;
 
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Properties;
 
@@ -35,6 +37,25 @@ public class PolySI<VarType, ValType> implements Checker<VarType, ValType> {
 
     @Override
     public boolean verify(History<VarType, ValType> history) {
+        return audit(history);
+    }
+
+    @Override
+    public boolean supportsHistoryType(String type) {
+        return StockLevelHistory.TYPE.equals(type) || Checker.super.supportsHistoryType(type);
+    }
+
+    @Override
+    public String stockLimitation(StockLevelHistory history) {
+        return StockProjection.limitation(history);
+    }
+
+    @Override
+    public boolean verifyStockLevel(StockLevelHistory history, Path archive) {
+        return audit(StockProjection.registers(history, archive));
+    }
+
+    private <K, V> boolean audit(History<K, V> history) {
         Pruning.setEnablePruning(!noPruning);
         SIVerifier.setCoalesceConstraints(!noCoalescing);
 

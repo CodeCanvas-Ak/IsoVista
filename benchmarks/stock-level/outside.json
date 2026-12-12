@@ -1,0 +1,22 @@
+{
+  "template": "tpcc-stock-level/v1",
+  "input": {
+    "warehouse": 1,
+    "district": 2,
+    "threshold": 15
+  },
+  "updates": [
+    {
+      "warehouse": 1,
+      "item": 31,
+      "quantity": 22,
+      "version": 1
+    },
+    {
+      "warehouse": 1,
+      "item": 32,
+      "quantity": 23,
+      "version": 1
+    }
+  ]
+}

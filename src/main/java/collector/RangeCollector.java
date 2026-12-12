@@ -1,163 +1,52 @@
 package collector;
 
-import config.Config;
 import generator.RangePlan;
 import history.RangeHistory;
 import history.RangeHistory.Event;
 import history.RangeHistory.Row;
-import util.HistoryFingerprint;
 
-import java.io.BufferedWriter;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Properties;
-import java.util.Set;
 import java.util.UUID;
 
-import static history.RangeHistory.JSON;
-
-/** Two overlapping JDBC transactions. Return from each blocking call is the next synchronization point. */
-public final class RangeCollector {
+public final class RangeCollector extends PredicateCollector<RangePlan, Event> {
     private final String table = "dbtest.range_" + UUID.randomUUID().toString().replace("-", "");
     private final String scan = "SELECT id, val FROM " + table;
     private final String query = scan + " WHERE id BETWEEN ? AND ? ORDER BY id";
     private final String insert = "INSERT INTO " + table + " (id, val) VALUES (?, ?)";
-    private final RangeHistory history = new RangeHistory();
-    private final long start = System.nanoTime();
-    private final Map<String, Object> summary = new LinkedHashMap<>();
 
     public RangeCollector() {
-        history.format = RangeHistory.FORMAT;
-        history.events = new ArrayList<>();
-    }
-
-    public Map<String, Object> collect(Path root, Properties config, RangePlan plan, String planFile)
-            throws Exception {
-        String db = config.getProperty(Config.DB_TYPE);
-        var level = IsolationLevel.valueOf(config.getProperty(Config.DB_ISOLATION));
-        if (!history.events.isEmpty()) throw new IllegalStateException("Range collector already used");
-        if (!Set.of("H2", "POSTGRES-SAVE").contains(db)
-                || !Set.of(IsolationLevel.TRANSACTION_READ_COMMITTED,
-                        IsolationLevel.TRANSACTION_REPEATABLE_READ).contains(level)) {
-            throw new IllegalArgumentException("Range plans require H2 or POSTGRES-SAVE at RC or RR");
-        }
-        Path dir = Files.createDirectories(root.resolve("captures")).resolve("capture-1");
-        Files.createDirectory(dir);
-        Path marker = Files.createFile(dir.resolve("incomplete"));
-        Path capture = dir.resolve("capture.json");
-        summary.put("schema_version", 1);
-        summary.put("capture_id", "capture-1");
-        summary.put("plan_file", planFile);
-        summary.put("plan_sha256", plan.instanceId());
-        summary.put("db_type", db);
-        summary.put("requested_isolation", level);
+        super(new RangeHistory(), RangeHistory.FORMAT);
         summary.put("select_sql", query);
         summary.put("insert_sql", insert);
-        summary.put("status", "incomplete");
-        JSON.writeValue(capture.toFile(), summary);
-        try (var trace = Files.newBufferedWriter(dir.resolve("trace.jsonl"));
-             var setup = connect(config);
-             var ddl = setup.createStatement()) {
-            var meta = setup.getMetaData();
-            summary.put("database_version", meta.getDatabaseProductVersion());
-            summary.put("driver_version", meta.getDriverVersion());
-            if (!("H2".equals(db) ? "H2" : "PostgreSQL").equals(meta.getDatabaseProductName())) {
-                throw new SQLException("Database product does not match the selected range strategy");
-            }
-            ddl.executeUpdate("CREATE SCHEMA IF NOT EXISTS dbtest");
-            ddl.executeUpdate("CREATE TABLE " + table + " (id BIGINT PRIMARY KEY, val BIGINT NOT NULL)");
-            try (AutoCloseable cleanup = () -> ddl.executeUpdate("DROP TABLE " + table)) {
-                for (Row row : plan.initial()) insert(setup, row);
-                List<Row> initial = read(setup, null);
-                if (!initial.equals(plan.initial())) throw new SQLException("Initial table disagrees with plan");
-                record(trace, Event.read("initial", null, null, initial));
-                execute(config, plan, level.getConstant(), trace);
-            }
-        } catch (Exception failure) {
-            summary.put("error_type", failure.getClass().getSimpleName());
-            JSON.writeValue(capture.toFile(), summary);
-            throw failure;
-        }
-        String reason = history.incompleteReason();
-        if (reason != null) throw new IOException(reason);
-        Path source = dir.resolve("history.json");
-        JSON.writerWithDefaultPrettyPrinter().writeValue(source.toFile(), history);
-        String hash = HistoryFingerprint.sha256(source);
-        summary.put("history_sha256", hash);
-        summary.put("schedule_complete", true);
-        summary.put("trace_enabled", true);
-        summary.put("trace_sha256", HistoryFingerprint.sha256(dir.resolve("trace.jsonl")));
-        summary.put("planned", 2);
-        summary.put("committed", 2);
-        summary.put("outcomes", Map.of("A", "committed", "B", "committed"));
-        summary.put("elapsed_ns", System.nanoTime() - start);
-        summary.put("status", "complete");
-        JSON.writeValue(capture.toFile(), summary);
-        Files.delete(marker);
-        return Map.of("capture_id", "capture-1", "plan_sha256", plan.instanceId(),
-                "history_path", "captures/capture-1/history.json", "history_sha256", hash);
     }
 
-    private void execute(Properties config, RangePlan plan, int level, BufferedWriter trace) throws Exception {
-        try (var a = connect(config); var b = connect(config)) {
-            for (var session : List.of(a, b)) {
-                session.setTransactionIsolation(level);
-                if (session.getTransactionIsolation() != level) throw new SQLException("Isolation mismatch");
-                session.setAutoCommit(false);
-            }
-            summary.put("jdbc_isolation", level);
-            boolean writerCommitted = false;
-            boolean readerCommitted = false;
-            try {
-                record(trace, Event.read("a_read_1", plan.lower(), plan.upper(), read(a, plan)));
-                var write = Event.named("b_insert");
-                write.inserted = plan.insert();
-                write.affected_rows = insert(b, write.inserted);
-                record(trace, write);
-                b.commit();
-                writerCommitted = true;
-                record(trace, Event.named("b_commit"));
-                record(trace, Event.read("a_read_2", plan.lower(), plan.upper(), read(a, plan)));
-                a.commit();
-                readerCommitted = true;
-                record(trace, Event.named("a_commit"));
-            } catch (Exception failure) {
-                if (!writerCommitted) rollback(b, failure);
-                if (!readerCommitted) rollback(a, failure);
-                throw failure;
-            }
-        }
+    @Override
+    protected Event initialize(Connection setup, RangePlan plan, Tables tables) throws SQLException {
+        tables.create(table, "id BIGINT PRIMARY KEY, val BIGINT NOT NULL");
+        for (Row row : plan.initial()) insert(setup, row);
+        List<Row> initial = read(setup, null);
+        if (!initial.equals(plan.initial())) throw new SQLException("Initial table disagrees with plan");
+        return Event.read("initial", null, null, initial);
     }
 
-    private void record(BufferedWriter trace, Event event) throws IOException {
-        history.events.add(event);
-        trace.write(JSON.writeValueAsString(Map.of("sequence", history.events.size(),
-                "returned_ns", System.nanoTime() - start, "observation", event)));
-        trace.newLine();
-        trace.flush();
+    @Override
+    protected Event read(Connection reader, RangePlan plan, String name) throws SQLException {
+        return Event.read(name, plan.lower(), plan.upper(), read(reader, plan));
     }
 
-    private static void rollback(Connection session, Exception failure) {
-        try {
-            session.rollback();
-        } catch (SQLException e) {
-            failure.addSuppressed(e);
-        }
+    @Override
+    protected Event write(Connection writer, RangePlan plan) throws SQLException {
+        var event = Event.named("b_insert");
+        event.inserted = plan.insert();
+        event.affected_rows = insert(writer, event.inserted);
+        return event;
     }
 
-    private static Connection connect(Properties config) throws SQLException {
-        return DriverManager.getConnection(config.getProperty(Config.DB_URL),
-                config.getProperty(Config.DB_USERNAME), config.getProperty(Config.DB_PASSWORD));
-    }
+    @Override protected Event commit(String name) { return Event.named(name); }
 
     private int insert(Connection session, Row row) throws SQLException {
         try (var statement = session.prepareStatement(insert)) {

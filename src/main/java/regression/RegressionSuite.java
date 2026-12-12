@@ -6,6 +6,8 @@ import checker.result.CheckerRunner;
 import config.Config;
 import history.History;
 import history.RangeHistory;
+import history.PredicateHistory;
+import history.StockLevelHistory;
 import lombok.extern.slf4j.Slf4j;
 import org.yaml.snakeyaml.Yaml;
 import util.HistoryFingerprint;
@@ -288,11 +290,14 @@ public final class RegressionSuite {
         }
         String historyType = historyPath.toString().toLowerCase(Locale.ROOT).endsWith(".edn") ? "elle" : Config.DEFAULT_HISTORY_TYPE;
         History history = null;
-        RangeHistory range = null;
+        PredicateHistory<?> predicate = null;
         try {
             if ("sql-range-insert".equals(regressionCase.getModel())) {
                 historyType = RangeHistory.TYPE;
-                range = RangeHistory.load(historyPath);
+                predicate = RangeHistory.load(historyPath);
+            } else if ("tpcc-stock-level".equals(regressionCase.getModel())) {
+                historyType = StockLevelHistory.TYPE;
+                predicate = StockLevelHistory.load(historyPath);
             } else {
                 history = HistoryLoaderFactory.getHistoryLoader(historyType).loadHistory(historyPath.toString());
             }
@@ -302,7 +307,7 @@ public final class RegressionSuite {
             result.setDetail("cannot load history: " + e.getMessage());
             return result;
         }
-        String historySha256 = range != null || "elle".equals(historyType) ? HistoryFingerprint.sha256(historyPath)
+        String historySha256 = predicate != null || "elle".equals(historyType) ? HistoryFingerprint.sha256(historyPath)
                 : HistoryFingerprint.ofHistory(history, historyType);
         result.setHistorySha256(historySha256);
 
@@ -333,10 +338,10 @@ public final class RegressionSuite {
 
         CheckerResult checkerResult;
         try {
-            if (range != null) {
+            if (predicate != null) {
                 var checker = checkerClass.getConstructor(Properties.class).newInstance(config);
-                checkerResult = CheckerRunner.runRange(checker, resolved.getIsolation(), check.getIsolation(),
-                        range, historySha256, check.getTimeoutMs());
+                checkerResult = CheckerRunner.runPredicate(checker, resolved.getIsolation(), check.getIsolation(),
+                        predicate, historySha256, check.getTimeoutMs(), null);
             } else {
                 checkerResult = CheckerRunner.run(checkerClass, resolved.getIsolation(), check.getIsolation(),
                         config, history, historyType, historySha256, check.getTimeoutMs());

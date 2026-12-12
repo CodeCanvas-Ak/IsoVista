@@ -70,7 +70,7 @@ public final class CheckerCatalog {
         Set<String> experimentNames = new HashSet<>();
         for (Entry entry : JSON.readValue(input, Entry[].class)) {
             if (entry.config.isBlank() || entry.checker.isBlank() || entry.label.isBlank()
-                    || entry.formats.isEmpty() || !Set.of("text", "elle", "range").containsAll(entry.formats)
+                    || entry.formats.isEmpty() || !Set.of("text", "elle", "range", "stock-level").containsAll(entry.formats)
                     || entry.counterexamples.isEmpty()
                     || !Set.of("dot", "svg", "none").containsAll(entry.counterexamples)) {
                 throw new IllegalArgumentException("Invalid checker declaration: " + entry.config);

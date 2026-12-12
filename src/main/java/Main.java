@@ -6,14 +6,17 @@ import checker.result.CheckerRunner;
 import collector.Collector;
 import collector.Capture;
 import collector.RangeCollector;
+import collector.StockLevelCollector;
 import config.Config;
 import generator.ExecutionPlan;
 import generator.RangePlan;
+import generator.PredicatePlan;
+import generator.tpcc.StockLevelPlan;
 import generator.general.GeneralGenerator;
 import generator.general.PlanBatch;
 import generator.smallbank.SmallBankPlan;
 import history.History;
-import history.RangeHistory;
+import history.PredicateHistory;
 import history.serializer.HistorySerializer;
 import lombok.SneakyThrows;
 import org.apache.commons.io.FileUtils;
@@ -88,7 +91,7 @@ public class Main implements Callable<Integer> {
         }
         if (loadPlan != null) {
             var plan = ExecutionPlan.load(loadPlan, expectedHash);
-            if (plan instanceof RangePlan) {
+            if (plan instanceof PredicatePlan) {
                 System.out.printf("plan_sha256=%s sessions=2 pending_transactions=2 operations=3%n", plan.instanceId());
                 return 0;
             }
@@ -112,14 +115,14 @@ public class Main implements Callable<Integer> {
         if (collectOnly) config.remove(Config.CHECKER_ISOLATION);
         if (executePlan != null) {
             var plan = ExecutionPlan.load(executePlan, expectedHash);
-            boolean range = plan instanceof RangePlan;
-            String format = range ? RangeHistory.TYPE : "text";
+            boolean predicate = plan instanceof PredicatePlan;
+            String format = predicate ? ((PredicatePlan) plan).historyType() : "text";
             if (Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION))
                     || !format.equalsIgnoreCase(config.getProperty(Config.HISTORY_TYPE, format))) {
                 throw new IllegalArgumentException("Plan execution requires workload.skipgeneration=false and history.type=" + format);
             }
-            if (range && (schedule != null || noTrace)) {
-                throw new IllegalArgumentException("Range plans use a fixed interleaving and require tracing");
+            if (predicate && (schedule != null || noTrace)) {
+                throw new IllegalArgumentException("Predicate plans use a fixed interleaving and require tracing");
             }
             plan.applyTo(config);
             if (plan instanceof SmallBankPlan && (!Set.of("H2", "POSTGRES-SAVE").contains(
@@ -204,8 +207,8 @@ public class Main implements Callable<Integer> {
         var enableProfile = Boolean.parseBoolean(config.getProperty(Config.PROFILER_ENABLE));
         var profiler = Profiler.getInstance();
         var skipGeneration = Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION));
-        if (!skipGeneration && replay == null && RangeHistory.TYPE.equals(readHistoryType(config))) {
-            throw new IllegalArgumentException("Use --execute-plan with a range-insert/v1 plan");
+        if (!skipGeneration && replay == null && PredicateHistory.handles(readHistoryType(config))) {
+            throw new IllegalArgumentException("Use --execute-plan with a predicate plan");
         }
         var batch = skipGeneration || replay != null ? null : new PlanBatch(config);
         if (!skipGeneration && "ycsb".equalsIgnoreCase(config.getProperty(Config.WORKLOAD_TYPE))
@@ -222,7 +225,7 @@ public class Main implements Callable<Integer> {
             config.setProperty(Config.WORKLOAD_VARIABLE, "");
         }
         var historyType = readHistoryType(config);
-        if (!skipGeneration && !(replay instanceof RangePlan) && !"text".equals(historyType)) {
+        if (!skipGeneration && !(replay instanceof PredicatePlan) && !"text".equals(historyType)) {
             throw new IllegalArgumentException("Register plans require history.type=text");
         }
         var historySource = skipGeneration ? snapshotHistory(config, currentDirectory) : null;
@@ -264,24 +267,26 @@ public class Main implements Callable<Integer> {
                     verificationConfig.setProperty(Config.HISTORY_PATH, historySource.toString());
                 }
                 History history = null;
-                RangeHistory range = null;
-                Path rangeSource = null;
+                PredicateHistory<?> predicate = null;
+                Path predicateSource = null;
                 String historySha256;
-                if (RangeHistory.TYPE.equals(historyType)) {
-                    rangeSource = historySource;
+                if (PredicateHistory.handles(historyType)) {
+                    predicateSource = historySource;
                     if (!skipGeneration) {
-                        RuntimeStageRecorder.updateStage("Range Collection");
+                        RuntimeStageRecorder.updateStage("Predicate Collection");
                         PlanBatch.save(currentDirectory.resolve("plans"), point, replay);
                         String file = "plans/" + PlanBatch.filename(point, replay);
-                        var record = new RangeCollector().collect(currentDirectory, pointConfig, (RangePlan) replay, file);
+                        var record = replay instanceof RangePlan
+                                ? new RangeCollector().collect(currentDirectory, pointConfig, (RangePlan) replay, file)
+                                : new StockLevelCollector().collect(currentDirectory, pointConfig, (StockLevelPlan) replay, file);
                         runRecord.getCaptures().add(record);
-                        rangeSource = currentDirectory.resolve((String) record.get("history_path"));
+                        predicateSource = currentDirectory.resolve((String) record.get("history_path"));
                     }
-                    range = RangeHistory.load(rangeSource);
-                    historySha256 = HistoryFingerprint.sha256(rangeSource);
-                    if (range.incompleteReason() == null) {
-                        RangeHistory.JSON.writerWithDefaultPrettyPrinter()
-                                .writeValue(currentDirectory.resolve("range_diff.json").toFile(), range.difference());
+                    predicate = PredicateHistory.load(historyType, predicateSource);
+                    historySha256 = HistoryFingerprint.sha256(predicateSource);
+                    if (predicate.incompleteReason() == null) {
+                        PredicateHistory.JSON.writerWithDefaultPrettyPrinter()
+                                .writeValue(currentDirectory.resolve(predicate.diffFile()).toFile(), predicate.difference());
                     }
                 } else if (!skipGeneration) {
                     log.info("Prepare transaction plan {} of {}", i + 1 + historyNum * point, historyNum * nBatch);
@@ -332,11 +337,11 @@ public class Main implements Callable<Integer> {
                              NoSuchMethodException e) {
                         throw new RuntimeException(e);
                     }
-                    CheckerResult result = range == null
+                    CheckerResult result = predicate == null
                             ? CheckerRunner.run(checkerInstance, isolation, checkerAndIsolation.getRight(),
                                     history, historyType, historySha256, checkerTimeoutMs)
-                            : CheckerRunner.runRange(checkerInstance, isolation, checkerAndIsolation.getRight(),
-                                    range, historySha256, checkerTimeoutMs, currentDirectory);
+                            : CheckerRunner.runPredicate(checkerInstance, isolation, checkerAndIsolation.getRight(),
+                                    predicate, historySha256, checkerTimeoutMs, currentDirectory);
                     checkerResults.add(result);
                     if (enableProfile) {
                         profiler.endTick(tag);
@@ -357,11 +362,15 @@ public class Main implements Callable<Integer> {
                                 throw new RuntimeException("Failed to create bug directory " + bugDir, e);
                             }
                             String counterexample;
-                            if (range != null) {
-                                Files.copy(rangeSource, bugDir.resolve("bug_hist.json"));
-                                Files.copy(currentDirectory.resolve("range_diff.json"), bugDir.resolve("range_diff.json"));
-                                counterexample = null;
-                                result.setCounterexampleNote("See range_diff.json for complete row-set differences");
+                            if (predicate != null) {
+                                Files.copy(predicateSource, bugDir.resolve("bug_hist.json"));
+                                Files.copy(currentDirectory.resolve(predicate.diffFile()), bugDir.resolve(predicate.diffFile()));
+                                if ("none".equals(result.getCounterexampleFormat())) {
+                                    counterexample = null;
+                                    result.setCounterexampleNote("See " + predicate.diffFile() + " for complete row-set differences");
+                                } else {
+                                    counterexample = CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
+                                }
                             } else {
                                 outputBugHistory(history, checkerConfig, bugDir);
                                 counterexample = CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
@@ -491,8 +500,8 @@ public class Main implements Callable<Integer> {
         if (source == null || source.isBlank()) {
             throw new IllegalArgumentException("Missing required configuration: " + Config.HISTORY_PATH);
         }
-        if (RangeHistory.TYPE.equals(readHistoryType(config)) && Files.exists(Path.of(source).resolveSibling("incomplete"))) {
-            throw new IOException("Cannot import an incomplete range capture");
+        if (PredicateHistory.handles(readHistoryType(config)) && Files.exists(Path.of(source).resolveSibling("incomplete"))) {
+            throw new IOException("Cannot import an incomplete predicate capture");
         }
         Path snapshot = directory.resolve("history_source." + historyExtension(readHistoryType(config)));
         return Files.copy(Paths.get(source), snapshot, StandardCopyOption.REPLACE_EXISTING);
@@ -521,6 +530,7 @@ public class Main implements Callable<Integer> {
             case "elle":
                 return "edn";
             case "range":
+            case "stock-level":
                 return "json";
             default:
                 throw new IllegalArgumentException("Unsupported history type: " + historyType);

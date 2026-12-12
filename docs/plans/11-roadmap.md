@@ -1,8 +1,8 @@
 # IsoVista 实施路线图
 
-> 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读，其他谓词和 M7 待推进。
+> 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读和 TPC-C Stock-Level 子集，其他谓词和 M7 待推进。
 
-**下一步按 [M6](#m6) 补原始业务谓词。** 从 TPC-C 选取可完整观测的事务，先明确输入、涉及的表和判定边界。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
+**下一步按 [M6](#m6) 补原始业务谓词。** 下一项是 YCSB Scan，先明确起始键、排序、返回上限和并发插入导致的窗口变化。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -69,7 +69,9 @@
 
 [范围实验](../guides/range-insert.md)已接通单表闭区间双读，B 在两次读之间插入新键并提交。PostgreSQL 16 的区间内外 × RC、RR 四格已实跑，RangeSnapshot 和 Viper 复查相同历史。Viper 原生插入编码漏判固定幻读，对已确认的新键用成功写表达。两次同漏初始行时，RangeSnapshot 拒绝，Viper 显式跳过。
 
-**剩余范围**　当前只覆盖单写者、一次插入、无附加过滤的主键区间。下一步从 TPC-C 中分离业务谓词，保留初始化、参数、行版本与完整返回集合，先确定可判定条件，再扩展至多表、更新或删除。
+[TPC-C Stock-Level 子集](../guides/stock-level.md)已在 H2 和 PostgreSQL 实测。固定地区和订单明细，读取最近 20 个订单的去重商品，按本仓库存和阈值计数。受控更新使数量同为 2、商品身份变化。StockSnapshot 核对完整行集，PolySI 在可转换时检查库存版本依赖。重复读用于 SI 对照，不据此评价 TPC-C 合规性。
+
+**剩余范围**　先补 YCSB Scan 与并发插入，保留顺序和截断边界，再推进其他业务谓词。当前未覆盖完整 TPC-C、订单窗口并发变动、删除和多写者。
 
 **通过条件**　至少一条真实链路能区分受控正反例、回看行集差异，观测不足时明确跳过。随后按原始语义逐项补 TPC-C、YCSB、SmallBank、RUBiS、Twitter 和文献用例。分别列明来源、覆盖表、默认实例和回归预期，具备第二个兼容产品后交叉验证。
 

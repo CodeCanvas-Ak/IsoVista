@@ -6,6 +6,7 @@
 
 | Task | Guide |
 | --- | --- |
+| Compare Stock-Level items and stock versions across a commit | [TPC-C Stock-Level subset](guides/stock-level.md) |
 | Reproduce a phantom and check complete result sets | [SQL range reads](guides/range-insert.md) |
 | Try register, list-append, blind-write, YCSB or SmallBank examples | [Run a workload default](guides/workload-defaults.md) |
 | Save, validate or execute a register workload | [Transaction plans](guides/transaction-plans.md) |

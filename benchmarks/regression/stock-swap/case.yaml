@@ -1,0 +1,18 @@
+schema_version: 1
+id: stock-swap
+kind: regression
+model: tpcc-stock-level
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/stock-swap/history.json
+  description: Both reads count two low stocks but the items change.
+anomalies: [non-repeatable-read]
+assumptions: [fixed-order-window, complete-stock-versions, single-stock-writer]
+checks:
+  - checker: StockSnapshot
+    isolation: STOCK_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject

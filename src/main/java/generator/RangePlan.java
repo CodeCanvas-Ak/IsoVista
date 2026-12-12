@@ -1,15 +1,13 @@
 package generator;
 
-import config.Config;
 import history.RangeHistory;
 import history.RangeHistory.Row;
 import util.HistoryFingerprint;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Properties;
 
-public final class RangePlan implements ExecutionPlan {
+public final class RangePlan implements PredicatePlan {
     public static final String TEMPLATE = "range-insert/v1";
 
     private static class Document {
@@ -42,16 +40,7 @@ public final class RangePlan implements ExecutionPlan {
     public long upper() { return data.upper; }
     public Row insert() { return data.insert; }
     public String instanceId() { return HistoryFingerprint.sha256(input); }
-    public int historyIndex() { return 1; }
-    public Long seed() { return null; }
     public byte[] bytes() { return input.clone(); }
-
-    public void applyTo(Properties config) {
-        config.setProperty(Config.HISTORY_TYPE, RangeHistory.TYPE);
-        config.setProperty(Config.WORKLOAD_TYPE, "range-insert");
-        config.setProperty(Config.WORKLOAD_SESSION, "2");
-        config.setProperty(Config.WORKLOAD_TRANSACTION, "1");
-        for (String key : List.of(Config.WORKLOAD_KEY, Config.WORKLOAD_OPERATION, Config.WORKLOAD_DISTRIBUTION,
-                Config.WORKLOAD_SEED, Config.WORKLOAD_READ_PROPORTION)) config.remove(key);
-    }
+    public String historyType() { return RangeHistory.TYPE; }
+    public String workloadType() { return "range-insert"; }
 }

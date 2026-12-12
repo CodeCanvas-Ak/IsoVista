@@ -28,6 +28,7 @@ class CheckerCatalogTest {
                 {"SERIALIZABLE", "SMT_SER", "SERIALIZABLE", "SER"},
                 {"POLYSI+_SNAPSHOT_ISOLATION", "SMT_SI", "SNAPSHOT_ISOLATION", "PolySI+"},
                 {"VIPER_SNAPSHOT_ISOLATION", "Viper", "SNAPSHOT_ISOLATION", "Viper"},
+                {"STOCK_SNAPSHOT_ISOLATION", "StockSnapshot", "SNAPSHOT_ISOLATION", "StockSI"},
                 {"RANGE_SNAPSHOT_ISOLATION", "RangeSnapshot", "SNAPSHOT_ISOLATION", "RangeSI"},
                 {"ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY", "ELLE_TCC", "CAUSAL_CONSISTENCY", "ELLE_TCC"},
                 {"POLYSI_SERIALIZABLE", "PolySER", "SERIALIZABLE", "PolySER"}
@@ -45,7 +46,7 @@ class CheckerCatalogTest {
             config.setProperty(Config.ELLE_PLOT, "false");
             var checker = type.getConstructor(Properties.class).newInstance(config);
             var entry = CheckerCatalog.require(row[0]);
-            for (String format : List.of("text", "elle", "range")) {
+            for (String format : List.of("text", "elle", "range", "stock-level")) {
                 assertEquals(entry.getFormats().contains(format), checker.supportsHistoryType(format), row[0]);
             }
             assertTrue(entry.getCounterexamples().contains(checker.counterexampleFormat()), row[0]);

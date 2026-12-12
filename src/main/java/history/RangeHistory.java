@@ -1,10 +1,6 @@
 package history;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.MapperFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.Value;
 
 import java.beans.ConstructorProperties;
@@ -18,17 +14,9 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /** Closed integer ranges, one immutable initial table, one successful fresh insert and no deletes. */
-public final class RangeHistory {
+public final class RangeHistory extends PredicateHistory<RangeHistory.Event> {
     public static final String TYPE = "range";
     public static final String FORMAT = "range-insert-history/v1";
-    public static final ObjectMapper JSON = new ObjectMapper()
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
-            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
-            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
-            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS);
-
     @Value
     public static class Row {
         long id;
@@ -77,8 +65,7 @@ public final class RangeHistory {
         }
     }
 
-    public String format;
-    public List<Event> events;
+    public String diffFile() { return "range_diff.json"; }
 
     public static RangeHistory load(Path path) throws IOException {
         var result = JSON.readValue(path.toFile(), RangeHistory.class);

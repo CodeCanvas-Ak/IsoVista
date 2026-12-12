@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonToken;
 import generator.general.TransactionPlan;
 import generator.smallbank.SmallBankPlan;
+import generator.tpcc.StockLevelPlan;
 import history.History;
 import util.HistoryFingerprint;
 
@@ -42,6 +43,7 @@ public interface ExecutionPlan {
                 String name = parser.currentName();
                 parser.nextToken();
                 if ("template".equals(name)) {
+                    if (StockLevelPlan.TEMPLATE.equals(parser.getValueAsString())) return StockLevelPlan.parse(bytes);
                     if (RangePlan.TEMPLATE.equals(parser.getValueAsString())) return RangePlan.parse(bytes);
                     if (SmallBankPlan.TEMPLATE.equals(parser.getValueAsString())) return SmallBankPlan.parse(bytes);
                     break;

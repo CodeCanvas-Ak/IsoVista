@@ -5,6 +5,8 @@ import checker.IsolationLevel;
 import exceptions.NotImplementedException;
 import history.History;
 import history.RangeHistory;
+import history.PredicateHistory;
+import history.StockLevelHistory;
 import lombok.extern.slf4j.Slf4j;
 import util.RuntimeInfoRecorder;
 
@@ -53,7 +55,7 @@ public final class CheckerRunner {
                                     String isolationConfig, History history,
                                     String historyType, String historySha256, long timeoutMs) {
         return execute(checker, isolation, isolationConfig, historyType, historySha256, timeoutMs,
-                "range".equals(historyType) ? "Use a typed range history" : null, () -> checker.verify(history));
+                PredicateHistory.handles(historyType) ? "Use a typed predicate history" : null, () -> checker.verify(history));
     }
 
     public static CheckerResult runRange(Checker<?, ?> checker, IsolationLevel isolation, String selection,
@@ -68,6 +70,20 @@ public final class CheckerRunner {
         var result = execute(checker, isolation, selection, RangeHistory.TYPE, sha, timeoutMs, reason,
                 () -> checker.verifyRange(history, archive));
         result.getAssumptions().add("Two identical inclusive scans around one committed fresh insert, no other writers");
+        return result;
+    }
+
+    public static CheckerResult runPredicate(Checker<?, ?> checker, IsolationLevel isolation, String selection,
+                                             PredicateHistory<?> history, String sha, long timeoutMs, Path archive) {
+        if (history instanceof RangeHistory) {
+            return runRange(checker, isolation, selection, (RangeHistory) history, sha, timeoutMs, archive);
+        }
+        var stock = (StockLevelHistory) history;
+        String reason = stock.incompleteReason();
+        if (reason == null) reason = checker.stockLimitation(stock);
+        var result = execute(checker, isolation, selection, StockLevelHistory.TYPE, sha, timeoutMs,
+                reason, () -> checker.verifyStockLevel(stock, archive));
+        result.getAssumptions().add("Fixed district and order lines, two Stock-Level reads around one committed stock writer");
         return result;
     }
 

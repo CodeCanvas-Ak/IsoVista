@@ -2,6 +2,8 @@ package checker;
 
 import history.History;
 import history.RangeHistory;
+import history.PredicateHistory;
+import history.StockLevelHistory;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -15,6 +17,14 @@ public interface Checker<KeyType, ValType> {
      * @return true if the history is valid, false otherwise
      */
     boolean verify(History<KeyType, ValType> history);
+
+    default String stockLimitation(StockLevelHistory history) {
+        return "checker does not support Stock-Level histories";
+    }
+
+    default boolean verifyStockLevel(StockLevelHistory history, Path archive) {
+        throw new UnsupportedOperationException("No Stock-Level adapter");
+    }
 
     default String rangeLimitation(RangeHistory history) {
         return "checker does not support range histories";
@@ -44,7 +54,7 @@ public interface Checker<KeyType, ValType> {
      * instead of turning an incompatible input into a verification failure.
      */
     default boolean supportsHistoryType(String historyType) {
-        return !RangeHistory.TYPE.equalsIgnoreCase(historyType);
+        return !PredicateHistory.handles(historyType);
     }
 
     /**
