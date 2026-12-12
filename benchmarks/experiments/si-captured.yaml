@@ -1,0 +1,30 @@
+schema_version: 2
+image: isovista:matrix
+capture:
+  db_type: POSTGRES-SAVE
+  connection_ref: pg_test
+budget:
+  timeout_ms: 240000
+  memory_mib: 2048
+  cpus: 1
+repeats: 3
+checkers: [PolySI, SMT_SI, Viper]
+cases:
+  - id: repeat-rr
+    plan: examples/plans/repeat-read.json
+    schedule: examples/plans/repeat-read.schedule.json
+    db_isolation: TRANSACTION_REPEATABLE_READ
+    expected: accept
+  - id: repeat-rc
+    plan: examples/plans/repeat-read.json
+    schedule: examples/plans/repeat-read.schedule.json
+    db_isolation: TRANSACTION_READ_COMMITTED
+    expected: reject
+  - id: free-rr
+    plan: examples/plans/two-sessions.json
+    db_isolation: TRANSACTION_REPEATABLE_READ
+    expected: unknown
+  - id: free-rc
+    plan: examples/plans/two-sessions.json
+    db_isolation: TRANSACTION_READ_COMMITTED
+    expected: unknown

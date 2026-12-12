@@ -1,0 +1,123 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import capture
+from analyze import analyze, collect, completed, load, observed_summary, sha256, summarize
+from run import ROOT, load_config, schedule, write_json
+
+
+class CaptureExperimentTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.archive = Path(temporary.name)
+        (self.archive / "inputs").mkdir()
+        self.config = load_config(ROOT / "benchmarks/experiments/si-captured.yaml")
+
+    def test_preconditions_and_matrix(self):
+        cases = self.config["cases"]
+        self.assertEqual(36, len(schedule(self.config, cases)))
+        for case in cases:
+            self.assertEqual("schedule" not in case, case["expected"] == "unknown")
+        cases[-1]["expected"] = "accept"
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            capture.validate(self.config, ROOT)
+        cases[-1]["expected"] = "unknown"
+        self.config["capture"]["password"] = "forbidden"
+        with self.assertRaises(ValueError):
+            capture.validate(self.config, ROOT)
+
+    def test_failed_capture_produces_a_report_and_cannot_silently_recapture(self):
+        with patch.object(capture, "connection", return_value=("bridge", "private")), \
+                patch.object(capture, "execute", side_effect=ValueError("unconfirmed commit")) as execute:
+            cases = capture.freeze(self.config, ROOT, self.archive, "image", "jar")
+            self.assertEqual(4, execute.call_count)
+            capture.verify_sources(self.config, self.archive, ROOT, cases)
+            self.assertEqual(4, execute.call_count)
+        jobs = schedule(self.config, cases)
+        config = self.archive / "experiment.yaml"
+        write_json(config, self.config)
+        manifest = dict(schema_version=2, image_id="test", image_revision="test", cases=cases, jobs=jobs,
+                        budget=self.config["budget"], config_sha256=sha256(config))
+        write_json(self.archive / "manifest.json", manifest)
+        self.assertEqual(1, analyze(self.archive))
+        report = (self.archive / "analysis/report.md").read_text(encoding="utf-8")
+        self.assertIn("unconfirmed commit", report)
+        self.assertIn("not_scheduled=3", report)
+        self.assertIn("0/36", report)
+        with self.assertRaisesRegex(ValueError, "Scheduled measurements"):
+            collect(self.archive, dict(manifest, jobs=jobs[:-1]))
+        (self.archive / "plans/repeat-rr/plan.json").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Changed capture evidence"):
+            collect(self.archive, manifest)
+
+    def test_controlled_expectation_requires_the_read_commit_read_order(self):
+        history = self.archive / "history.txt"
+        history.write_text("w(1,0,0,0)\nr(1,0,1,1)\nr(1,1,1,1)\nw(1,1,2,2)\nr(1,1,2,2)\n")
+        source = self.config["cases"][1]
+        sessions = load(ROOT / source["plan"])["sessions"]
+        events = []
+        for start, txn, op, value in [(1, 1, 1, 0), (3, 2, 1, 1), (5, 2, 2, 1), (8, 1, 2, 1)]:
+            events.append(dict(record_type="operation", session_id=txn, txn_id=txn, op_id=op,
+                               type="write" if start == 3 else "read", key=1, value=value, rows=1,
+                               attempt=0, start_ns=start, end_ns=start+1))
+        for txn, end in [(1, 10), (2, 7)]:
+            events.append(dict(record_type="transaction", txn_id=txn, end_ns=end, status="committed", attempt=0))
+        outcomes = {"1": "committed", "2": "committed"}
+        capture.validate_projection(sessions, events, outcomes, history)
+        self.assertEqual([0, 1], capture.controlled_reads(events, history, source["db_isolation"]))
+        events[-1]["end_ns"] = 9
+        with self.assertRaisesRegex(ValueError, "interleaving"):
+            capture.controlled_reads(events, history, source["db_isolation"])
+        events[0]["value"] = 9
+        with self.assertRaisesRegex(ValueError, "trace"):
+            capture.validate_projection(sessions, events, outcomes, history)
+
+    def test_unknown_verdicts_are_complete_but_do_not_contribute_to_known_timings(self):
+        row = dict(expected="unknown", case="free", checker="PolySI", limits_verified=True,
+                   checker_ms=20, wall_ms=30, transactions=2, peak_cgroup_bytes=1024)
+        rows = [dict(row, status=status) for status in ("accept", "reject", "timeout")]
+        self.assertEqual([True, True, False], list(map(completed, rows)))
+        summary, _ = summarize(rows)
+        self.assertEqual(0, summary[0]["eligible"])
+        self.assertEqual(2, summary[0]["completed"])
+        self.assertIsNone(summary[0]["wall_ms_median"])
+        self.assertEqual({"accept", "reject"}, {r["verdict"] for r in observed_summary(rows)})
+
+    def test_unknown_case_success_disagreement_and_parsed_fingerprint_drift(self):
+        history = self.archive / "history.txt"
+        history.write_bytes(b"w(1,1,0,0)\n")
+        digest = sha256(history)
+        case = dict(id="free", history=history.name, expected="unknown", transactions=1, sha256=digest)
+        jobs = schedule(dict(repeats=1, checkers=["PolySI", "SMT_SI"]), [case])
+        limits = dict(memory_bytes=2048*1024**2, cpu_quota=100000, cpu_period=100000, swap_bytes=0)
+        manifest = dict(image_id="test", image_revision="test", cases=[case], jobs=jobs, budget=self.config["budget"])
+        write_json(self.archive / "manifest.json", manifest)
+
+        def save(job, verdict, fingerprint):
+            folder = self.archive / "runs" / job["id"]
+            java = folder / "run_check"
+            java.mkdir(parents=True, exist_ok=True)
+            (java / "history_source.txt").write_bytes(history.read_bytes())
+            check = dict(checker=job["checker"], status=verdict, duration_ms=20, stages_ms={},
+                         history_sha256=fingerprint, resolved_isolation="SNAPSHOT_ISOLATION",
+                         isolation=("POLYSI+_" if job["checker"] == "SMT_SI" else "")+"SNAPSHOT_ISOLATION")
+            write_json(java / "run.json", dict(status="completed", history_source_sha256=digest,
+                                               history_sha256=fingerprint, checker_results=[check]))
+            write_json(folder / "measurement.json", dict(**job, status=verdict, history_sha256=digest,
+                       parsed_sha256=fingerprint, limits=limits, limits_verified=True, stages_ms={}, checker_ms=20,
+                       wall_ms=30, peak_cgroup_bytes=1024, result_path="run_check/run.json"))
+
+        self.assertEqual(1, analyze(self.archive))
+        self.assertIn("0/2", (self.archive / "analysis/report.md").read_text(encoding="utf-8"))
+        for job in jobs:
+            save(job, "accept", digest)
+        self.assertEqual(0, analyze(self.archive))
+        save(jobs[1], "reject", digest)
+        self.assertEqual(1, analyze(self.archive))
+        report = (self.archive / "analysis/report.md").read_text(encoding="utf-8")
+        self.assertIn("Conflicting verdicts on the same input — free", report)
+        save(jobs[1], "accept", "b"*64)
+        self.assertTrue(all(row["input_mismatch"] for row in collect(self.archive, manifest)))

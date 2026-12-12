@@ -1,8 +1,8 @@
 # IsoVista 实施路线图
 
-> 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 已在 PostgreSQL 16 实测。M3–M7 仍有待实现或验证的部分。
+> 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2、M3 已在 PostgreSQL 16 实测。M4–M7 仍有待实现或验证的部分。
 
-**下一步做 [M3](#m3)。** 接通采集和同历史 SI 检查。
+**下一步做 [M4](#m4)。** 先预览参数组合和作业数，再用一个点实测开销。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -33,7 +33,7 @@
 <a id="m3"></a>
 ## M3 · 一份配置完成实测和 SI 对照
 
-扩展[现有实验脚本](../../scripts/experiments/)，先提供三种 SI 实现的最小能力清单。联网采集后冻结输入，在隔离容器内按[检查协议](checking-and-analysis.md#checker)运行 PolySI、SMT_SI、Viper。沿用单机串行、轮换顺序、独立 JVM、1 CPU、2 GiB、零 swap、240 秒和 3 次测量。
+[实测配置](../../benchmarks/experiments/si-captured.yaml)和[最小能力清单](../../scripts/experiments/protocol.py)已接入[实验脚本](../../scripts/experiments/)。联网采集后冻结输入，在隔离容器内按[检查协议](checking-and-analysis.md#checker)运行 PolySI、SMT_SI、Viper。沿用单机串行、轮换顺序、独立 JVM、1 CPU、2 GiB、零 swap、240 秒和 3 次测量。
 
 | 对照 | 验收证据 |
 | --- | --- |

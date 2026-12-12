@@ -20,13 +20,53 @@ docker run --rm --network none --entrypoint java isovista:matrix -cp DBTest-1.0-
 
 The original native SMT_SI process accepted the dense positive fixture and aborted on an equivalent fixture with transaction IDs 0, 1, 8, 9, 10 and 11. SMT_SER accepted both on that probe. The Java native adapter now compacts increasing text transaction IDs before serialization. Original IDs remain in the record, history hash and counterexample. Existing checks for the first ID and within-session order still apply.
 
+## Capture PostgreSQL histories and compare them
+
+The [capture configuration](../../benchmarks/experiments/si-captured.yaml) requires the image built above. Use a disposable PostgreSQL 16 database with schema and table creation and deletion privileges. The Bash example starts a private database without publishing a port. Only the collectors share its network namespace. Each checker runs with networking disabled.
+
+```bash
+(
+  set -eu
+  export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+  pg=$(docker run --rm -d --network none -e POSTGRES_PASSWORD postgres:16-alpine)
+  trap 'docker stop "$pg" >/dev/null' EXIT
+  for attempt in $(seq 1 30); do
+    docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null && break
+    sleep 1
+  done
+  docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres
+  export ISOVISTA_PG_TEST_NETWORK="container:$pg"
+  export ISOVISTA_PG_TEST_URL=jdbc:postgresql://127.0.0.1:5432/postgres
+  export ISOVISTA_PG_TEST_USERNAME=postgres
+  export ISOVISTA_PG_TEST_PASSWORD="$POSTGRES_PASSWORD"
+  python scripts/experiments/run.py benchmarks/experiments/si-captured.yaml --output result/si-captured
+)
+```
+
+The YAML contains only a connection reference. For `pg_test`, the runner reads the four variables prefixed with `ISOVISTA_PG_TEST_` above. The network defaults to `bridge`. Keep credentials and connection details out of the YAML, including comments. The runner feeds JDBC properties to the disposable Java collector over stdin and archives selected evidence. See the [capture contract](capture-registers.md) for transaction outcomes and trace fields.
+
+Each case runs once. The runner freezes the plans and schedules in `plans/<case>/`, checks the JDBC isolation and final attempts in `captures/<case>/`, then copies the committed projection to `inputs/<case>.txt`. Use the paths in `manifest.json` for this archive. The collector's own `plan_file` is relative to its temporary Java run. The four cases produce 36 checks with the default three repeats and three implementations.
+
+| Cases | Evidence and SI expectation |
+| --- | --- |
+| `repeat-rr`, `repeat-rc` | The supplied schedule requires the writer to commit between two reads of the same key. The runner verifies trace order and values before scheduling checks. Repeatable read yields (0, 0) and should pass SI. Read committed yields (0, 1) and should fail SI. PostgreSQL permits this change at read committed. |
+| `free-rr`, `free-rc` | Free interleaving requires `expected: unknown`. Both verdicts count as completed observations. The report lists disagreements on a frozen input and groups timings by actual verdict in `observed.csv`. These cases are excluded from the known-case match rate and curves. |
+
+A failed capture or unconfirmed interleaving leaves a `not_scheduled` row for every affected job. Inspect the capture evidence and start a fresh archive for another collection. For a PolySI rejection with a marked directed cycle, pass the frozen file to [offline reduction](run-history-reduction.md).
+
+```bash
+python scripts/experiments/reduce.py result/si-captured/inputs/repeat-rc.txt --image isovista:matrix --output result/reduction/repeat-rc --max-attempts 6
+```
+
 ## Resume and regenerate
 
 ```bash
 python scripts/experiments/run.py benchmarks/experiments/si-comparison.yaml --output result/si-comparison --resume
 python scripts/experiments/analyze.py result/si-comparison
+python scripts/experiments/run.py benchmarks/experiments/si-captured.yaml --output result/si-captured --resume
+python scripts/experiments/analyze.py result/si-captured
 ```
 
-Resume checks the plan, input hashes, image and execution environment. It skips finalized measurements and retains abandoned directories before retrying an interrupted check. A finalized timeout, OOM or error remains evidence. The command returns a nonzero status if any scheduled check lacks a verified expected verdict. Analysis still generates the report, including incomplete and divergent rows.
+Resume checks the configuration, runner, original plan files, input hashes, image and execution environment. After the manifest has been written, capture runs resume without the database or credentials. An interrupted capture before the manifest requires a new output directory. Older archives can be analyzed offline. Resume skips finalized measurements and retains abandoned directories before retrying an interrupted check. A finalized timeout, OOM or error remains evidence. The runner returns a nonzero status for incomplete measurements, known-case mismatches, conflicting parsed fingerprints or differing verdicts on identical input bytes. Analysis still generates the report, including incomplete and divergent rows.
 
 The archive holds `experiment.yaml`, `manifest.json`, the snapshotted inputs and separate run directories. Each scheduled measurement has a console log, a cgroup record and a normalized `measurement.json`. Completed Java runs attach the original CLI archive. The `analysis/` directory has Markdown, per-run and aggregate CSVs, plus SVG wall-time, memory and phase charts. The analysis reads only the archive and can run with Docker stopped. It excludes missing and nonconclusive measurements from performance aggregates, displays them in the verdict table, and records missing peaks and overlapping phases. Generated archives belong under ignored `result/`.

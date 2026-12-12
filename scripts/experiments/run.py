@@ -16,11 +16,8 @@ import yaml
 
 from analyze import analyze, sha256, validate_measurement, verify_limits
 
-CHECKERS = {
-    "PolySI": "SNAPSHOT_ISOLATION",
-    "SMT_SI": "POLYSI+_SNAPSHOT_ISOLATION",
-    "Viper": "VIPER_SNAPSHOT_ISOLATION",
-}
+from protocol import CAPABILITIES, CHECKERS, verify_checker
+
 JAR = "/app/DBTest-1.0-SNAPSHOT-shaded.jar"
 MIB = 1024 ** 2
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,9 +42,13 @@ def positive(value):
 
 def load_config(path):
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    fields(config, ("schema_version", "image", "budget", "repeats", "checkers", "cases"), "experiment")
-    if config["schema_version"] != 1 or not isinstance(config["image"], str) or not config["image"]:
-        raise ValueError("Expected schema_version 1 and a Docker image")
+    version = config.get("schema_version") if isinstance(config, dict) else None
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("Expected schema_version 1 (import) or 2 (capture)")
+    keys = ["schema_version", "image", "budget", "repeats", "checkers", "cases"]
+    fields(config, keys + (["capture"] if version == 2 else []), "experiment")
+    if not isinstance(config["image"], str) or not config["image"]:
+        raise ValueError("Expected a Docker image")
     budget = config["budget"]
     fields(budget, ("timeout_ms", "memory_mib", "cpus"), "budget")
     if not all(map(positive, budget.values())) or not positive(config["repeats"]):
@@ -62,14 +63,21 @@ def load_config(path):
     if not isinstance(config["cases"], list) or not config["cases"]:
         raise ValueError("cases must be a non-empty list")
     for case in config["cases"]:
-        fields(case, ("id", "history", "expected"), "case")
+        if not isinstance(case, dict) or "id" not in case:
+            raise ValueError("Missing case id")
         name = case["id"]
         if not isinstance(name, str) or not re.fullmatch("[a-z0-9][a-z0-9-]{0,47}", name) or name in seen:
             raise ValueError(f"Invalid or duplicate case id {name!r}")
         seen.add(name)
+        if version == 2:
+            continue
+        fields(case, ("id", "history", "expected"), "case")
         if (not isinstance(case["history"], str) or not (ROOT / case["history"]).is_file()
-                or case["expected"] not in ("accept", "reject")):
+                or case["expected"] not in ("accept", "reject", "unknown")):
             raise ValueError(f"Missing history or invalid verdict for {name}")
+    if version == 2:
+        import capture
+        capture.validate(config, ROOT)
     return config
 
 
@@ -90,6 +98,10 @@ def expand(config):
             "history": f"inputs/{entry['id']}.txt", "sha256": sha256(source),
             "transactions": len(transactions - {-1}),
         })
+    return cases, schedule(config, cases)
+
+
+def schedule(config, cases):
     jobs = []
     checkers = config["checkers"]
     for repeat in range(config["repeats"]):
@@ -100,7 +112,7 @@ def expand(config):
                     "id": f"{case['id']}-{checker}-{repeat + 1:03}",
                     "case": case["id"], "checker": checker, "repeat": repeat + 1,
                 })
-    return cases, jobs
+    return jobs
 
 
 @contextmanager
@@ -124,30 +136,45 @@ def prepare(config_path, config, archive, resume):
     environment["cpu_model"] = subprocess.check_output(
         ["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", image["Id"],
          "-c", "grep -m1 'model name' /proc/cpuinfo || uname -m"], text=True, timeout=30).strip()
-    cases, jobs = expand(config)
     plan = {
-        "schema_version": 1, "budget": config["budget"], "image_id": image["Id"],
+        "schema_version": config["schema_version"], "budget": config["budget"], "image_id": image["Id"],
         "image_revision": next((value.split("=", 1)[1] for value in image["Config"]["Env"]
                                 if value.startswith("ISOVISTA_COMMIT=")), None),
-        "environment": environment, "cases": cases, "jobs": jobs,
+        "environment": environment, "capabilities": {name: CAPABILITIES[name] for name in config["checkers"]},
+        "config_sha256": sha256(config_path), "protocol_sha256": sha256(Path(__file__).with_name("protocol.py")),
         "runner_sha256": RUNNER_SHA256, "driver_sha256": hashlib.sha256(DRIVER).hexdigest(),
     }
     manifest = archive / "manifest.json"
+    by_capture = config["schema_version"] == 2
+    if by_capture:
+        import capture
+        plan["capture_sha256"] = sha256(Path(capture.__file__))
     if resume and manifest.exists():
-        if plan != json.loads(manifest.read_text(encoding="utf-8")):
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+        if sha256(archive / "experiment.yaml") != plan["config_sha256"]:
+            raise ValueError("Experiment configuration changed")
+        cases = previous["cases"] if by_capture else expand(config)[0]
+        plan.update(cases=cases, jobs=schedule(config, cases))
+        if plan != previous:
             raise ValueError("Resume requires the same runner, Docker environment, limits and histories")
+        if by_capture:
+            capture.verify_sources(config, archive, ROOT, cases)
     else:
-        (archive / "inputs").mkdir(exist_ok=resume)
-        (archive / "runs").mkdir(exist_ok=resume)
-        if resume and (any((archive / "runs").iterdir()) or set(item.name for item in archive.iterdir())
-                       - {".lock", "inputs", "runs", "experiment.yaml", "manifest.tmp"}):
-            raise ValueError("Cannot initialize an archive with existing experiment data")
-        for case, entry in zip(cases, config["cases"]):
-            shutil.copyfile(ROOT / entry["history"], archive / case["history"])
+        if resume and set(item.name for item in archive.iterdir()) - {".lock"}:
+            raise ValueError("Incomplete preparation. Preserve this archive and start a new capture")
+        (archive / "inputs").mkdir()
+        (archive / "runs").mkdir()
         shutil.copyfile(config_path, archive / "experiment.yaml")
+        if by_capture:
+            cases = capture.freeze(config, ROOT, archive, image["Id"], JAR)
+        else:
+            cases, _ = expand(config)
+            for case, entry in zip(cases, config["cases"]):
+                shutil.copyfile(ROOT / entry["history"], archive / case["history"])
+        plan.update(cases=cases, jobs=schedule(config, cases))
         write_json(manifest, plan)
     for case in cases:
-        if sha256(archive / case["history"]) != case["sha256"]:
+        if not case.get("capture_error") and sha256(archive / case["history"]) != case["sha256"]:
             raise ValueError(f"Snapshot changed for {case['id']}")
     return plan
 
@@ -243,14 +270,12 @@ def attach_checker_result(folder, case, job, measurement):
         measurement.update(status="error", detail="Java did not publish a run manifest")
         return
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    checks = record["checker_results"]
+    check = verify_checker(record, job)
     if (record["history_source_sha256"] != case["sha256"]
-            or sha256(record_path.with_name("history_source.txt")) != case["sha256"]
-            or len(checks) != 1 or checks[0]["checker"] != job["checker"]
-            or checks[0]["isolation"] != CHECKERS[job["checker"]]):
+            or sha256(record_path.with_name("history_source.txt")) != case["sha256"]):
         measurement.update(status="error", detail="Java archive does not match the scheduled input or checker")
         return
-    check = checks[0]
+    measurement["parsed_sha256"] = check["history_sha256"]
     measurement.update(status=check["status"], detail=check.get("error") or check.get("skipped_reason"),
                        result_path="run_check/run.json", checker_ms=check["duration_ms"], stages_ms=check["stages_ms"])
 
@@ -262,6 +287,8 @@ def run(config_path, archive, resume):
         plan = prepare(config_path, config, archive, resume)
         cases = {case["id"]: case for case in plan["cases"]}
         for job in plan["jobs"]:
+            if cases[job["case"]].get("capture_error"):
+                continue
             folder = archive / "runs" / job["id"]
             result = folder / "measurement.json"
             if result.is_file():
@@ -271,7 +298,12 @@ def run(config_path, archive, resume):
                 remove_container(container_name(folder))
                 folder.rename(folder.with_name(folder.name + ".interrupted-" + uuid.uuid4().hex))
             folder.mkdir()
-            measurement = run_job(plan, cases[job["case"]], job, archive, folder)
+            try:
+                measurement = run_job(plan, cases[job["case"]], job, archive, folder)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+                measurement = {**job, "status": "error", "detail": str(error), "limits": {},
+                               "limits_verified": False, "history_sha256": cases[job["case"]]["sha256"],
+                               "wall_ms": None, "checker_ms": None, "peak_cgroup_bytes": None, "stages_ms": {}}
             write_json(result, measurement)
             print(f"{job['id']} {measurement['status']}", flush=True)
         return analyze(archive)

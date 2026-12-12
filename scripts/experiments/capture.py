@@ -1,0 +1,219 @@
+"""Capture one PostgreSQL execution per case, then freeze the committed register histories."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import uuid
+from collections import defaultdict
+
+from analyze import load, sha256, verify_evidence
+
+ISOLATIONS = {
+    "TRANSACTION_READ_COMMITTED": (2, [0, 1], "reject"),
+    "TRANSACTION_REPEATABLE_READ": (4, [0, 0], "accept"),
+}
+
+
+def validate(config, root):
+    source = config["capture"]
+    if (not isinstance(source, dict) or set(source) != {"db_type", "connection_ref"}
+            or source["db_type"] != "POSTGRES-SAVE" or not isinstance(source["connection_ref"], str)
+            or not re.fullmatch("[a-z][a-z0-9_]{0,47}", source["connection_ref"])):
+        raise ValueError("Capture requires POSTGRES-SAVE and a local connection_ref")
+    for case in config["cases"]:
+        keys = {"id", "plan", "db_isolation", "expected"}
+        if (set(case) not in (keys, keys | {"schedule"}) or not isinstance(case["db_isolation"], str)
+                or case["db_isolation"] not in ISOLATIONS):
+            raise ValueError(f"Invalid capture case {case['id']}")
+        for key in ("plan", "schedule"):
+            if key in case and (not isinstance(case[key], str) or not (root / case[key]).is_file()):
+                raise ValueError(f"Missing {key} for {case['id']}")
+        expected = ISOLATIONS[case["db_isolation"]][2] if "schedule" in case else "unknown"
+        if case["expected"] != expected:
+            raise ValueError(f"Expected {expected} for {case['id']}")
+
+
+def connection(ref):
+    prefix = "ISOVISTA_" + ref.upper() + "_"
+    values = {}
+    for key in ("url", "username", "password"):
+        value = os.environ.get(prefix + key.upper())
+        if value is None or not value or any(c in value for c in "\r\n\0"):
+            raise ValueError(f"Missing or invalid {prefix + key.upper()}")
+        # Java Properties.load(InputStream) uses Latin-1 and backslash escapes.
+        values[key] = value.replace("\\", "\\\\").replace(" ", "\\ ").replace("\t", "\\t").replace("\f", "\\f")
+    if not values["url"].startswith("jdbc:postgresql://"):
+        raise ValueError("Expected a PostgreSQL JDBC URL")
+    data = "".join(f"db.{key}={value}\n" for key, value in values.items())
+    encoded = data.encode("utf-16-be")
+    escaped = "".join(chr(n) if n < 128 else f"\\u{n:04x}" for n in
+                      (int.from_bytes(encoded[i:i+2], "big") for i in range(0, len(encoded), 2)))
+    return os.environ.get(prefix + "NETWORK", "bridge"), escaped
+
+
+# Keep JDBC properties and console output in the disposable container. Export only capture evidence.
+_COLLECT = """
+set -eu
+set -- --collect-only --execute-plan /plan/plan.json --sha256 "$1"
+if test -f /plan/schedule.json; then set -- "$@" --schedule /plan/schedule.json; fi
+status=0
+java -jar "$JAR" "$@" /dev/stdin >/tmp/collector.log 2>&1 || status=$?
+if test -d result/run_capture/captures/capture-1; then
+    cp -r result/run_capture/captures/capture-1/. /evidence/
+elif test -d current/captures/capture-1; then
+    cp -r current/captures/capture-1/. /evidence/
+fi
+exit "$status"
+"""
+
+
+def execute(image, jar, plan, evidence, db, isolation):
+    network, credentials = db
+    settings = credentials + f"db.type=POSTGRES-SAVE\ndb.isolation={isolation}\noutput.run_id=run_capture\n"
+    name = "isovista-capture-" + uuid.uuid4().hex
+    args = ["docker", "run", "--rm", "-i", "--init", "--name", name, "--network", network,
+            "--workdir", "/tmp", "--entrypoint", "sh", "--env", "JAR=" + jar,
+            "--mount", f"type=bind,source={plan},target=/plan,readonly",
+            "--mount", f"type=bind,source={evidence},target=/evidence",
+            image, "-c", _COLLECT, "capture", sha256(plan / "plan.json")]
+    try:
+        result = subprocess.run(args, input=settings.encode("ascii"), capture_output=True, timeout=240)
+    except BaseException:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+        raise
+    if result.returncode:
+        raise ValueError(f"Collector exited with code {result.returncode}")
+
+
+def controlled_reads(events, history, isolation):
+    """Only the two-transaction repeat-read witness has a known SI expectation."""
+    _, expected, _ = ISOLATIONS[isolation]
+    ops = [e for e in events if e["record_type"] == "operation"]
+    commits = {e["txn_id"]: e for e in events if e["record_type"] == "transaction"
+               and e["status"] == "committed"}
+    signature = [(e["txn_id"], e["op_id"], e["type"], e["key"], e["value"]) for e in ops]
+    if (set(commits) != {1, 2} or any(e.get("attempt", 0) != 0 for e in events)
+            or signature != [(1, 1, "read", 1, 0), (2, 1, "write", 1, 1),
+                             (2, 2, "read", 1, 1), (1, 2, "read", 1, expected[1])]
+            or not (ops[0]["end_ns"] <= ops[1]["start_ns"] <= ops[1]["end_ns"]
+                    <= ops[2]["start_ns"] <= ops[2]["end_ns"] <= commits[2]["end_ns"]
+                    <= ops[3]["start_ns"] <= ops[3]["end_ns"] <= commits[1]["end_ns"])
+            or history.read_text(encoding="utf-8").splitlines() != [
+                "w(1,0,0,0)", "r(1,0,1,1)", f"r(1,{expected[1]},1,1)", "w(1,1,2,2)", "r(1,1,2,2)"]):
+        raise ValueError("Repeat-read interleaving or observed values not confirmed")
+    return [ops[0]["value"], ops[3]["value"]]
+
+
+def validate_projection(sessions, events, outcomes, history):
+    """Compare each exported business operation to its final confirmed JDBC attempt."""
+    attempts = defaultdict(list)
+    operations = defaultdict(list)
+    for event in events:
+        if event["record_type"] == "transaction":
+            attempts[event["txn_id"]].append(event)
+        elif event["record_type"] == "operation":
+            operations[event["txn_id"], event["attempt"]].append(event)
+    keys = set()
+    expected = []
+    for session in sessions:
+        for txn in session["transactions"]:
+            tid = txn["id"]
+            keys.update(op["key"] for op in txn["operations"])
+            ends = attempts[tid]
+            status = outcomes[str(tid)]
+            if (status not in ("committed", "aborted") or not ends or ends[-1]["status"] != status
+                    or any(e["status"] != "aborted" for e in ends[:-1])
+                    or any(e["attempt"] != i for i, e in enumerate(ends))):
+                raise ValueError(f"Unconfirmed transaction {tid}")
+            if status == "aborted":
+                continue
+            observed = operations[tid, ends[-1]["attempt"]]
+            for index, (step, event) in enumerate(zip(txn["operations"], observed, strict=True), 1):
+                if (event["session_id"] != session["id"] or event["op_id"] != index
+                        or event["type"] != step["type"].lower() or event["key"] != step["key"]
+                        or event["rows"] != 1 or event["value"] is None
+                        or (step["type"] == "WRITE" and step["value"] != event["value"])):
+                    raise ValueError(f"Operation mismatch for transaction {tid}")
+                expected.append(f"{event['type'][0]}({event['key']},{event['value']},{session['id']},{tid})")
+    lines = history.read_text(encoding="utf-8").splitlines()
+    if (set(lines[:len(keys)]) != {f"w({key},0,0,0)" for key in keys}
+            or lines[len(keys):] != expected):
+        raise ValueError("Frozen history differs from committed trace")
+
+
+def inspect_capture(source, plan, evidence):
+    summary = load(evidence / "capture.json")
+    isolation = source["db_isolation"]
+    history = evidence / "history.txt"
+    sessions = load(plan / "plan.json")["sessions"]
+    events = [json.loads(line) for line in (evidence / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
+    actual = {e["session_id"]: e["jdbc_isolation"] for e in events if e["record_type"] == "session"}
+    if ((evidence / "incomplete").exists() or summary["status"] != "complete"
+            or summary["db_type"] != "POSTGRES-SAVE" or summary["requested_isolation"] != isolation
+            or summary["jdbc_isolation"] != ISOLATIONS[isolation][0]
+            or actual != {s["id"]: ISOLATIONS[isolation][0] for s in sessions}
+            or summary["plan_sha256"] != sha256(plan / "plan.json")
+            or summary["history_sha256"] != sha256(history) or not history.stat().st_size
+            or summary["committed"] <= 0 or summary["committed"] != list(summary["outcomes"].values()).count("committed")
+            or summary["planned"] != len(summary["outcomes"])
+            or summary["planned"] != sum(len(s["transactions"]) for s in sessions)):
+        raise ValueError("Capture did not reconcile with plan, isolation or history")
+    validate_projection(sessions, events, summary["outcomes"], history)
+    result = {"sha256": summary["history_sha256"], "transactions": summary["committed"],
+              "database_version": summary["database_version"], "driver_version": summary["driver_version"]}
+    if "schedule" in source:
+        if (not summary["schedule_complete"] or summary["schedule_sha256"] != sha256(plan / "schedule.json")
+                or summary["schedule_sha256"] != sha256(evidence / "schedule.json")):
+            raise ValueError("Schedule not confirmed")
+        result["reads"] = controlled_reads(events, history, isolation)
+    return result
+
+
+def freeze(config, root, archive, image, jar):
+    db = connection(config["capture"]["connection_ref"])
+    for source in config["cases"]:
+        plan = archive / "plans" / source["id"]
+        plan.mkdir(parents=True)
+        for key in ("plan", "schedule"):
+            if key in source:
+                shutil.copyfile(root / source[key], plan / (key + ".json"))
+    cases = []
+    for source in config["cases"]:
+        name = source["id"]
+        plan = archive / "plans" / name
+        evidence = archive / "captures" / name
+        evidence.mkdir(parents=True)
+        case = {"id": name, "plan": f"plans/{name}/plan.json", "capture": f"captures/{name}/capture.json",
+                "expected": source["expected"], "db_isolation": source["db_isolation"],
+                "plan_sha256": sha256(plan / "plan.json"), "history": f"inputs/{name}.txt",
+                "sha256": None, "transactions": None}
+        try:
+            execute(image, jar, plan, evidence, db, source["db_isolation"])
+            case.update(inspect_capture(source, plan, evidence))
+            shutil.copyfile(evidence / "history.txt", archive / case["history"])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            case["capture_error"] = str(error)
+            (evidence / "incomplete").touch()
+        case["evidence"] = {p.relative_to(archive).as_posix(): sha256(p)
+                            for directory in (plan, evidence) for p in sorted(directory.iterdir()) if p.is_file()}
+        print(name, case.get("capture_error", case["sha256"]), flush=True)
+        cases.append(case)
+    return cases
+
+
+def verify_sources(config, archive, root, cases):
+    for source, case in zip(config["cases"], cases, strict=True):
+        if (case["id"], case["db_isolation"], case["expected"]) != (
+                source["id"], source["db_isolation"], source["expected"]):
+            raise ValueError("Capture identity changed")
+        for key in ("plan", "schedule"):
+            if key in source and sha256(root / source[key]) != sha256(archive / "plans" / case["id"] / (key + ".json")):
+                raise ValueError(f"Changed {key} for {case['id']}")
+        verify_evidence(archive, case)
+        if not case.get("capture_error"):
+            name = case["id"]
+            observed = inspect_capture(source, archive / "plans" / name, archive / "captures" / name)
+            if any(case.get(key) != value for key, value in observed.items()):
+                raise ValueError(f"Changed capture metadata: {name}")

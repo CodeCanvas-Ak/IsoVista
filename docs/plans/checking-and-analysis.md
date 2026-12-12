@@ -1,6 +1,6 @@
 # 检查与分析
 
-现在可直接运行[导入历史的 SI 对照](../guides/run-si-experiment.md)和 [PolySI 离线归约](../guides/run-history-reduction.md)。以下是接通[生成与采集](workload-and-history.md)时的设计，交付顺序见[实施路线图](11-roadmap.md)。
+现在可直接运行[导入或采集历史的 SI 对照](../guides/run-si-experiment.md)和 [PolySI 离线归约](../guides/run-history-reduction.md)。以下是接通[生成与采集](workload-and-history.md)时的设计，交付顺序见[实施路线图](11-roadmap.md)。
 
 <a id="checker"></a>
 ## 选择检查器并解读结果
@@ -20,40 +20,9 @@
 <a id="experiment"></a>
 ## 实验配置与作业身份
 
-下面是**拟议 v2** 的小例子。现有运行器请用 [v1 配置](../../benchmarks/experiments/si-comparison.yaml)。保留 v1 归档兼容性，v2 的导入 `cases` 与生成 `benchmark` 二选一。
+现有运行器支持 [v1 导入历史](../../benchmarks/experiments/si-comparison.yaml)和 [v2 固定计划采集](../../benchmarks/experiments/si-captured.yaml)。v2 使用 `capture` 引用本地连接，`cases` 逐项指定计划、数据库隔离、预期和可选调度。三个 SI 实现的[能力清单](../../scripts/experiments/protocol.py)仅供实验脚本使用。
 
-```yaml
-schema_version: 2
-name: si-captured
-image: isovista:matrix
-benchmark:
-  id: rw-register
-  seed: 42
-  params:
-    histories: 1
-    sessions: 4
-    txns_per_session: 20
-    ops_per_txn: 4
-    read_ratio: 0.5
-    key_space: 100
-    distribution: uniform
-capture:
-  db_type: POSTGRES-SAVE
-  db_isolation: TRANSACTION_REPEATABLE_READ
-  connection_ref: pg_test
-  executions_per_plan: 1
-expected: unknown
-checkers: [PolySI, SMT_SI, Viper]
-sweep:
-  txns_per_session: [20, 40, 80]
-repeats: 3
-budget:
-  cpus: 1
-  memory_mib: 2048
-  timeout_ms: 240000
-```
-
-`sweep` 覆盖默认参数，仅在实验层展开一次。校验未知键、互斥输入、空矩阵、重复组合和兼容性，预览作业数与预算。此例 3 个规模点、1 个种子，每份计划采集 1 次，共 3 份历史。每份历史由 3 个实现各检查 3 次，共 27 项。扩展到 [M4](11-roadmap.md#m4) 时使用两个种子，每计划采集两次。
+多维参数扫描由 M4 接入，当前先冻结已有计划。
 
 - **生成与采集。** 新种子生成新计划。`executions_per_plan` 指独立数据库执行次数。联网采集只解析本地连接引用，归档脱敏配置。导入模式直接冻结已有文件。
 - **检查。** `repeats` 仅重复检查。每个作业绑定输入身份、实现、规格与重复编号。检查容器禁网，按只读快照逐项执行，单机串行，轮换实现顺序，每项使用独立 JVM 和工作目录。

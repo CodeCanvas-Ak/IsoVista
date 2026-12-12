@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-12 · 在 `6cea022` 上接入 M2 采集归档。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-12 · 在 `6cea022` 上接入 M2 采集归档、M3 单配置 SI 对照。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -11,7 +11,7 @@
 导入    text / Elle → 原始文件快照 → Loader → 历史 ──┴→ CheckerRunner → 结果、反例与运行归档
 
 Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索引 → Vue
-实验    YAML → 固定 text 快照 → 每项独立 Docker/JVM → 测量归档 → 离线分析
+实验    YAML → 导入 text 或按计划实测 PostgreSQL → 固定 text 快照 → 每项独立 Docker/JVM → 测量归档 → 离线分析
 ```
 
 ### 1.2 按任务定位
@@ -25,7 +25,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | 归档与性能 | [RuntimeDataSerializer](src/main/java/util/RuntimeDataSerializer.java) · [RunRecord](src/main/java/util/RunRecord.java) | profile、运行清单、配置脱敏、文件移动 |
 | 后端和前端 | [backend](backend/) · [前端代码地图](frontend/README.md#code-map) | `main.py` 管理队列，`run_inputs.py` 管理输入，`result_store.py` 索引归档，`graph_view.py` 解析 DOT |
 | 回归 | [Java 测试](src/test/java/) · [回归执行器](src/main/java/regression/) · [固定用例](benchmarks/regression/) | `TestSIVerifier` 和 `TestSERVerifier` 共用 `VerifierCases`。固定历史用例按清单派生独立进程 |
-| 实验 | [脚本](scripts/experiments/) · [配置](benchmarks/experiments/) | 同预算 SI 对照、离线分析、PolySI 反例归约 |
+| 实验 | [脚本](scripts/experiments/) · [配置](benchmarks/experiments/) | [同预算 SI 对照](docs/guides/run-si-experiment.md)、离线分析、PolySI 反例归约 |
 
 ### 1.3 Java 主流程
 
@@ -108,12 +108,15 @@ docker build -f scripts/standalone/test-env.Dockerfile -t isovista-test-env:loca
 docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace isovista-test-env:local mvn -B clean test
 ```
 
+**SI 对照**　[v1](benchmarks/experiments/si-comparison.yaml)导入 text，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析，不改变 Java 配置、FastAPI 或 Vue 契约。
+
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M3，2026-12-12 | 原有 SI 矩阵 18 项符合预期。PostgreSQL 16.16 采集 4 份历史，受控双读 18 项符合预期，自由并发 18 项有判定。核对原始限额、输入和解析指纹，断库续跑不改归档，禁用 Docker 访问后离线重建两份报告共 15 个文件一致。RC 双读经独立 PolySI 复查保留标记环 |
 | M2，2026-12-12 | JDK 11 全量 94 项零跳过，固定历史 14 条检查符合预期。H2 2.2.222 和 PostgreSQL 16.16 的受控双读均在 RC 得到 (0,1)，RR 得到 (0,0)。PostgreSQL 两份归档由三个 SI 实现分别离线重查。其他外部数据库未验证 |
 | M1，2026-12-12 | 合并公共测试重构后，Linux JDK 11 完整测试 88 项零跳过，固定历史 14 条检查全部符合预期。打包 CLI 验证离线重载、哈希不符拒绝、H2 采集与归档、三种分布各两份计划及旧 text 导入。外部数据库未验证 |
 | 本地回归，2026-12-12 | 在 `001b10c` 基础上整理测试后，用 Linux JDK 11 容器跑完 77 项，零跳过。9 份回归清单含 6 个实现、14 条检查，全部符合预期。另通过后端 29 项、实验脚本 11 项和图逻辑 2 项 |
@@ -125,11 +128,11 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 - **计划边界。** v1 计划记录寄存器操作，跨会话读返回和提交确认由单独的调度文件约束。相同计划可能产生不同的数据库交错和读值。`TpccGenerator.generate()` 返回 `null`。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集边界。** 逐事务尝试刷新 trace，硬中断可能丢失未刷新尾部。带 `incomplete` 标记的采集不能用于检查。采集失败时保留 `current/` 供诊断。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。
-- **比较范围有限。** 实验 YAML 目前只接受已有 text、已知预期和三个 SI 实现的非空子集。Java 单维 `workload.variable` 与 YAML 独立展开。分析器只汇总符合预期且限额已核实的耗时。现有两份输入同时改变结构和预期，无法独立说明规模效应。
+- **比较范围有限。** 实验 YAML 当前限于三个 SI 实现和寄存器历史，采集限于 PostgreSQL 的 RC 和 RR。按实际判定汇总未知预期，另列已知预期且符合的耗时。目前仅支持固定计划。小规模样例用于验证流程，耗时含启动成本，无法据此判断算法扩展性。
 - **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。SQL 谓词观测未接通。
 - **外部工具限制。** SMT 原生输入压紧稀疏事务号，保留零起始和会话内递增校验。回归与对照每项独立 JVM，避免原生库重载。PolySI 与 SMT 可输出 DOT，Elle 绘制 SVG 依赖 Graphviz，Viper 无反例图。
 - **资源共享。** Web 并发仍竞争数据库和机器资源。实验使用串行调度并核验 cgroup，CPU 配额不保证独占核心。前端图与图表保留独立懒加载单元，修改分包时同时验证 Run 和 Bug 路由。
 
 ## 4. 执行路线
 
-下一步是 [M3 实测与 SI 对照](docs/plans/11-roadmap.md#m3)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步是 [M4 参数扫描与分析](docs/plans/11-roadmap.md#m4)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
