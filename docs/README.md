@@ -10,6 +10,7 @@
 | Record actual reads, transaction attempts and controlled interleavings | [Capture a register workload](guides/capture-registers.md) |
 | Upload a history, inspect a conflict or download the evidence | [Web walkthrough](guides/use-cases.md) |
 | Start disposable MySQL or PostgreSQL services | [Standalone databases](../scripts/standalone/README.md) |
+| Preview and run a register parameter sweep | [Plan a sweep and run a pilot](guides/run-si-experiment.md#preview-a-parameter-sweep) |
 | Compare PolySI, SMT_SI and Viper on imported or PostgreSQL histories with fixed limits | [Run and resume a comparison](guides/run-si-experiment.md) |
 | Minimize a rejected history and verify the remaining cycle | [Offline reduction](guides/run-history-reduction.md) |
 

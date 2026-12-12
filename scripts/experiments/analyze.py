@@ -188,12 +188,27 @@ def observed_summary(rows):
         yield item
 
 
+def size_summary(observed):
+    groups = {}
+    for item in observed:
+        key = item["transactions"], item["checker"], item["verdict"]
+        groups.setdefault(key, []).append(item)
+    for (size, checker, verdict), group in sorted(groups.items()):
+        result = {"transactions": size, "checker": checker, "verdict": verdict, "captures": len(group),
+                  "checks": sum(item["count"] for item in group)}
+        for metric in ("wall_ms", "checker_ms", "peak_cgroup_bytes"):
+            values = [{metric: item[metric + "_median"]} for item in group]
+            result.update(table_stats(values, metric))
+        yield result
+
+
 def summarize(rows):
     groups = {}
     for row in rows:
         groups.setdefault((row["case"], row["checker"]), []).append(row)
     summary = []
     stage_rows = []
+    unknown_only = all(row["expected"] == "unknown" for row in rows)
     for (case, checker), group in groups.items():
         expected = group[0]["expected"]
         valid = [row for row in group if row["status"] == expected and completed(row)]
@@ -204,7 +219,7 @@ def summarize(rows):
         for metric in ("wall_ms", "checker_ms", "peak_cgroup_bytes"):
             result.update(table_stats(valid, metric))
         summary.append(result)
-        for row in valid:
+        for row in (filter(completed, group) if unknown_only else valid):
             stages = row.get("stages_ms")
             if not stages or row["checker_ms"] is None:
                 continue
@@ -303,7 +318,9 @@ def report(directory, manifest, rows, summary, stages):
         "- Memory is the container cgroup peak, including child processes and charged caches. Missing peaks "
         "are blank. This metric does not isolate algorithm heap use.",
         "- Curves use matched, budget-verified runs. Points show medians and ranges. Case sizes describe "
-        "these fixtures and do not isolate the effect of transaction count.",
+        "these fixtures and do not isolate the effect of transaction count." if known else
+        "- Scatter points show per-history medians grouped by actual verdict. Stage bars average non-overlapping "
+        "runs within a history, then weight histories equally by checker, verdict and committed size.",
         "- Phase names come from each checker. The stage plot includes observed phases and a residual when "
         "the phases sum to at most the checker duration. Overlapping measurements remain in the phase CSV.",
         "", "## Verdicts", "",
@@ -325,6 +342,12 @@ def report(directory, manifest, rows, summary, stages):
         lines += ["", "Read committed permits the controlled change. A rejection under SI alone does not establish a database defect."]
     if len(rows) > len(known):
         lines += ["", "[Observations grouped by actual verdict](observed.csv) are excluded from known-case timing curves."]
+    if not known:
+        lines += ["", "[Per-size summary](by-size.csv) pools the capture medians by committed size, checker and verdict. "
+                  "It includes all seeds and other workload parameters at each size.",
+                  "", "## Execution and completion", "",
+                  "Java intervals use timestamped CLI records. Missing intervals are omitted. Completion counts all planned jobs.",
+                  "", "![Java intervals and completion](timeline.svg)"]
     lines += ["", "## Measurements", "", "- [Per-run verdict and resource table](measurements.csv)",
               "- [Median, minimum and maximum](summary.csv)", "- [Phase data](stages.csv)",
               f"- Missing peaks: {sum(row['peak_cgroup_bytes'] is None for row in rows)}. "
@@ -365,9 +388,19 @@ def analyze(archive):
     cases = sorted((case for case in manifest["cases"] if case["expected"] != "unknown"),
                    key=lambda case: (case["transactions"] or 0, case["id"]))
     checkers = sorted({job["checker"] for job in manifest["jobs"]})
-    metric_plot(directory, summary, cases, checkers, "wall_ms", 1000, "time.svg", "End-to-end time (s)")
-    metric_plot(directory, summary, cases, checkers, "peak_cgroup_bytes", 1024 ** 2, "memory.svg", "Cgroup peak (MiB)")
-    stage_plot(directory, stages)
+    if cases:
+        metric_plot(directory, summary, cases, checkers, "wall_ms", 1000, "time.svg", "End-to-end time (s)")
+        metric_plot(directory, summary, cases, checkers, "peak_cgroup_bytes", 1024 ** 2, "memory.svg", "Cgroup peak (MiB)")
+        stage_plot(directory, stages)
+    else:
+        from observations import scatter, stages_by_size, timeline
+        save_csv(directory / "by-size.csv", ["transactions", "checker", "verdict", "captures", "checks"]
+                 + columns[6:], size_summary(observed))
+        save_plot(directory, "time.svg", scatter(observed, [
+            ("wall_ms", "End-to-end time (s)", 1000), ("checker_ms", "Checker time (s)", 1000)]))
+        save_plot(directory, "memory.svg", scatter(observed, [("peak_cgroup_bytes", "Cgroup peak (MiB)", 1024 ** 2)]))
+        save_plot(directory, "timeline.svg", timeline(rows, summary))
+        stage_plot(directory, stages_by_size(rows, stages))
     return report(directory, manifest, rows, summary, stages)
 
 

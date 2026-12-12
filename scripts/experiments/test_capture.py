@@ -111,6 +111,7 @@ class CaptureExperimentTest(unittest.TestCase):
                        wall_ms=30, peak_cgroup_bytes=1024, result_path="run_check/run.json"))
 
         self.assertEqual(1, analyze(self.archive))
+        self.assertTrue((self.archive / "analysis/timeline.svg").exists())
         self.assertIn("0/2", (self.archive / "analysis/report.md").read_text(encoding="utf-8"))
         for job in jobs:
             save(job, "accept", digest)

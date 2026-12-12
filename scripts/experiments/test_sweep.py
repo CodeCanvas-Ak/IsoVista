@@ -1,0 +1,51 @@
+import unittest
+from copy import deepcopy
+
+import yaml
+
+from analyze import size_summary
+from sweep import ROOT, counts, expand_sweep
+
+
+class SweepTest(unittest.TestCase):
+    def setUp(self):
+        self.config = yaml.safe_load((ROOT / "benchmarks/experiments/si-sweep.yaml").read_text(encoding="utf-8"))
+
+    def test_full_matrix_and_independent_repetitions(self):
+        points = expand_sweep(self.config)
+        self.assertEqual(dict(plans=6, captures=12, checks=108, serial_check_budget_ms=25920000),
+                         counts(self.config, points))
+        self.config["sweep"] = {"seed": [43, 42], "txns_per_session": [8, 4, 2]}
+        self.config["repeats"] = 1
+        self.assertEqual(points, expand_sweep(self.config))
+        self.assertEqual(36, counts(self.config, points)["checks"])
+
+    def test_two_dimensions_and_invalid_combinations(self):
+        self.config["sweep"] = {"read_ratio": [0, 0.5], "key_space": [4, 12]}
+        points = expand_sweep(self.config)
+        self.assertEqual({(0, 4), (0, 12), (0.5, 4), (0.5, 12)},
+                         {(p["read_ratio"], p["key_space"]) for p in points.values()})
+        for axes in ({}, {"seed": []}, {"key_space": [True]}, {"read_ratio": [0, -0.0]},
+                     {"ops_per_txn": [2**30]}, {"distribution": ["other"]}, {"seed": [2**63]},
+                     {"txns_per_session": [1, 1]}, {"read_ratio": [1.2]}, {"unsupported": [1]}):
+            with self.subTest(axes=axes), self.assertRaises(ValueError):
+                expand_sweep(dict(self.config, sweep=axes))
+
+    def test_size_statistics_weight_independent_captures_equally(self):
+        row = dict(checker="PolySI", verdict="accept", transactions=4,
+                   peak_cgroup_bytes_median=None, checker_ms_median=1)
+        observations = [dict(row, count=3, wall_ms_median=10), dict(row, count=1, wall_ms_median=50),
+                        dict(row, count=2, wall_ms_median=20, verdict="reject")]
+        accepted, rejected = size_summary(observations)
+        self.assertEqual((2, 4, 30), (accepted["captures"], accepted["checks"], accepted["wall_ms_median"]))
+        self.assertEqual(20, rejected["wall_ms_median"])
+        self.assertIsNone(accepted["peak_cgroup_bytes_median"])
+
+    def test_invalid_source_or_expectation(self):
+        for change in ({"expected": "accept"}, {"cases": []}, {"checkers": ["PolySI", "PolySI"]}):
+            with self.assertRaises(ValueError):
+                expand_sweep(dict(self.config, **change))
+        unsafe = deepcopy(self.config)
+        unsafe["capture"]["password"] = "invalid"
+        with self.assertRaises(ValueError):
+            expand_sweep(unsafe)

@@ -22,7 +22,7 @@
 
 现有运行器支持 [v1 导入历史](../../benchmarks/experiments/si-comparison.yaml)和 [v2 固定计划采集](../../benchmarks/experiments/si-captured.yaml)。v2 使用 `capture` 引用本地连接，`cases` 逐项指定计划、数据库隔离、预期和可选调度。三个 SI 实现的[能力清单](../../scripts/experiments/protocol.py)仅供实验脚本使用。
 
-多维参数扫描由 M4 接入，当前先冻结已有计划。
+[扫描入口](../../scripts/experiments/sweep.py)先预览参数组合、作业数和串行超时预算。指定输出后调用 Java 保存每个参数组合的计划，再展开成 v2 固定计划配置。[小规模样例](../../benchmarks/experiments/si-sweep.yaml)使用 3 个规模、2 个种子、每份计划 2 次采集，每份历史由 3 个实现各检查 3 次，共 108 项。当前仅支持每个参数组合生成一份寄存器计划，自由并发预期为 `unknown`。参数和命令见[扫描指南](../guides/run-si-experiment.md#preview-a-parameter-sweep)。
 
 - **生成与采集。** 新种子生成新计划。`executions_per_plan` 指独立数据库执行次数。联网采集只解析本地连接引用，归档脱敏配置。导入模式直接冻结已有文件。
 - **检查。** `repeats` 仅重复检查。每个作业绑定输入身份、实现、规格与重复编号。检查容器禁网，按只读快照逐项执行，单机串行，轮换实现顺序，每项使用独立 JVM 和工作目录。

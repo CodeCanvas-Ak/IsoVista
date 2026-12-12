@@ -58,6 +58,34 @@ A failed capture or unconfirmed interleaving leaves a `not_scheduled` row for ev
 python scripts/experiments/reduce.py result/si-captured/inputs/repeat-rc.txt --image isovista:matrix --output result/reduction/repeat-rc --max-attempts 6
 ```
 
+## Preview a parameter sweep
+
+Run [the example](../../benchmarks/experiments/si-sweep.yaml) through `sweep.py`. Without `--output`, it validates the dimensions and reports the points, plan count, capture count, checks and sum of checker deadlines in milliseconds. Preview needs neither Docker nor credentials.
+
+```bash
+python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml
+```
+
+The example uses two sessions, 2, 4 or 8 transactions per session and seeds 42 and 43. Each of the six plans is collected twice. Three implementations check each frozen history three times for 108 measurements. At 240 seconds each, the sum of check deadlines is 7 hours 12 minutes. Add collection and orchestration time separately. This small grid exercises the protocol. It cannot establish scalability.
+
+Run the following commands with the same PostgreSQL setup as above. Use a fresh directory under the checkout for each experiment. The pilot runs the first parameter combination with all of its independent captures and repeats. Review the pilot before launching the full sweep.
+
+```bash
+python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml --pilot --output result/si-pilot
+python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml --output result/si-sweep
+```
+
+The `sweep` lists override the benchmark defaults once. Use any combination of `seed`, `sessions`, `txns_per_session`, `ops_per_txn`, `read_ratio`, `key_space` and `distribution`. Empty lists, duplicate combinations and unknown axes fail before generation. For a two-axis check, replace the sweep with `sweep: {read_ratio: [0.25, 0.75], key_space: [4, 12]}`. The current generator saves one Java plan per combination. `executions_per_plan` controls independent database executions. `repeats` only repeats checking.
+
+The output holds the original `sweep.yaml`, per-point Java inputs and plans, `matrix.json` with their identities, and the expanded capture configuration. The nested `experiment/` is a standard frozen archive. Once its manifest exists, resume with the same flags, files, script, image and engine. Keep `--pilot` for a pilot archive. No live database is required for either command below.
+
+```bash
+python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml --output result/si-sweep --resume
+python scripts/experiments/analyze.py result/si-sweep/experiment
+```
+
+All sweep verdicts are observations. Each scatter point is the median for one capture, checker and verdict, positioned by the actual number of committed business transactions. `by-size.csv` gives the count, median and range of capture medians for each size, checker and verdict. It pools all other dimensions. The stage chart averages eligible runs within a capture and then gives each capture equal weight at the same size, checker and verdict. The timeline uses recorded Java start and end times. The completion chart uses every scheduled check, including missing and unconfirmed cases. Use `measurements.csv` for requested sizes, seeds, capture IDs, timings and individual outcomes.
+
 ## Resume and regenerate
 
 ```bash
