@@ -1,0 +1,15 @@
+version: 1
+id: blind-write
+model: kv-rw
+format: text
+operations: [write]
+initial_state: preloaded_zero
+capabilities: [generate, execute, import]
+coverage: Four blind overwrites of one preloaded register across two sessions. No reads.
+source: benchmarks/workloads/blind-write/default.properties
+default:
+  mode: execute
+  input: benchmarks/workloads/blind-write/plan.json
+  checker: POLYSI_SERIALIZABLE
+  expected: unknown
+incompatible: ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY

@@ -14,4 +14,8 @@ checks:
     isolation: SERIALIZABLE
     verdict: accept
     requires: [native-monosat]
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: accept
+    requires: [native-monosat]
 notes: Positive counterpart of ser-pg-reject.

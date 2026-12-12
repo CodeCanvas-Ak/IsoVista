@@ -1,0 +1,15 @@
+version: 1
+id: list-append
+model: kv-list
+format: elle
+operations: [read, append]
+initial_state: empty_list
+capabilities: [import]
+coverage: Recorded EDN list reads and appends. No register translation or JDBC generation.
+source: benchmarks/regression/elle-list-append-accept/case.yaml
+default:
+  mode: import
+  input: benchmarks/regression/elle-list-append-accept/history.edn
+  checker: ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY
+  expected: accept
+incompatible: POLYSI_SERIALIZABLE

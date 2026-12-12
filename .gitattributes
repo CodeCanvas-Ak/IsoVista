@@ -1,1 +1,2 @@
 examples/plans/*.json text eol=lf
+benchmarks/workloads/*/plan.json text eol=lf

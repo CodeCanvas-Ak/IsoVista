@@ -1,16 +1,12 @@
 package regression;
 
-import checker.Checker;
-import checker.IsolationLevel;
+import checker.CheckerCatalog;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import config.Config;
 import history.History;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.tuple.Pair;
-import org.reflections.Reflections;
 import org.yaml.snakeyaml.Yaml;
-import util.ConfigParser;
 import util.HistoryFingerprint;
 import util.HistoryLoaderFactory;
 import util.RuntimePaths;
@@ -44,7 +40,6 @@ import java.util.stream.Collectors;
 public final class RegressionSuite {
 
     private static final Map<String, Boolean> REQUIREMENTS = new ConcurrentHashMap<>();
-    private static volatile Map<String, Class<? extends Checker>> CHECKERS;
 
     private RegressionSuite() {
     }
@@ -313,29 +308,23 @@ public final class RegressionSuite {
             return result;
         }
 
-        Pair<String, IsolationLevel> resolved = ConfigParser.parseIsolationConfig(check.getIsolation());
-        if (!resolved.getLeft().equalsIgnoreCase(check.getChecker())) {
+        var resolved = CheckerCatalog.require(check.getIsolation());
+        if (!resolved.getChecker().equalsIgnoreCase(check.getChecker())) {
             result.setActual("-");
             result.setOutcome(CaseResult.ERROR);
-            result.setDetail("isolation " + check.getIsolation() + " resolves to checker " + resolved.getLeft()
+            result.setDetail("isolation " + check.getIsolation() + " resolves to checker " + resolved.getChecker()
                     + ", not " + check.getChecker());
             return result;
         }
-        Class<? extends Checker> checkerClass = checkerRegistry().get(resolved.getLeft().toLowerCase(Locale.ROOT));
-        if (checkerClass == null) {
-            result.setActual("-");
-            result.setOutcome(CaseResult.ERROR);
-            result.setDetail("checker " + resolved.getLeft() + " is not registered");
-            return result;
-        }
+        var checkerClass = CheckerCatalog.implementation(check.getIsolation());
 
         Properties config = new Properties();
         config.setProperty(Config.HISTORY_TYPE, historyType);
         config.setProperty(Config.HISTORY_PATH, historyPath.toString());
         config.setProperty(Config.WORKLOAD_SKIP_GENERATION, "true");
-        config.setProperty(Config.CHECKER_ISOLATION, resolved.getRight().toString());
+        config.setProperty(Config.CHECKER_ISOLATION, resolved.getIsolation().toString());
 
-        CheckerResult checkerResult = CheckerRunner.run(checkerClass, resolved.getRight(), check.getIsolation(),
+        CheckerResult checkerResult = CheckerRunner.run(checkerClass, resolved.getIsolation(), check.getIsolation(),
                 config, history, historyType, historySha256, check.getTimeoutMs());
         result.setDurationMs(checkerResult.getDurationMs());
         result.setActual(checkerResult.getStatus().value());
@@ -373,29 +362,6 @@ public final class RegressionSuite {
         builder.append(String.format("total=%d ok=%d skipped=%d mismatch=%d error=%d%n",
                 results.size(), ok, skipped, mismatch, error));
         return builder.toString();
-    }
-
-    private static Map<String, Class<? extends Checker>> checkerRegistry() {
-        Map<String, Class<? extends Checker>> registry = CHECKERS;
-        if (registry == null) {
-            synchronized (RegressionSuite.class) {
-                registry = CHECKERS;
-                if (registry == null) {
-                    Map<String, Class<? extends Checker>> built = new HashMap<>();
-                    for (Class<? extends Checker> checkerClass : new Reflections("checker").getSubTypesOf(Checker.class)) {
-                        try {
-                            String name = (String) checkerClass.getDeclaredField("NAME").get(null);
-                            built.put(name.toLowerCase(Locale.ROOT), checkerClass);
-                        } catch (ReflectiveOperationException e) {
-                            log.debug("Skip checker without a NAME constant: {}", checkerClass.getName());
-                        }
-                    }
-                    CHECKERS = built;
-                    registry = built;
-                }
-            }
-        }
-        return registry;
     }
 
     /**

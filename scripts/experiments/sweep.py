@@ -12,7 +12,8 @@ import yaml
 
 from analyze import load, sha256
 from capture import ISOLATIONS
-from run import CHECKERS, JAR, ROOT, docker_json, fields, positive, run, write_json
+from protocol import check_group
+from run import JAR, ROOT, docker_json, fields, positive, run, write_json
 
 PROPERTIES = {"sessions": "session", "txns_per_session": "transaction", "ops_per_txn": "operation",
               "read_ratio": "readproportion", "key_space": "key", "distribution": "distribution", "seed": "seed"}
@@ -51,10 +52,7 @@ def expand_sweep(config):
         raise ValueError("Invalid PostgreSQL capture")
     if not all(map(positive, [capture["executions_per_plan"], config["repeats"], *config["budget"].values()])):
         raise ValueError("Execution counts and limits must be positive integers")
-    checkers = config["checkers"]
-    if (not isinstance(checkers, list) or not checkers or any(c not in CHECKERS for c in checkers)
-            or len(set(checkers)) != len(checkers)):
-        raise ValueError("Invalid or duplicate checker")
+    check_group(config["checkers"], capture=True)
     if not isinstance(axes, dict) or not axes or axes.keys() - PROPERTIES.keys():
         raise ValueError("Missing or unknown sweep axis")
     if any(not isinstance(axis, list) or not axis for axis in axes.values()):

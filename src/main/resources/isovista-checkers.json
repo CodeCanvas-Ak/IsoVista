@@ -1,0 +1,12 @@
+[
+  {"config": "READ_COMMITTED", "checker": "C4", "isolation": "READ_COMMITTED", "label": "RC", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": false},
+  {"config": "REPEATABLE_READ", "checker": "C4", "isolation": "REPEATABLE_READ", "label": "RR", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": false},
+  {"config": "READ_ATOMICITY", "checker": "C4", "isolation": "READ_ATOMICITY", "label": "RA", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": false},
+  {"config": "TRANSACTIONAL_CAUSAL_CONSISTENCY", "checker": "C4", "isolation": "CAUSAL_CONSISTENCY", "label": "TCC", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": false},
+  {"config": "SNAPSHOT_ISOLATION", "checker": "PolySI", "isolation": "SNAPSHOT_ISOLATION", "label": "PolySI", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": true},
+  {"config": "SERIALIZABLE", "checker": "SMT_SER", "isolation": "SERIALIZABLE", "label": "SER", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": true},
+  {"config": "POLYSI+_SNAPSHOT_ISOLATION", "checker": "SMT_SI", "isolation": "SNAPSHOT_ISOLATION", "label": "PolySI+", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": true},
+  {"config": "VIPER_SNAPSHOT_ISOLATION", "checker": "Viper", "isolation": "SNAPSHOT_ISOLATION", "label": "Viper", "formats": ["text"], "counterexamples": ["none"], "registerComparison": true},
+  {"config": "ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY", "checker": "ELLE_TCC", "isolation": "CAUSAL_CONSISTENCY", "label": "ELLE_TCC", "formats": ["elle"], "counterexamples": ["none", "svg"], "registerComparison": false},
+  {"config": "POLYSI_SERIALIZABLE", "checker": "PolySER", "isolation": "SERIALIZABLE", "label": "PolySER", "formats": ["text"], "counterexamples": ["dot"], "registerComparison": true}
+]

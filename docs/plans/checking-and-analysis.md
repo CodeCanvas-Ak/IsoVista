@@ -5,7 +5,7 @@
 <a id="checker"></a>
 ## 选择检查器并解读结果
 
-从[现有接口](../development/how-to-implement-a-new-checker.md)和 [ConfigParser](../../src/main/java/util/ConfigParser.java) 提取能力清单，供 CLI、回归、实验脚本和 Web 共用。声明配置名与旧别名、隔离规格、模型和操作、初始化和唯一写值要求、读来源与中止语义、反例格式、阶段与运行时依赖。同名冲突在启动前失败。
+CLI、固定回归和实验脚本共用 [Checker 清单](../../src/main/resources/isovista-checkers.json)。配置名、实现名、真实隔离规格、显示名、历史格式和反例格式分开登记。Java 检查重名与实现缺失，实验入口按真实规格分组。Web 仍维护独立的选项列表。初始化、唯一写值、读来源、中止语义、阶段和运行时依赖仍需逐实现核对，见[接入指南](../development/how-to-implement-a-new-checker.md)。
 
 | 情形 | 处理 |
 | --- | --- |
@@ -20,7 +20,7 @@
 <a id="experiment"></a>
 ## 实验配置与作业身份
 
-现有运行器支持 [v1 导入历史](../../benchmarks/experiments/si-comparison.yaml)和 [v2 固定计划采集](../../benchmarks/experiments/si-captured.yaml)。v2 使用 `capture` 引用本地连接，`cases` 逐项指定计划、数据库隔离、预期和可选调度。三个 SI 实现的[能力清单](../../scripts/experiments/protocol.py)仅供实验脚本使用。
+现有运行器支持 [v1 导入历史](../../benchmarks/experiments/si-comparison.yaml)和 [v2 固定计划采集](../../benchmarks/experiments/si-captured.yaml)。v2 使用 `capture` 引用本地连接，`cases` 逐项指定计划、数据库隔离、预期和可选调度。v1 可选三种 SI 或[两种 SER 实现](../../benchmarks/experiments/ser-comparison.yaml)，v2 只允许 SI。混合规格的实验在排程前拒绝。
 
 [扫描入口](../../scripts/experiments/sweep.py)先预览参数组合、作业数和串行超时预算。指定输出后调用 Java 保存每个参数组合的计划，再展开成 v2 固定计划配置。[小规模样例](../../benchmarks/experiments/si-sweep.yaml)使用 3 个规模、2 个种子、每份计划 2 次采集，每份历史由 3 个实现各检查 3 次，共 108 项。当前仅支持每个参数组合生成一份寄存器计划，自由并发预期为 `unknown`。参数和命令见[扫描指南](../guides/run-si-experiment.md#preview-a-parameter-sweep)。
 

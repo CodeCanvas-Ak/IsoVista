@@ -1,0 +1,15 @@
+version: 1
+id: rw-register
+model: kv-rw
+format: text
+operations: [read, write]
+initial_state: preloaded_zero
+capabilities: [generate, execute, import]
+coverage: Single-key reads and writes with unique values per key and committed source writes.
+source: examples/plans/two-sessions.properties
+default:
+  mode: execute
+  input: examples/plans/two-sessions.json
+  checker: SNAPSHOT_ISOLATION
+  expected: unknown
+incompatible: ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY

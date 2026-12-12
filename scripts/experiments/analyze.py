@@ -1,4 +1,4 @@
-"""Rebuild SI comparison figures and report from saved experiment measurements."""
+"""Rebuild register comparison figures and report from saved experiment measurements."""
 
 import argparse
 import csv
@@ -11,7 +11,7 @@ from pathlib import Path
 import matplotlib
 import yaml
 
-from protocol import CAPABILITIES, verify_checker
+from protocol import CAPABILITIES, check_group, verify_checker
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -106,6 +106,7 @@ def verify_experiment(archive, manifest):
     if sha256(path) != manifest["config_sha256"]:
         raise ValueError("Experiment configuration changed")
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    check_group(config["checkers"], capture=config["schema_version"] == 2)
     if config["schema_version"] != manifest["schema_version"] or config["budget"] != manifest["budget"]:
         raise ValueError("Experiment schema or budget changed")
     for source, case in zip(config["cases"], manifest["cases"], strict=True):
@@ -299,8 +300,10 @@ def report(directory, manifest, rows, summary, stages):
     divergent = sorted({r["case"] for r in rows if len(verdicts.get(r["history_sha256"], ())) > 1})
     ok = done == len(rows) and correct == len(known) and not divergent
     status = "Complete" if ok else "Incomplete or divergent"
+    spec = "SER" if any(c["resolved_isolation"] == "SERIALIZABLE"
+                        for c in manifest.get("capabilities", {}).values()) else "SI"
     lines = [
-        "# SI checker comparison", "",
+        f"# {spec} checker comparison", "",
         f"**{status}.** {done}/{len(rows)} measurements produced a verdict under verified limits.",
         f"Known expectations matched in {correct}/{len(known_done)} completed checks ({len(known)} scheduled)."
         if known_done else f"No completed checks with a known expectation ({len(known)} scheduled).",

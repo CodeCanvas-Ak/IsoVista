@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-12 · 在 `6cea022` 上接入 M2 采集归档、M3 单配置 SI 对照和 M4 参数扫描。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-12 · 基于 `a0e039a` 核对 M5 的 Checker 登记、SER 对照和三个负载默认实例。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -33,7 +33,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 
 [采集指南](docs/guides/capture-registers.md)介绍 `--collect-only`、`--no-trace` 和与 `--execute-plan` 配套的 `--schedule FILE`。每次采集在检查前写入 `captures/capture-N/`，包含 `capture.json`、`history.txt` 和默认开启的 `trace.jsonl`。归档的 `run.json.captures` 按执行顺序逐次引用文件和哈希，重复历史也各占一项。只采集时 `run.json.status=collected`，没有 checker 判定。FastAPI 继续读取 `metadata.json`，Vue 对空结果显示无检查详情。
 
-1. `Main.run` 在扫描 checker 前校验 `db.type`。实现类按静态 `NAME` 发现，通过 `Properties` 构造。导入模式允许 `db.type=NONE`。
+1. `Main.run` 在扫描 checker 前校验 `db.type`。实现类按静态 `NAME` 发现，通过 `Properties` 构造。Java CLI 和回归共用 [CheckerCatalog](src/main/java/checker/CheckerCatalog.java)，`--list-checkers` 可独立输出 [JSON 清单](src/main/resources/isovista-checkers.json)。导入模式允许 `db.type=NONE`。
 2. `workload.skipgeneration=false` 生成负载，在专用 `dbtest` 中为每次采集创建并清理独立表。为 `true` 时快照 `history.path`，再按 `history.type` 加载，跳过数据库。归档保留 `history_source.txt` 或 `history_source.edn` 的字节、相对路径和 SHA-256。
 3. 每份历史可依次运行多个 checker。`accept` 和 `reject` 表示判定。`timeout`、`oom`、`error`、`skipped` 单列。Viper 使用独立目录，成功退出且取得本次布尔结果才计入判定。
 4. 拒绝时保存 `current/bug_N/bug.json` 及 `bug_hist.txt` 或 `bug_hist.edn`。反例标明 checker、隔离、历史哈希和图格式。没有图时标明 `counterexample_format=none`。
@@ -73,6 +73,7 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 | `READ_COMMITTED` / `REPEATABLE_READ` / `READ_ATOMICITY` / `TRANSACTIONAL_CAUSAL_CONSISTENCY` | `C4` |
 | `SNAPSHOT_ISOLATION` | `PolySI` |
 | `SERIALIZABLE` | `SMT_SER` |
+| `POLYSI_SERIALIZABLE` | `PolySER`，仅 text。与 `SMT_SER` 一样解析到 `SERIALIZABLE` |
 | `VIPER_SNAPSHOT_ISOLATION` | `Viper` |
 | `POLYSI+_SNAPSHOT_ISOLATION` | `SMT_SI` |
 | `ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY` | `ELLE_TCC`。内部枚举为 `CAUSAL_CONSISTENCY`，Elle 命令使用 `causal-cerone` |
@@ -108,7 +109,7 @@ docker build -f scripts/standalone/test-env.Dockerfile -t isovista-test-env:loca
 docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace isovista-test-env:local mvn -B clean test
 ```
 
-**SI 对照**　[v1](benchmarks/experiments/si-comparison.yaml)导入 text，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。用 `python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml` 离线预览多维组合和串行预算，指定 `--output` 后生成计划并执行。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析，不改变 Java 配置、FastAPI 或 Vue 契约。
+**负载与对照**　[默认实例](docs/guides/workload-defaults.md)支持寄存器、list-append 和 blind-write。v1 导入 text 做 [SI](benchmarks/experiments/si-comparison.yaml) 或 [SER](benchmarks/experiments/ser-comparison.yaml) 对照，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。用 `python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml` 离线预览多维组合和串行预算，指定 `--output` 后生成计划并执行。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析。FastAPI 原样传递 `checker.isolation`，Vue 增加 PolySER 选项并限制输入为 text。实验脚本版本变更后需切回原版续跑旧实验。
 
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
@@ -116,6 +117,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M5，2026-12-12 | JDK 11 完整测试 97 项、固定历史 16 条均通过，零跳过。SER 同预算 12 项符合预期。打包 CLI 验证 PolySER 的反例、阶段、错误、超时和跳过。脚本 25 项、后端 29 项、前端图逻辑 2 项通过。三个负载默认例和不兼容例已验证。Docker 浏览器实测 4 项通过，含选择 PolySER、上传、归档与原始 DOT 下载 |
+| 已推送 `a0e039a` | M2、M3、M4 三笔一并推送。[CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48937520599) 和 [Docker Image CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48937520643) 通过 |
 | M4，2026-12-12 | PostgreSQL 16.16 小规模矩阵 6 份计划、12 次独立采集、108 次检查全部完成，均为未知预期。续跑保留原始证据，10 个分析文件离线重建一致。试跑副本模拟缺一项，断库只补该项。另做读比例 × 键空间 4 点扫描。实验脚本 20 项通过 |
 | M3，2026-12-12 | 原有 SI 矩阵 18 项符合预期。PostgreSQL 16.16 采集 4 份历史，受控双读 18 项符合预期，自由并发 18 项有判定。核对原始限额、输入和解析指纹，断库续跑不改归档，禁用 Docker 访问后离线重建两份报告共 15 个文件一致。RC 双读经独立 PolySI 复查保留标记环 |
 | M2，2026-12-12 | JDK 11 全量 94 项零跳过，固定历史 14 条检查符合预期。H2 2.2.222 和 PostgreSQL 16.16 的受控双读均在 RC 得到 (0,1)，RR 得到 (0,0)。PostgreSQL 两份归档由三个 SI 实现分别离线重查。其他外部数据库未验证 |
@@ -129,11 +132,11 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 - **计划边界。** v1 计划记录寄存器操作，跨会话读返回和提交确认由单独的调度文件约束。相同计划可能产生不同的数据库交错和读值。`TpccGenerator.generate()` 返回 `null`。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集边界。** 逐事务尝试刷新 trace，硬中断可能丢失未刷新尾部。带 `incomplete` 标记的采集不能用于检查。采集失败时保留 `current/` 供诊断。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。
-- **比较范围有限。** 实验 YAML 当前限于三个 SI 实现和寄存器历史，采集限于 PostgreSQL 的 RC 和 RR。按实际判定汇总未知预期，另列已知预期且符合的耗时。多维扫描由 Python 展开，每个组合单独调用 Java 生成计划。小规模样例用于验证流程，耗时含启动成本，无法据此判断算法扩展性。
+- **比较范围有限。** 同预算比较限于 text 寄存器历史，三个 SI 实现和两个 SER 实现各自成组。采集和扫描仍限 PostgreSQL RC、RR 与 SI 检查。按实际判定汇总未知预期，另列已知预期且符合的耗时。多维扫描由 Python 展开，每个组合单独调用 Java 生成计划。小规模样例用于验证流程，耗时含启动成本，无法据此判断算法扩展性。
 - **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。SQL 谓词观测未接通。
 - **外部工具限制。** SMT 原生输入压紧稀疏事务号，保留零起始和会话内递增校验。回归与对照每项独立 JVM，避免原生库重载。PolySI 与 SMT 可输出 DOT，Elle 绘制 SVG 依赖 Graphviz，Viper 无反例图。
 - **资源共享。** Web 并发仍竞争数据库和机器资源。实验使用串行调度并核验 cgroup，CPU 配额不保证独占核心。前端图与图表保留独立懒加载单元，修改分包时同时验证 Run 和 Bug 路由。
 
 ## 4. 执行路线
 
-下一步是 [M5 验证扩展接口](docs/plans/11-roadmap.md#m5)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步是 [M5 负载扩展中的 YCSB 子集](docs/plans/11-roadmap.md#m5)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

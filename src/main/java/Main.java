@@ -1,4 +1,5 @@
 import checker.Checker;
+import checker.CheckerCatalog;
 import checker.IsolationLevel;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
@@ -36,8 +37,11 @@ import java.util.stream.Collectors;
 @Command(name = "DBTest", mixinStandardHelpOptions = true, version = "DBTest 0.1", description = "Test database isolation level.")
 public class Main implements Callable<Integer> {
 
-    @Parameters(index = "0", arity = "0..1", description = "Config file (omit for --load-plan)")
+    @Parameters(index = "0", arity = "0..1", description = "Config file (omit for --load-plan or --list-checkers)")
     private String configFile;
+
+    @Option(names = "--list-checkers", description = "Print the checker catalog as JSON without starting a run")
+    private boolean listCheckers;
 
     @Option(names = "--save-plans", description = "Generate plans in a new directory without JDBC")
     private Path savePlans;
@@ -63,6 +67,14 @@ public class Main implements Callable<Integer> {
     @Override
     @SneakyThrows
     public Integer call() {
+        if (listCheckers) {
+            if (configFile != null || savePlans != null || loadPlan != null || executePlan != null
+                    || expectedHash != null || collectOnly || schedule != null || noTrace) {
+                throw new IllegalArgumentException("Use --list-checkers by itself");
+            }
+            System.out.println(CheckerCatalog.toJson());
+            return 0;
+        }
         if ((savePlans != null ? 1 : 0) + (loadPlan != null ? 1 : 0) + (executePlan != null ? 1 : 0) > 1
                 || (expectedHash != null && loadPlan == null && executePlan == null)
                 || (schedule != null && executePlan == null)
@@ -142,21 +154,12 @@ public class Main implements Callable<Integer> {
             throw new IllegalArgumentException("Unknown database type: " + databaseType);
         }
 
-        Set<Class<? extends Checker>> checkerImpls = collectOnly ? Collections.emptySet()
-                : new Reflections("checker").getSubTypesOf(Checker.class);
-        Map<String, Class<? extends Checker>> checkers = new HashMap<>();
-        for (var checkerImplClass : checkerImpls) {
-            log.info("Find checker {}", checkerImplClass.getName());
-            var name = (String) checkerImplClass.getDeclaredField("NAME").get(null);
-            checkers.put(name.toLowerCase(Locale.ROOT), checkerImplClass);
-        }
-
         var currentDirectory = Files.createDirectories(Paths.get(Config.DEFAULT_CURRENT_PATH));
         preservePreviousArtifacts(currentDirectory);
         try {
             RuntimeInfoRecorder.start();
             RuntimeStageRecorder.createCSV();
-            runPrepared(config, startedAt, collector, checkers, currentDirectory, replay);
+            runPrepared(config, startedAt, collector, currentDirectory, replay);
         } finally {
             stopRecording();
         }
@@ -165,7 +168,7 @@ public class Main implements Callable<Integer> {
     @SneakyThrows
     private void runPrepared(Properties config, java.time.Instant startedAt,
                              Class<? extends Collector> collector,
-                             Map<String, Class<? extends Checker>> checkers, Path currentDirectory,
+                             Path currentDirectory,
                              TransactionPlan replay) {
         var log = LoggerFactory.getLogger(Main.class);
         var isolationStr = config.getProperty(Config.CHECKER_ISOLATION);
@@ -174,8 +177,8 @@ public class Main implements Callable<Integer> {
             if (isolationStr == null) throw new IllegalArgumentException("Missing checker.isolation");
             var names = isolationStr.startsWith("[") ? ConfigParser.parseListString(isolationStr) : new String[]{isolationStr};
             for (var isolation : names) {
-                var checkerIso = ConfigParser.parseIsolationConfig(isolation);
-                checkerIsoList.add(Triple.of(checkers.get(checkerIso.getKey().toLowerCase(Locale.ROOT)), checkerIso.getRight(), isolation));
+                var entry = CheckerCatalog.require(isolation);
+                checkerIsoList.add(Triple.of(CheckerCatalog.implementation(isolation), entry.getIsolation(), isolation));
             }
         }
 

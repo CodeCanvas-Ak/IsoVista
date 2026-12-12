@@ -5,8 +5,22 @@ Start with the [Checker interface](../../src/main/java/checker/Checker.java) and
 ## Register the implementation
 
 1. Implement `Checker<KeyType, ValType>` under `src/main/java/checker/`. Expose a unique public static `NAME` and a public `Properties` constructor for reflection.
-2. Map one unambiguous `checker.isolation` value to that name and the intended `IsolationLevel` in [ConfigParser](../../src/main/java/util/ConfigParser.java). Check the [current mappings](../../ROADMAP.md#21-配置键) for conflicts.
+2. Add a row to the [catalog](../../src/main/resources/isovista-checkers.json). Set `config` to the external selection, `checker` to the implementation's `NAME`, `isolation` to the resolved Java enum, and `label` to the profiler label. List the accepted history formats and possible counterexample formats. The CLI and regression runner use [CheckerCatalog](../../src/main/java/checker/CheckerCatalog.java) to reject duplicate names or a missing implementation. Delay native library loading until verification so metadata and other adapters remain usable.
 3. To expose the checker in the UI, add the option in [Configuration.vue](../../frontend/src/features/configuration/Configuration.vue) and verify the value received by the Java parser.
+
+Use [PolySER](../../src/main/java/checker/PolySI/PolySER.java) as a compilable adapter template. It connects the existing [SERVerifier](../../src/main/java/checker/PolySI/verifier/SERVerifier.java) to the CLI. The adapter requires text register histories, with distinct write values per key. It delegates internal consistency and solver checks to the verifier. `POLYSI_SERIALIZABLE` selects PolySER while `SERIALIZABLE` continues to select SMT_SER. Both resolve to the same specification. Profile labels are for display only.
+
+Only enable `registerComparison` for a single unambiguous text-register selection per implementation under snapshot isolation or serializability. The [experiment protocol](../../scripts/experiments/protocol.py) requires unique write values, one counterexample format and a common specification for all selected implementations. The catalog describes possible outputs. The adapter still reports the actual format at runtime, including Elle's optional SVG.
+
+```sh
+mvn -B -Dtest=CheckerCatalogTest,ConfigParserTest,CheckerRunnerTest test
+mvn -B -DskipTests package
+java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --list-checkers
+```
+
+### PolySER integration size
+
+Counting physical lines added for this adapter gives 84 lines across the adapter (54), catalog entry (1), Vue selection and compatibility guard (5), regression declarations (9) and SER comparison configuration (15). The existing SERVerifier (244 lines) and SERSolver (193 lines) are unchanged. These counts separate adapter wiring from shared catalog and runner infrastructure, tests and documentation. The [two-checker example](../guides/run-si-experiment.md#compare-serializability-checkers) checks the same register fixtures with both implementations.
 
 ## Define the input and result
 

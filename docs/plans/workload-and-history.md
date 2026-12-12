@@ -11,7 +11,7 @@
 <a id="plan"></a>
 ## 生成与重载
 
-[事务计划 v1](../guides/transaction-plans.md)已接入 CLI，默认自由并发。执行时可附加[同步点文件](../guides/capture-registers.md)。复用 [GeneralGenerator](../../src/main/java/generator/general/GeneralGenerator.java)。实验层解析批量扫描，生成器一次只处理一组确定参数。下列参数名用于[拟议的实验配置](checking-and-analysis.md#experiment)。
+[事务计划 v1](../guides/transaction-plans.md)已接入 CLI，默认自由并发。执行时可附加[同步点文件](../guides/capture-registers.md)。复用 [GeneralGenerator](../../src/main/java/generator/general/GeneralGenerator.java)。实验层解析批量扫描，生成器一次只处理一组确定参数。下列参数名用于[实验配置](checking-and-analysis.md#experiment)。
 
 | 参数 | 现有 `workload.*` 后缀 | 边界 |
 | --- | --- | --- |
@@ -55,7 +55,7 @@
 <a id="benchmark"></a>
 ## 基准、模型与谓词
 
-[固定回归](../../benchmarks/regression/)用 `case.yaml` 记录来源、模型、输入、适用 checker 和有依据的预期。[原始样例](../../examples/histories/)可供探索。生成模板拟用 `benchmark.yaml` 声明 ID、版本、出处、参数域、默认实例、操作语义、适用条件和覆盖表，分别标注能否生成、执行、仅导入，以及原版、子集或近似。读写比例预设只能算近似。
+[固定回归](../../benchmarks/regression/)用 `case.yaml` 记录来源、模型、输入、适用 checker 和有依据的预期。[原始样例](../../examples/histories/)可供探索。[默认实例](../guides/workload-defaults.md)在 [workloads](../../benchmarks/workloads/) 各目录的 `benchmark.yaml` 中声明版本、模型、操作、初态、覆盖范围、来源和不兼容示例。寄存器和 blind-write 使用已保存计划，list-append 只导入 EDN。后续模板还需给出参数域和覆盖表，区分原版、子集或近似。读写比例预设只能算近似。
 
 - **寄存器与列表**分别声明初态、读写或追加语义。list-append 使用真实 EDN，不能直接复用寄存器判定。定向合成或历史变换要保存随机种子、父历史、变换步骤和约束，重新核验预期，明确区分合成与实测。
 - **SQL 谓词**保留初始行、谓词与参数、返回行集及版本、受影响行和同步点。注明观测是否完整。仅从返回行无法知道全部被过滤的行。缺少必要信息时按[兼容性规则](checking-and-analysis.md#checker)跳过。第一组对照见 [M6](11-roadmap.md#m6)。

@@ -60,6 +60,7 @@ const checkerIsolationLevelOptions = [
   {label: 'Transactional Causal Consistency', value: 'TRANSACTIONAL_CAUSAL_CONSISTENCY'},
   {label: 'Snapshot Isolation(PolySI)', value: 'SNAPSHOT_ISOLATION'},
   {label: 'Serializable(VeriStrong)', value: 'SERIALIZABLE'},
+  {label: 'Serializable(PolySER)', value: 'POLYSI_SERIALIZABLE'},
   {label: 'Snapshot Isolation(Viper)', value: 'VIPER_SNAPSHOT_ISOLATION'},
   {label: 'Snapshot Isolation(VeriStrong)', value: 'POLYSI+_SNAPSHOT_ISOLATION'},
   {label: 'Transactional Causal Consistency(Elle)', value: 'ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY'},
@@ -131,10 +132,11 @@ async function handleSubmit() {
       type: 'warning'
     })
   }
-  // if using viper to check list-append history
-  if (historyType === 'elle' && testingOption.checker_isolation.includes('VIPER_SNAPSHOT_ISOLATION')) {
+  const registerOnly = checkerIsolationLevelOptions.find(({value}) =>
+    ['VIPER_SNAPSHOT_ISOLATION', 'POLYSI_SERIALIZABLE'].includes(value) && testingOption.checker_isolation.includes(value))
+  if (historyType === 'elle' && registerOnly) {
     return ElMessage({
-      message: 'Snapshot Isolation(Viper) can only check read-write register history',
+      message: registerOnly.label + ' can only check read-write register history',
       type: 'warning'
     })
   }

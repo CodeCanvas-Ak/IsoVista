@@ -27,10 +27,6 @@ public class SMTCheckerSI<VarType, ValType> implements Checker<VarType, ValType>
     private static final String DEFAULT_PERF_PATH = "./perf.json";
     private static final String TMP_HIST_PATH = "./tmp_hist.txt";
 
-    static {
-        System.loadLibrary("monosat");
-    }
-
     private final Properties config;
 
     private History<VarType, ValType> history;
@@ -43,6 +39,8 @@ public class SMTCheckerSI<VarType, ValType> implements Checker<VarType, ValType>
     @Override
     @SneakyThrows
     public boolean verify(History<VarType, ValType> history) {
+        // Catalog discovery must also work on hosts without native solvers.
+        System.loadLibrary("monosat");
         String historyType = config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE);
         if (historyType.equals("elle")) {
             this.history = history.withElleInitialization();

@@ -1,0 +1,48 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+from protocol import CAPABILITIES, CATALOG, CHECKERS, register_capabilities, verify_checker
+from run import ROOT, expand, load_config
+
+
+class CheckerProtocolTest(unittest.TestCase):
+    def test_imported_ser_matrix_and_legacy_si_names(self):
+        self.assertEqual({
+            "PolySI": "SNAPSHOT_ISOLATION", "SMT_SI": "POLYSI+_SNAPSHOT_ISOLATION",
+            "Viper": "VIPER_SNAPSHOT_ISOLATION", "SMT_SER": "SERIALIZABLE",
+            "PolySER": "POLYSI_SERIALIZABLE",
+        }, CHECKERS)
+        self.assertEqual("none", CAPABILITIES["Viper"]["counterexample"])
+        cases, jobs = expand(load_config(ROOT / "benchmarks/experiments/ser-comparison.yaml"))
+        self.assertEqual(12, len(jobs))
+        self.assertEqual(["accept", "reject"], [case["expected"] for case in cases])
+
+    def test_incompatible_group_and_capture_fail_before_docker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "invalid.yaml"
+            for sample, names in (("ser-comparison", ["PolySI", "PolySER"]),
+                                  ("ser-comparison", ["ELLE_TCC"]), ("si-captured", ["SMT_SER"])):
+                source = ROOT / "benchmarks/experiments" / (sample + ".yaml")
+                config = yaml.safe_load(source.read_text(encoding="utf-8"))
+                config["checkers"] = names
+                path.write_text(yaml.safe_dump(config), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    load_config(path)
+
+    def test_conflicting_catalog_entries_and_wrong_resolution(self):
+        entries = json.loads(CATALOG.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(ValueError, "Duplicate isolation"):
+            register_capabilities(entries + entries)
+        check = dict(checker="PolySER", isolation="POLYSI_SERIALIZABLE",
+                     resolved_isolation="SERIALIZABLE", history_sha256="abc")
+        record = dict(status="completed", checker_results=[check], history_sha256="abc")
+        job = dict(id="test", checker="PolySER")
+        self.assertEqual(check, verify_checker(record, job))
+        for key, value in (("isolation", "SERIALIZABLE"), ("checker", "SMT_SER"),
+                           ("resolved_isolation", "SNAPSHOT_ISOLATION"), ("history_sha256", "xyz")):
+            with self.assertRaises(ValueError):
+                verify_checker(dict(record, checker_results=[{**check, key: value}]), job)

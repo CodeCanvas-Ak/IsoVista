@@ -20,6 +20,15 @@ const cases = [
     verdict: 'reject',
   },
   {
+    name: 'checks the PostgreSQL SER fixture with PolySER and serves its original DOT',
+    history: fileURLToPath(new URL('../../../benchmarks/regression/ser-pg-reject/history.txt', import.meta.url)),
+    checker: 'PolySER',
+    isolation: 'POLYSI_SERIALIZABLE',
+    status: 'Finished',
+    label: 'Violations found',
+    verdict: 'reject',
+  },
+  {
     name: 'reports an invalid history as a failed run',
     history: {name: 'invalid-history.txt', mimeType: 'text/plain', buffer: Buffer.from('invalid history line\n')},
     status: 'Failed',
@@ -94,6 +103,15 @@ for (const scenario of cases) {
     expect(uploadId).toBeTruthy()
     await expect(page.locator('.el-upload-list__item.is-success')).toHaveCount(1)
 
+    if (scenario.checker === 'PolySER') {
+      await page.locator('.el-carousel__arrow--right').click()
+      const settings = page.locator('.el-carousel__item').filter({hasText: 'Checker Setting'})
+      await settings.locator('.el-select').click()
+      await page.getByRole('option', {name: 'Serializable(PolySER)', exact: true}).click()
+      await page.getByRole('option', {name: 'Snapshot Isolation(PolySI)', exact: true}).click()
+      await page.keyboard.press('Escape')
+    }
+
     const [submission] = await Promise.all([
       postResponse(page, '/run'),
       page.getByRole('button', {name: 'Start', exact: true}).click(),
@@ -112,7 +130,7 @@ for (const scenario of cases) {
     const run = await (await request.get(runURL)).json()
     expect(run.status).toBe(scenario.status)
     expect(run.checker_results ?? []).toEqual(scenario.verdict
-      ? [expect.objectContaining({checker: 'PolySI', status: scenario.verdict})]
+      ? [expect.objectContaining({checker: scenario.checker ?? 'PolySI', status: scenario.verdict})]
       : [])
 
     const runRow = page.getByRole('row').filter({
@@ -125,7 +143,9 @@ for (const scenario of cases) {
     const manifest = verifyRunArchive(runZip, run, sourceBytes)
 
     await page.goto(`/#/run_view/${encodeURIComponent(uid)}`)
-    await expect(page.getByText(scenario.label, {exact: true})).toBeVisible()
+    const results = page.locator('.checker-results')
+    await expect(results.getByText(scenario.label, {exact: true})).toBeVisible()
+    if (scenario.verdict) await expect(results).toContainText(scenario.checker ?? 'PolySI')
     expect(run.bug_count).toBe(scenario.verdict === 'reject' ? 1 : 0)
     if (scenario.verdict !== 'reject') return
 
@@ -153,8 +173,8 @@ for (const scenario of cases) {
     }
     expect(archiveEntry(bugZip, 'conflict.dot')).toEqual(dot)
     expect(JSON.parse(archiveEntry(bugZip, 'bug.json').toString('utf8'))).toMatchObject({
-      checker: 'PolySI',
-      isolation: 'SNAPSHOT_ISOLATION',
+      checker: scenario.checker ?? 'PolySI',
+      isolation: scenario.isolation ?? 'SNAPSHOT_ISOLATION',
       status: 'reject',
       counterexample: 'conflict.dot',
       counterexample_format: 'dot',

@@ -1,4 +1,4 @@
-"""Run a serial, resource-limited SI comparison in Docker."""
+"""Run a serial, resource-limited register comparison in Docker."""
 
 import argparse
 import hashlib
@@ -16,7 +16,7 @@ import yaml
 
 from analyze import analyze, sha256, validate_measurement, verify_limits
 
-from protocol import CAPABILITIES, CHECKERS, verify_checker
+from protocol import CAPABILITIES, CHECKERS, check_group, verify_checker
 
 JAR = "/app/DBTest-1.0-SNAPSHOT-shaded.jar"
 MIB = 1024 ** 2
@@ -53,12 +53,7 @@ def load_config(path):
     fields(budget, ("timeout_ms", "memory_mib", "cpus"), "budget")
     if not all(map(positive, budget.values())) or not positive(config["repeats"]):
         raise ValueError("All limits and repeats must be positive integers")
-    checkers = config["checkers"]
-    if (not isinstance(checkers, list) or not checkers
-            or any(not isinstance(name, str) or name not in CHECKERS for name in checkers)):
-        raise ValueError("checkers must be selected from PolySI, SMT_SI and Viper")
-    if len(checkers) != len(set(checkers)):
-        raise ValueError("Duplicate checker")
+    check_group(config["checkers"], capture=version == 2)
     seen = set()
     if not isinstance(config["cases"], list) or not config["cases"]:
         raise ValueError("cases must be a non-empty list")

@@ -2,7 +2,7 @@
 
 > 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5–M7 仍有待实现或验证的部分。
 
-**下一步做 [M5](#m5)。** 已能用[多维扫描](../guides/run-si-experiment.md#preview-a-parameter-sweep)从计划生成跑到报告。先核对 Java 和实验脚本中的能力声明，再验证 checker 与负载的扩展接口。
+**下一步做 [M5 的 YCSB 子集](#m5)。** 已接入第二种 SER 实现，寄存器、list-append、blind-write 各有[可运行默认实例](../guides/workload-defaults.md)。先固定操作语义与覆盖范围，再开发 SmallBank。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -52,6 +52,14 @@
 
 <a id="m5"></a>
 ## M5 · 验证扩展接口
+
+| 子任务 | 交付和验收 |
+| --- | --- |
+| M5.1 配置与兼容性 | [清单](../../src/main/resources/isovista-checkers.json)覆盖原 9 个配置和新增的 PolySER。CLI、固定回归及实验协议共用，混合规格不能排进同一实验。Vue 仍单独登记选项 |
+| M5.2 Checker 接入 | 用 [PolySER](../../src/main/java/checker/PolySI/PolySER.java) 作为可编译适配器样例，复用已有 SERVerifier。[SER 对照](../guides/run-si-experiment.md#compare-serializability-checkers)和 CLI 状态已实测。代码量见[接入指南](../development/how-to-implement-a-new-checker.md) |
+| M5.3 基础负载 | [三种默认实例](../../benchmarks/workloads/)已实跑。list-append 只导入，两个寄存器实例由 H2 执行。分别验证不兼容输入 |
+| M5.4 YCSB 子集 | 先实现单记录读与更新，明确键分布、预装、事务边界和缺少的操作。交付固定种子计划、真实执行归档和不兼容例 |
+| M5.5 SmallBank | 为账户与余额建模，定义各事务的读写、条件和不变量。核验提交与中止对账，区分余额语义和 checker 所用的写版本 |
 
 - **Checker**　共用能力清单，兼容旧配置别名，冲突显式失败。以可编译模板新增一个适配器，核算全部接入代码 ≤200 行，另列核心算法。用打包 CLI 验证正反例、反例输出、阶段、超时、错误及不兼容输入。逐项比对原有 6 个实现的固定回归，再验证现有 SI 三方以外的一对兼容实现能一键比较。
 - **负载**　按[基准定义](workload-and-history.md#benchmark)先登记 rw-register 和独立的 list-append，再接 blind-write、YCSB 子集和 SmallBank。每项提供可运行默认例和拒绝不兼容组合的例子。

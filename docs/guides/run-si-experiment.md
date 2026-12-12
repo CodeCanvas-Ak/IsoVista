@@ -1,4 +1,4 @@
-# Reproduce the SI checker comparison
+# Reproduce SI and serializability comparisons
 
 Run from the repository root with Python 3.10 or newer and a local Linux Docker engine. The Docker engine must expose CPU quota, memory and swap cgroup controls. Use an isolated machine or run during a quiet period when collecting thesis measurements.
 
@@ -19,6 +19,21 @@ docker run --rm --network none --entrypoint java isovista:matrix -cp DBTest-1.0-
 ```
 
 The original native SMT_SI process accepted the dense positive fixture and aborted on an equivalent fixture with transaction IDs 0, 1, 8, 9, 10 and 11. SMT_SER accepted both on that probe. The Java native adapter now compacts increasing text transaction IDs before serialization. Original IDs remain in the record, history hash and counterexample. Existing checks for the first ID and within-session order still apply.
+
+## Compare serializability checkers
+
+The [SER example](../../benchmarks/experiments/ser-comparison.yaml) checks the same two text fixtures with SMT_SER and PolySER. Use an image built with the [shared catalog](../../src/main/resources/isovista-checkers.json). The example uses a separate tag so earlier SI images remain available.
+
+```bash
+docker build --build-arg "ISOVISTA_COMMIT=$(git rev-parse HEAD)" -t isovista:ser .
+docker run --rm --network none --entrypoint java isovista:ser -jar DBTest-1.0-SNAPSHOT-shaded.jar --list-checkers
+python scripts/experiments/run.py benchmarks/experiments/ser-comparison.yaml --output result/ser-comparison
+python scripts/experiments/analyze.py result/ser-comparison
+```
+
+Both adapters verify serializability. PolySER wraps the Java SER verifier and SMT_SER uses the native verifier. Use committed register histories with identifiable source writes and distinct write values per key. This example measures two implementations on one positive and one negative fixture. It cannot establish equivalence on all inputs.
+
+Version 1 accepts a group of compatible SI or SER implementations. The runner refuses mixed specifications before Docker starts. Version 2 capture and sweep configurations currently support SI only. Resume requires the original runner and protocol. For experiments made before the catalog change use the original checkout for resume, or regenerate reports offline with the current analyzer.
 
 ## Capture PostgreSQL histories and compare them
 
