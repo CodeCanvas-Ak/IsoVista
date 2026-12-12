@@ -1,5 +1,7 @@
 # Agent-local workspace
 .workbuddy/
+/.local/
+/NEXT_SESSION_HANDOFF.md
 
 # Java / Maven
 target/

@@ -2,9 +2,9 @@
 
 ## 先读这里
 
-- 若根目录存在本地 `NEXT_SESSION_HANDOFF.md`，先读它补充最近会话上下文；该文件通过 `.git/info/exclude` 忽略，不作为长期事实的单源。
+- 若根目录存在本地 `NEXT_SESSION_HANDOFF.md`，先读它补充最近会话上下文。该文件已由 `.gitignore` 和 `.dockerignore` 排除，长期事实以代码和验证记录为准。
 - 开始任务前先读 [ROADMAP.md](ROADMAP.md) 的「代码地图」「配置与运行」「当前风险」「执行路线」。它是当前代码事实的唯一常驻入口，代码核对基线记录在该文件顶部。
-- [docs/plans/](docs/plans/) 是目标态设计稿，不代表功能已经实现；实施顺序只看 [11-roadmap](docs/plans/11-roadmap.md)。
+- [docs/plans/](docs/plans) 是目标态设计稿，不代表功能已经实现；实施顺序只看 [11-roadmap](docs/plans/11-roadmap.md)。
 - 实现状态以源码和测试为准。外部 checker、数据库、原生库或 Docker 未实际验证时，明确写「未验证」。
 
 ## 按任务定位
@@ -12,12 +12,12 @@
 | 任务 | 先读 | 主要改动位置 |
 | --- | --- | --- |
 | 主流程、配置、批量实验 | ROADMAP 的「配置与运行」；目标设计再看 `docs/plans/10-experiment-automation.md` | `src/main/java/Main.java`、`config/Config.java`、`util/ConfigParser.java` |
-| 新增或修改 checker | `docs/how-to-implement-a-new-checker.md`；目标设计再看 `docs/plans/06-history-checkers.md` | `checker/**`、对应 `src/test/java/*Verifier*` |
-| 新增数据库 | `docs/how-to-check-a-new-database.md` | `collector/**`、`pom.xml`、`scripts/standalone/` |
+| 新增或修改 checker | `docs/development/how-to-implement-a-new-checker.md`；目标设计再看 `docs/plans/06-history-checkers.md` | `checker/**`、对应 `src/test/java/*Verifier*` |
+| 新增数据库 | `docs/development/how-to-check-a-new-database.md` | `collector/**`、`pom.xml`、`scripts/standalone/` |
 | 历史格式与样例 | ROADMAP 的「代码地图」；目标设计再看 `docs/plans/02-benchmark-suite.md` | `history/**`、`examples/histories/` |
 | 后端、运行队列或 API | ROADMAP 的「FastAPI 与 Vue 契约」 | `backend/main.py`、`frontend/src/api/` |
 | 前端展示 | `docs/plans/08-visualization.md` 及当前组件 | `frontend/src/features/` |
-| 实验与论文图表 | `docs/run-si-experiment.md`、`docs/plans/09-performance-analysis.md` | `benchmarks/experiments/`、`scripts/experiments/` |
+| 实验与分析图表 | `docs/guides/run-si-experiment.md`、`docs/plans/09-performance-analysis.md` | `benchmarks/experiments/`、`scripts/experiments/` |
 
 ## 全仓约束
 

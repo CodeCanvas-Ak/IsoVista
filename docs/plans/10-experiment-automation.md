@@ -2,94 +2,98 @@
 
 ## 1. 目标
 
-已实现的导入历史 SI 矩阵、Docker 限额与离线报告入口见 [运行指南](../run-si-experiment.md)。下文保留含生成负载与多维参数扩展的目标设计。
+已实现的导入历史 SI 矩阵、Docker 限额与离线报告入口见 [运行指南](../guides/run-si-experiment.md)。下文保留含生成负载与多维参数扩展的目标设计。
 
 用一个声明式文件驱动小型实验矩阵，保存足够信息以重跑和重建图表。近期实现优先做**独立实验脚本调用现有 Java CLI**，不先重写 FastAPI 队列或建设通用 SDK。
 
 ## 2. 实验配置
 
+下面是拟议的 v2 示例，现有运行器不能直接执行。v1 的 `cases` 导入模式及已有归档保持可读。v2 的生成模式与导入模式二选一。
+
 ```yaml
-schema_version: 1
-name: si-checker-comparison
-base_config: config/local.properties
+schema_version: 2
+name: si-captured
+image: isovista:matrix
 benchmark:
   id: rw-register
   seed: 42
   params:
+    sessions: 4
     txns_per_session: 20
     ops_per_txn: 4
     read_ratio: 0.5
     key_space: 100
     distribution: uniform
-checkers: [SNAPSHOT_ISOLATION, VIPER_SNAPSHOT_ISOLATION, POLYSI+_SNAPSHOT_ISOLATION]
+capture:
+  db_type: POSTGRES-SAVE
+  db_isolation: TRANSACTION_REPEATABLE_READ
+  connection_ref: pg_test
+  executions_per_plan: 1
+expected: unknown
+checkers: [PolySI, SMT_SI, Viper]
 sweep:
-  workload.session: [4, 8, 16]
+  txns_per_session: [20, 40, 80]
 repeats: 3
 budget:
-  timeout_ms: 600000
-output: result/si-checker-comparison
+  cpus: 1
+  memory_mib: 2048
+  timeout_ms: 240000
 ```
 
-- `base_config` 提供当前单次运行所需默认值；展开器生成每个 run 的 properties。
-- `benchmark.params` 使用 03 的标准名称并映射到现有 `workload.*` 键；`checkers` 编译为现有 `checker.isolation` 列表，`sweep` 支持一个或多个 `workload.*` 键。
-- 密码使用环境变量引用或本地覆盖文件，artifact 只保留脱敏配置和变量名。
-- 配置必须先校验再运行；未知键、空矩阵和冲突参数直接报错。
+- `benchmark.params` 和 `sweep` 使用 [03](03-workload-generator.md) 的参数名，扫描值覆盖默认值。实验层只展开一次，每个已解析点调用单配置 CLI。没有 `sweep` 时运行一个点。可对根种子列表逐项展开。
+- `capture` 指定数据库执行隔离与采集次数。`connection_ref` 只引用本地连接配置。`checkers` 按统一能力清单解析为各自的 `checker.isolation`，每次测量只启动一个 checker。`repeats` 仅重复检查，不生成新历史。
+- `expected: unknown` 是输入的预期标签，沿用现有六种 checker 状态。已知对照仍要求预期匹配。未知项在取得有效判定后视为已完成，单独列出分歧。执行不完整、限额未核实或已知对照不符时输出报告并返回非零。不能把未知项计入预期符合率。
+- 校验未知键、重复组合、空矩阵、互斥输入、兼容性与预计作业数。示例为 3 个计划、3 次采集、27 项检查。先预览，再执行。归档保留脱敏配置和引用名。
 
 ## 3. 运行模型
 
 ```text
-Experiment YAML
-      │ 校验、脱敏、展开
-      ▼
-Run matrix ──▶ 现有 Java CLI / history loader ──▶ Raw artifacts
-      │                                             │
-      └────────── run manifest + checker results ◀──┘
-                            │
-                            ▼
-                   Aggregate tables + figures
+生成模式   参数展开 → 固定计划 → 独立联网采集 → 校验并冻结历史
+导入模式   已有文件 ───────────────────────→ 校验并冻结历史
+                                                   ↓
+                                    隔离检查 → 作业归档 → 离线分析
 ```
 
 近期采用串行运行。并行只在资源隔离和输出目录独立后加入，不能共享同一个 `config.properties` 或 `current/`。
 
 - 基础设施错误可按明确次数重试；checker 的 `timeout/oom/error` 是实验结果，不盲目重跑。
 - 每个 run 使用独立目录，完成前写临时状态，完成后原子标记 `complete`。
-- 断点续跑只跳过配置、代码、输入哈希一致且已完整的 run；其他情况重新执行。
+- 续跑校验计划、配置、运行器、采集身份、镜像、环境、预算和输入哈希。完整的终态直接复用。未完成检查可隔离旧目录后重试，禁止用新采集覆盖原输入。若采集被中断，保留诊断，明确以新采集编号重新执行。已冻结文件损坏或条件不同则拒绝原地续跑。
 - 对比 checker 时复用已保存历史，避免每个 checker 重新生成或重新采集。
 
 ## 4. Artifact 布局
 
+### 生成模式新增的归档内容
+
 ```text
 result/<experiment-id>/
-├── experiment.yaml           # 解析后的脱敏配置
-├── manifest.json             # 实验级索引
-├── runs/
-│   └── <run-id>/
-│       ├── run.json          # 状态、环境、哈希、时间与产物引用
-│       ├── config.properties # 脱敏；秘密由重跑者重新提供
-│       ├── history.txt       # 或哈希 + 明确存储位置
-│       ├── results.yaml      # 06 定义的 checker 结果
-│       ├── logs/
-│       └── profiles/
-└── analysis/
-    ├── summary.csv
-    ├── tables/
-    └── figures/
+├── experiment.yaml              # 解析后的脱敏配置
+├── manifest.json                # 协议、环境、镜像、输入和检查作业索引
+├── plans/<plan-id>/             # 解析参数、派生种子、原始计划和版本
+├── captures/<capture-id>/       # 计划引用、执行配置、结局、trace 与历史
+├── inputs/                      # 已冻结的 checker 输入快照
+├── runs/<job-id>/               # 沿用每次检查的独立目录
+│   ├── measurement.json
+│   └── run_check/               # 有 Java 归档时含 run.json 和 results.yaml
+└── analysis/                    # 报告、明细、汇总表与图
 ```
 
-`run.json` 至少记录 run ID、代码 revision、配置哈希、历史哈希、起止时间、状态和环境。checker 结果字段不在本文重复定义，性能指标口径遵守 09。
+`manifest.json` 按计划、采集、作业逐层关联。索引可以先记录已排程的身份，再原子发布已冻结的输入引用。采集结果独立于 checker 结果，两个内容相同的历史可共享字节，保留各自的采集 ID。采集失败应记录原因及未调度项，不能生成空历史继续比较。
 
-大历史可存储在独立内容寻址位置，manifest 保存哈希和相对路径；不能只留下某台机器的绝对路径。
+`run.json` 保存运行 ID、代码修订、配置指纹、起止时间、状态和环境。多历史 Java 运行需按采集逐项记录配置快照、计划与历史的相对路径和 SHA-256。独立检查作业通过实验索引找回对应计划与采集。导入历史无需虚构计划和 trace。
+
+对计划原字节、历史快照原字节分别计算 SHA-256。Java 导入时用 `history_source_sha256` 验证后者，`history_sha256` 单独校验解析后的历史指纹。原生压紧、会话重编号和其他适配需可回溯。文件哈希与解析指纹不要求相等。大文件可以按内容寻址，但复现包必须能取回实际字节。
 
 ## 5. 分析与图表
 
-建议的最小脚本落点：
+沿用已有脚本。
 
 ```text
 scripts/experiments/run.py       # 校验、展开、执行、续跑
 scripts/experiments/analyze.py   # 只读取 artifact，生成表格和图
 ```
 
-第一批图表只保留论文最需要的四类：
+报告同时展示判定、覆盖范围和资源开销，计算规则见 [09](09-performance-analysis.md)。
 
 | 输出 | 内容 |
 | --- | --- |
@@ -97,6 +101,8 @@ scripts/experiments/analyze.py   # 只读取 artifact，生成表格和图
 | time curve | 随单一规模维度变化的总耗时，含重复统计 |
 | memory curve | 同一实验点上的内存指标，注明测量口径 |
 | stage chart | 共同阶段与 `Untracked` 的时间分解 |
+| 时序与散点 | 客户端事件时间线，逐历史实际规模与耗时，标明缺失或超预算 |
+| 完成率与符合率 | 全部作业的完成率、已知预期符合率、分歧与各状态分母 |
 
 分析脚本不得重新执行 checker 来“补数据”，也不得从手工复制的表格绘图。每个图对应一份可检查的聚合 CSV/JSON。
 

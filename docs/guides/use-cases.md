@@ -1,6 +1,6 @@
 # Use Cases
 
-Build and start IsoVista from this checkout. The upload demo runs locally and needs no database service. [Docker startup](../README.md#run-this-checkout-with-docker)
+Build and start IsoVista from this checkout. The upload demo runs locally and needs no database service. [Docker startup](../../README.md#run-this-checkout-with-docker)
 
 ## Demonstrate SI with uploaded histories
 
@@ -10,11 +10,11 @@ Build and start IsoVista from this checkout. The upload demo runs locally and ne
 
 ### Accept a valid history
 
-Upload the known-good text history. PolySI reports `accept`, and the run produces no bug. [benchmarks/regression/si-valid-accept/history.txt](../benchmarks/regression/si-valid-accept/history.txt)
+Upload the known-good text history. PolySI reports `accept`, and the run produces no bug. [benchmarks/regression/si-valid-accept/history.txt](../../benchmarks/regression/si-valid-accept/history.txt)
 
 ### Explain a rejected history
 
-Upload the recorded Dgraph history. PolySI reports `reject`. Open **Bugs** and select **View** on the counterexample from this run. [examples/histories/dgraph_si.txt](../examples/histories/dgraph_si.txt)
+Upload the recorded Dgraph history. PolySI reports `reject`. Open **Bugs** and select **View** on the counterexample from this run. [examples/histories/dgraph_si.txt](../../examples/histories/dgraph_si.txt)
 
 - Start with the checker-marked cycle. Select a transaction to see its operations and use the legend to read the dependency labels on the edges.
 - Select a cycle edge with derivation evidence and expand it to inspect the supporting transactions and dependencies. Collapse the derivation to return focus to the cycle, or switch to the full graph to see all archived context. PolySI can choose different witnesses across runs of the same history, so select an expandable edge in the graph you see.
@@ -50,13 +50,13 @@ Select **Download** in **Runs**. For the accept and reject scenarios, `run.json`
 2. Select the PolySI, Viper, and VeriStrong snapshot isolation options in **Checker Setting**.
 3. After the run, compare verdicts, total time, stage profiles, and runtime information.
 
-![Runtime information](images/runtime_info.png)
+![Runtime information](../images/runtime_info.png)
 
-For a rigorous comparison, also record the history hash, timeout, memory limit, software versions, and machine environment. Compare semantic verdicts independently of the witness each checker emits, and record timeouts and execution errors separately. [Performance Analysis](plans/09-performance-analysis.md)
+For a rigorous comparison, also record the history hash, timeout, memory limit, software versions, and machine environment. Compare semantic verdicts independently of the witness each checker emits, and record timeouts and execution errors separately. [Performance Analysis](../plans/09-performance-analysis.md)
 
 ## Execute a generated workload against a local database
 
-1. Start a disposable MySQL or PostgreSQL test database. [Standalone Compose files and test credentials](../scripts/standalone/README.md)
+1. Start a disposable MySQL or PostgreSQL test database. [Standalone Compose files and test credentials](../../scripts/standalone/README.md)
 2. Enter its JDBC URL, credentials, collector type, and database isolation level.
 3. Configure a small workload and one compatible checker, then start the run.
 4. Inspect logs and artifacts before increasing the workload size.

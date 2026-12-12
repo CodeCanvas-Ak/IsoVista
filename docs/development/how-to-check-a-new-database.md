@@ -1,6 +1,6 @@
 # How to Check a New Database
 
-This guide describes the **current** collector API. The proposed executor/trace evolution is documented separately in [Executor and Logger](plans/04-executor-and-logger.md).
+This guide describes the **current** collector API. The proposed executor/trace evolution is documented separately in [Executor and Logger](../plans/04-executor-and-logger.md).
 
 ## 1. Add the JDBC driver
 

@@ -61,7 +61,7 @@ Do not report missing measurements as zero. Keep total runtime, stage timing, an
 
 ## 3. Register the configuration
 
-Add an unambiguous `checker.isolation` entry in `util/ConfigParser.java`, mapping the configuration value to the checker `NAME` and the intended `IsolationLevel`. See the current mappings in [ROADMAP](../ROADMAP.md).
+Add an unambiguous `checker.isolation` entry in `util/ConfigParser.java`, mapping the configuration value to the checker `NAME` and the intended `IsolationLevel`. See the current mappings in [ROADMAP](../../ROADMAP.md).
 
 If the checker should be selectable in the UI, update `frontend/src/features/configuration/Configuration.vue` and verify the submitted configuration against the Java parser.
 

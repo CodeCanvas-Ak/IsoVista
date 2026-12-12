@@ -4,7 +4,7 @@ Use the reducer to shorten a rejected read-write register history for graph insp
 
 ## Run the Dgraph example
 
-Run from the repository root. Build `isovista:local` or substitute another local IsoVista image with the same PolySI CLI. The Docker engine needs the CPU, memory and swap controls used by the SI experiment runner. [Local build](../README.md#run-this-checkout-with-docker)
+Run from the repository root. Build `isovista:local` or substitute another local IsoVista image with the same PolySI CLI. The Docker engine needs the CPU, memory and swap controls used by the SI experiment runner. [Local build](../../README.md#run-this-checkout-with-docker)
 
 ```bash
 python -m pip install -r scripts/experiments/requirements.txt
@@ -28,4 +28,4 @@ The reducer starts with two independent baseline checks. It tries contiguous chu
 
 With the same input, budget and conclusive checker responses, candidate order and the attempt log are deterministic. Runtime measurements and the raw witness chosen by the checker can vary. The search returns the smallest history it encountered within its configured deletion schedule. This is offline history reduction. Database replay and global minimality are outside the current contract.
 
-The [mutual read-from regression](../benchmarks/reduction/si-mutual-wr.txt) is a synthetic three-transaction cycle. With a budget of 12 attempts the search found no smaller matching candidate, and the final archive retained its six original operations.
+The [mutual read-from regression](../../benchmarks/reduction/si-mutual-wr.txt) is a synthetic three-transaction cycle. With a budget of 12 attempts the search found no smaller matching candidate, and the final archive retained its six original operations.

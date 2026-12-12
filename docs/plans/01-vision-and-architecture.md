@@ -4,28 +4,27 @@
 
 IsoVista 的长期目标是成为数据库隔离级别黑盒测试平台，让负载、执行历史、checker、实验结果和异常解释能够复用。
 
-当前毕设不追求一次性完成完整生态，而是先形成一条可信主线：
+**优先交付可复用的隔离测试工具。** 用户应能保存一份负载计划，在数据库上多次执行，取回每次真实历史，按同一规格比较检查结果，定位异常并复查原始记录。先复用 Java CLI、JDBC、实验脚本、FastAPI 与 Vue，再按实际缺口扩展。
 
-> **同一历史可由多个 checker 验证，实验可重复，结果可追踪，异常可解释，论文图表可重新生成。**
+<a id="criteria"></a>
+### 平台标准 C1–C6
 
-### 主线范围
+六项标准描述长期能力。下表按 [2026-12-12 代码基线](../../ROADMAP.md#3-当前风险)区分已有范围与尚缺证据。排期和逐步验收只看 [11](11-roadmap.md)。C4 在此表指数据库覆盖，代码中的 `checker/C4` 是检查器名称。
 
-- 复用现有 Java CLI、collector、checker、FastAPI 队列和 Vue 展示。
-- 建立带来源和预期结论的回归历史集。
-- 统一 checker 结果、运行 manifest、性能指标和实验产物。
-- 支持参数扫描、批量运行、图表重建和 Web 演示。
-
-### 后续扩展
-
-- SQL 谓词与范围读、新数据库、新 checker。
-- 定向负载、历史合成、bug 归约和更丰富的解释视图。
-- 在线检查、白盒加速和公开数据集。
+| 编号 | 完成标准 | 当前覆盖与缺口 | 专题与实施入口 |
+| --- | --- | --- | --- |
+| C1 · 工具接入 | 新 checker 通过统一接口接入，适配胶水 ≤200 行，有可编译模板并跑通验证、反例和性能记录 | 已有反射发现、`CheckerRunner` 和[接口示例](../development/how-to-implement-a-new-checker.md)。注册映射与选项仍分散，缺端到端示例及行数核验 | [06](06-history-checkers.md) · [M5](11-roadmap.md#m5) |
+| C2 · 公平比较 | 任意两个规格与输入假设兼容的 checker 可在同机、同历史、同预算下一键比较，保留可比阶段和原始指标 | 已支持导入 text 的三种 SI 实现及其子集。尚缺采集后冻结输入、通用选择与跨实现阶段对齐 | [09](09-performance-analysis.md) · [M3](11-roadmap.md#m3)、[M5](11-roadmap.md#m5) |
+| C3 · 基准覆盖 | KV 与 SQL 谓词双模型，覆盖 TPC 系、YCSB、SmallBank、RUBiS、Twitter 和有来源的文献用例 | 有寄存器生成、list-append 导入和固定回归。缺统一模板、真实谓词记录与对应判定。参数近似不能算完整基准 | [02](02-benchmark-suite.md) · [M1](11-roadmap.md#m1)、[M5](11-roadmap.md#m5)、[M6](11-roadmap.md#m6) |
+| C4 · 数据库覆盖 | 至少 12 类数据库，包含云 NewSQL 和 NoSQL，逐项附能力与实测证据 | 4 种产品有采集实现，5 个注册名。两个 PostgreSQL 策略计一次。导入其他数据库的历史不算接入 | [04](04-executor-and-logger.md) · [M2](11-roadmap.md#m2)、[M7](11-roadmap.md#m7) |
+| C5 · 自动化 | YAML 或 CLI 驱动批量生成、采集、参数扫描、检查、断点续跑和复现 | Java 有单维扫描，Python 有固定历史矩阵和续跑。两者之间缺确定性计划、逐次留档和统一扫描 | [03](03-workload-generator.md)、[10](10-experiment-automation.md) · [M1](11-roadmap.md#m1) 至 [M4](11-roadmap.md#m4) |
+| C6 · 自动分析 | 运行后自动生成时序、阶段堆叠、散点、通过率表和报告，可从原始记录重建 | 已有耗时、内存、阶段图和判定表。缺跨历史散点、未知预期与全预算状态的统计，时序数据需纳入离线分析 | [09](09-performance-analysis.md)、[10](10-experiment-automation.md) · [M3](11-roadmap.md#m3)、[M4](11-roadmap.md#m4) |
 
 ### 非目标
 
 - 不做通用 SQL 正确性测试或数据库性能跑分平台。
 - 不承诺覆盖 SQL 全语义，也不在缺少观测数据时推断谓词依赖。
-- 不以接入数量、代码规模或未经实测的指标作为完成标准。
+- 只计入有真实运行证据的覆盖项。实现规模和性能分别按对应标准核验。
 
 ## 2. 设计原则
 
@@ -61,15 +60,15 @@ Run manifest + Artifact store ───────────▶ Analysis + Vi
 
 | 组件 | 目标职责 | 现有落点 | 详细设计 |
 | --- | --- | --- | --- |
-| Experiment runner | 展开参数矩阵、调用现有 CLI、记录状态与产物 | `Main.java`、后端运行队列 | 10 |
-| Benchmark / regression | 描述历史来源、模型、参数和预期结论 | `examples/histories/`、生成参数 | 02 |
+| Experiment runner | 展开参数矩阵、调用现有 CLI、记录状态与产物 | `scripts/experiments/run.py`、`Main.java`、后端运行队列 | 10 |
+| Benchmark / regression | 描述历史来源、模型、参数和预期结论 | `benchmarks/regression/`、`examples/histories/`、生成参数 | 02 |
 | Workload generator | 从参数与 seed 生成可复现事务计划 | `generator/general/` | 03 |
 | Executor / logger | 执行计划并忠实记录观测，不解释隔离语义 | `collector/`、运行时记录器 | 04 |
 | History / transforms | 加载、校验、导出及可选结构变换 | `history/` | 05 |
 | Checker adapters | 统一能力、结果状态、反例与阶段数据 | `checker/`、`ConfigParser` | 06 |
-| Reducer | 在保持判定语义的前提下缩小历史 | 当前无实现 | 07 |
+| Reducer | 在保持判定语义的前提下缩小历史 | `scripts/experiments/reduce.py`（PolySI 离线归约） | 07 |
 | Visualization | 展示图、异常上下文和运行指标 | `BugView.vue`、`RunView.vue` | 08 |
-| Analysis | 从原始产物重建表格与图 | 现有 CSV、ECharts | 09、10 |
+| Analysis | 从原始产物重建表格与图 | `scripts/experiments/analyze.py`、CSV、ECharts | 09、10 |
 
 ## 5. 契约边界
 
@@ -94,6 +93,6 @@ Run manifest + Artifact store ───────────▶ Analysis + Vi
 
 - 现有历史在新旧链路中的 checker 判定一致；差异有明确原因和回归记录。
 - 任一实验可从 manifest 找回配置、代码版本、历史哈希、原始日志和结果。
-- 论文核心表格与图可以只依据 artifact 重新生成。
-- 演示可从上传历史或配置运行走到异常图，无需手工修改中间文件。
+- 实验表格与图可以只依据 artifact 重新生成。
+- 从计划到采集、验证和异常解释无需手工改写中间文件。导入历史也可独立运行。
 - 可选模块未完成时，不影响上述主线独立交付。

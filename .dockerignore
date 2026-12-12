@@ -5,6 +5,11 @@
 .idea
 .vscode
 NEXT_SESSION_HANDOFF.md
+.local
+.env.local
+.env.*.local
+**/.env.local
+**/.env.*.local
 
 # Build outputs
 target
@@ -16,6 +21,8 @@ frontend/dist
 # Runtime outputs
 current
 result
+perf.json
+download.zip
 *.log
 
 # Python caches and virtual environments

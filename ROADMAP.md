@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 代码核对：2026-12-09，阶段 3 的图契约与 Web 演示，基于阶段 2 提交 `1edfa0f`。
+> 2026-12-12 对照 `6ee7c78` 与工作区核对了负载生成、采集、检查、归档和实验分析。验证范围见[已记录验证状态](#23-已记录验证状态)，旧阶段编号只用于定位历史记录。
 >
 > 本文只维护当前代码事实、配置与运行、已知风险和执行入口。目标态设计在 [docs/plans/](docs/plans/README.md)，完整单人路线在 [11-roadmap](docs/plans/11-roadmap.md)；规划内容不得当作已实现能力。
 
@@ -45,7 +45,7 @@ Vue：Configuration / RunList / RunView / BugList / BugView
 | `src/test/java/` | SI/SER 算法、主流程、Elle 适配、统一结果、回归套件、结果归档与历史 round-trip | `TestSIVerifier`、`TestSERVerifier`、`MainTest`、`ElleTest`、`CheckerRunnerTest`、`RegressionSuiteTest`、`RuntimeDataSerializerTest`、`HistoryFingerprintTest` |
 | `backend/test_main.py`、`backend/test_graph_view.py` | 后端存储、运行隔离、归档读写及 DOT 契约回归 | 使用临时目录，禁止真实 worker 启动 |
 | `benchmarks/regression/` | 回归历史和用例清单，逐条声明 checker、隔离级别、预期 verdict 与依赖 | `regression.RegressionSuite` |
-| `scripts/experiments/` | Docker 同预算 SI 实验、离线分析及 PolySI 历史归约 | [实验归档](docs/run-si-experiment.md) · [历史归约](docs/run-history-reduction.md) |
+| `scripts/experiments/` | Docker 同预算 SI 实验、离线分析及 PolySI 历史归约 | [实验归档](docs/guides/run-si-experiment.md) · [历史归约](docs/guides/run-history-reduction.md) |
 | `examples/histories/` | SI、SER、TCC 原始历史样例 | 预期结论已在回归用例中实际验证 |
 | `scripts/standalone/` | MySQL、PostgreSQL 本地 Compose | 对应 compose 文件 |
 | `third_party/` | Viper、MonoSAT、Elle CLI 等资产 | 不手改 |
@@ -147,6 +147,10 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-12，归档下载回归。前端锁定依赖安装和生产构建通过。Chromium 固定响应测试 2 项通过，另用已有本地应用镜像运行 3 项真实上传测试，核对成功、拒绝、失败三类运行的源字节、SHA-256 与归档内容，并比对原始 DOT、运行包和反例包。本次未重新构建本地镜像。
+
+2026-12-12，离线核对。`benchmarks/regression/` 有 9 份用例清单、14 条检查，覆盖 6 个 checker 实现，这是清单计数。本次运行实验与归约测试 11 项、后端隔离测试 29 项、前端图逻辑测试 2 项，均通过。历史 SI 归档的 18 条测量通过输入、限额及预期核验，从副本离线重建的 7 个分析文件与原件逐字节一致。该归档有镜像 ID，但 `image_revision` 为 `unknown`，不能归为当前提交的实跑结果。本次离线核对未重跑 Java 全量测试、原生库、外部 checker 或活库。Docker 浏览器测试范围见上文。
+
 2026-12-09，阶段 3 Web 演示。当前检出的 Docker 应用镜像及 Node 24 生产构建通过，后端 29 项、图展示逻辑 2 项回归通过。浏览器上传同仓库的 SI 正反例和一行非法历史，分别得到 `accept`、`reject` 和 `Failed`。两份有效历史的原始字节与 run manifest 的 SHA-256 一致，独立下载的 DOT 与 run ZIP、bug ZIP 完全相同。实测反例环含 9 个事务和 9 条边，展开推导后显示 18 个事务和 21 条边，PNG 与 TikZ 导出已核对。合成的无标记图含 160 个事务和 280 条边，手动开启网格预览用时约 0.43 秒（单次本机浏览器观测）。非法 DOT 显示解析失败说明并保留原件下载。其他 checker 和活库沿用阶段 2 的验证记录。
 
 2026-12-09，阶段 2 同预算对照。PolySI、SMT_SI、Viper 对两个 SI 历史各重复三次，18 项全部符合预期。每项均核实 1 CPU 配额、2 GiB 内存、零 swap 和 240 秒限额。Docker 定向验证了超时、OOM、遗留容器清理和续跑。离线重建的 CSV、SVG 与 Markdown 逐字节一致。
@@ -175,6 +179,14 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 3. 当前风险
 
+### 负载与实验的边界
+
+- `GeneralGenerator` 共享采样器，按线程抵达次序为每个键分配递增正值。写值每键唯一，但配置不能重建原计划，`hotspot` 内部还有独立随机源。`TpccGenerator.generate()` 返回 `null`。
+- 普通 text 导出保持会话内事务和操作顺序。加载时按首次出现重编号会话，跨会话复用事务号会报错。加载的普通事务已标记成功，`DBClient` 只执行未成功事务。导入分支绕过采集，不能直接驱动数据库重放。
+- 生成路径在内存中回填读值。`Collector` 移除未提交事务并加入初始写，未保存逐次重试记录。全通过时缺少可取回的实测历史文件。`run.json` 的首个历史指纹和去重后的 `history_hashes` 不足以还原每次采集。导入历史的 `history_source_sha256` 校验原始字节，text 的 `history_sha256` 来自重新序列化，两者允许不同。
+- `scripts/experiments/run.py` 只接受已有 text 历史、已知 `accept/reject` 预期和三个 SI 实现中的一个或多个。Java 单维 `workload.variable` 与实验 YAML 展开相互独立。`analyze.py` 保留未完成项，耗时聚合只取符合预期且限额通过的样本，横轴按用例等距排列。两份输入的结构和预期同时变化，不能单独说明规模效应。
+- `POSTGRES-SAVE` 预置 BIGINT 行，`POSTGRES` 以 INT 执行 upsert 并注入随机等待。Vue 当前列出 MYSQL、POSTGRES 和 MARIA，不能从 Java 注册名推断 Web 可选项。现有操作模型和 Viper 序列化未接通 SQL 谓词观测。
+
 ### P1：影响实验与维护
 
 - 前端 CI 在生产构建后使用 Chromium 和固定归档 API 响应，覆盖运行详情图表、反例环与完整图切换、无预览时下载原始 DOT。Docker Image CI 发布镜像后按 digest 启动独立容器，以 `npm run test:docker-web` 验证真实 FastAPI 上传、队列和 PolySI 归档。
@@ -182,24 +194,12 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 - 反例图能力按 checker 不同：PolySI 与 SMT 输出 DOT，Elle 只能输出 SVG 且需要 graphviz（缺失时自动不绘图），Viper 当前没有反例图。`counterexample_format` 如实记录，Bug 页面可打开不等于该 checker 有冲突图。
 - `chart` 与 `graph` 为避免运行时循环初始化错误而保留完整懒加载单元，体积即 ECharts/G6 运行时本身；后续优化必须同时验证 Run/Bug 路由。
 - SMT 回归与对照实验每项使用独立 JVM，以避开同进程重载原生库的问题。text 适配器保留零起始和会话内递增检查，并紧凑映射稀疏事务号。旧 SMT_SI 在稀疏正例上发生原生数组越界，两个原生 checker 的新回归均通过。
-- Web 并发运行仍竞争数据库及机器资源。独立实验 CLI 串行调度，按项验证 Docker CPU、内存与 swap 限额。论文测量宜使用空闲机器，CPU 配额允许限速但没有独占物理核心。
+- Web 并发运行仍竞争数据库及机器资源。独立实验 CLI 串行调度，按项验证 Docker CPU、内存与 swap 限额。性能测量宜使用空闲机器，CPU 配额允许限速但没有独占物理核心。
 
 ## 4. 执行路线
 
-完整任务、依赖和阶段验收只维护在 [11 · 单人实施路线图](docs/plans/11-roadmap.md)。
+开发顺序、依赖和验收只维护在 [11 · 单人实施路线图](docs/plans/11-roadmap.md)。从 [M1 可复现事务计划](docs/plans/11-roadmap.md#m1) 开始，把生成负载接入已有的同历史对比流程。平台目标及差距见 [C1–C6](docs/plans/01-vision-and-architecture.md#criteria)。
 
-| 顺序 | 目标 | 专题文档 |
-| --- | --- | --- |
-| 阶段 0 | JDK 11 基线、已知问题回归、CLI/Web 冒烟 | 本文当前风险 |
-| 阶段 1 | 回归历史、统一 checker 结果与 run manifest | 02、06、10 |
-| 阶段 2 | 参数矩阵、公平性能对比、可重建图表 | 03、09、10 |
-| 阶段 3 | 图数据契约、异常解释与演示闭环 | 08 |
-| 阶段 4 | 论文、干净环境复现与答辩交付 | 11 |
-
-**阶段 2 已实现 SI 正反例的同预算 YAML 对照及离线报告。** 当前矩阵按导入历史、checker 和重复编号展开。参见 [实验运行指南](docs/run-si-experiment.md)。后续按课题需求扩展负载参数和代表性历史。
-
-阶段 3 的本地入口见 [Docker 启动](README.md#run-this-checkout-with-docker) 和 [SI 演示](docs/use-cases.md#demonstrate-si-with-uploaded-histories)。演示使用上传历史，覆盖接受、拒绝和非法历史导致的运行失败。
-
-主线后的离线历史归约支持带初始事务和唯一写值的文本历史。它保留 PolySI 的 SI 反例环，并在独立容器中复核最终历史。 [运行指南](docs/run-history-reduction.md)
+已可使用的入口包括 [Docker 启动](README.md#run-this-checkout-with-docker)、[历史上传与解释](docs/guides/use-cases.md#demonstrate-si-with-uploaded-histories)、[导入历史 SI 对比](docs/guides/run-si-experiment.md)和 [PolySI 离线历史归约](docs/guides/run-history-reduction.md)。归约要求最终仍有 checker 标记的有向环，允许具体事务和边发生变化，尚不提供数据库重放。
 
 修改目录、入口、配置键、API、结果字段或测试命令后，同步更新本文及直接消费者；阶段性流水账和长期设计细节不要写入本文件。

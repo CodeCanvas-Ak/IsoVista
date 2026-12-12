@@ -9,6 +9,8 @@ IsoVista is a black-box database isolation checking system. It generates or load
 - Collect histories through JDBC collectors for MySQL, PostgreSQL, MariaDB, and H2.
 - Upload existing histories, inspect dependency graphs, and download bug artifacts.
 - Monitor runtime information and checker stage profiles through the Web UI.
+- Compare SI checkers on archived histories under shared Docker resource limits and rebuild reports offline.
+- Reduce supported PolySI counterexamples and independently recheck the resulting dependency cycle.
 
 Feature support depends on the selected history model and external runtime. See [ROADMAP.md](ROADMAP.md) for exact registration names, current limitations, and verification status.
 
@@ -23,7 +25,7 @@ docker build -t isovista:local .
 docker run --name isovista-demo --rm -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:8000:8000 isovista:local
 ```
 
-Run these commands from the repository root. The Web UI listens at `http://127.0.0.1:8080` and the backend at `http://127.0.0.1:8000`. The demo uses packaged histories and needs no running database. [Local SI demo](docs/use-cases.md#demonstrate-si-with-uploaded-histories)
+Run these commands from the repository root. The Web UI listens at `http://127.0.0.1:8080` and the backend at `http://127.0.0.1:8000`. The demo uses packaged histories and needs no running database. [Local SI demo](docs/guides/use-cases.md#demonstrate-si-with-uploaded-histories)
 
 Download the ZIP archives before stopping the demo with `docker stop isovista-demo`. Docker removes the demo container and its local results after it stops.
 
@@ -68,12 +70,13 @@ IsoVista can load Jepsen/Elle-style list-append histories. See the [Jepsen histo
 
 ## Usage and extension guides
 
-- [Reproduce the SI checker comparison](docs/run-si-experiment.md). Run a Docker-budgeted YAML experiment and regenerate the figures from its archive.
-- Shorten a PolySI counterexample while retaining a verified cycle. [Offline history reduction](docs/run-history-reduction.md)
+- Find the guide or design document you need. [Documentation index](docs/README.md)
+- [Reproduce the SI checker comparison](docs/guides/run-si-experiment.md). Run a Docker-budgeted YAML experiment and regenerate the figures from its archive.
+- Shorten a PolySI counterexample while retaining a verified cycle. [Offline history reduction](docs/guides/run-history-reduction.md)
 - [Contributing guide](CONTRIBUTING.md): development workflow, change expectations, and pull-request checklist.
-- Walk through the SI demo, checker comparisons, and generated workloads. [Use cases](docs/use-cases.md)
-- [How to check a new database](docs/how-to-check-a-new-database.md): current collector extension steps.
-- [How to implement a new checker](docs/how-to-implement-a-new-checker.md): current checker contract and registration.
+- Walk through the SI demo, checker comparisons, and generated workloads. [Use cases](docs/guides/use-cases.md)
+- [How to check a new database](docs/development/how-to-check-a-new-database.md): current collector extension steps.
+- [How to implement a new checker](docs/development/how-to-implement-a-new-checker.md): current checker contract and registration.
 - [Target-state designs](docs/plans/README.md): proposed designs, not implemented features.
 - [Single-person implementation roadmap](docs/plans/11-roadmap.md): prioritized stages and acceptance criteria.
 

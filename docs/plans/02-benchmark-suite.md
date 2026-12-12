@@ -6,9 +6,9 @@
 
 - **回归历史**：固定历史、来源、适用 checker 和预期结论，用于防止正确性回归。
 - **Benchmark 模板**：描述事务结构、初始数据和参数空间，用于生成可复现实验输入。
-- **负载实例**：由 benchmark、参数和 seed 唯一确定，供不同 checker 共享。
+- **负载实例**：由模板版本、已解析参数、生成器版本与派生种子确定，供执行器重放。比较 checker 时共享同一次执行的历史。
 
-当前优先建设回归历史，不先铺大型 TPC 套件。现有 `examples/histories/` 是原始样例来源，但缺少统一元数据，不能直接视为完整回归集。
+固定回归已在 `benchmarks/regression/` 按用例管理。新增生成模板沿用独立清单，和 `examples/histories/` 原始样例分开。
 
 ## 2. 目录与最小文件
 
@@ -75,27 +75,29 @@ params:
   read_ratio: {type: float, default: 0.5, min: 0, max: 1}
   key_space: {type: int, default: 100, min: 1}
   distribution: {type: enum, default: uniform, values: [uniform, zipf, hotspot]}
-  seed: {type: int, default: 0}
+seed: {type: int, default: 0}
+assumptions: {unique_writes: true, initial_value: 0}
 compatible_models: [kv-rw]
+compatible_checkers: [PolySI, SMT_SI, Viper]
 ```
 
-模板只定义生成所需信息，不保存数据库密码、机器路径或某次运行结果。参数名称与 03 对齐，批量扫描由 10 处理。
+模板还要声明来源、版本、操作覆盖、异常模式和参考用例。上例的写值假设适用于当前三方 SI 组合。未来要支持重复写值，需另行验证兼容的输入模型和 checker。模板不保存数据库密码、机器路径或某次运行结果。参数名称与 03 对齐，批量扫描由 10 处理。
 
 ## 5. 负载实例与复现
 
 负载实例身份由以下内容计算：
 
 ```text
-instance_id = hash(benchmark id + schema version + resolved params + seed)
+instance_id = hash(规范编码的模板 ID、模板及生成器版本、计划格式版本、已解析生成参数、派生种子)
 ```
 
 - 同一实例必须生成相同的事务计划，并保存解析后的参数和哈希。
 - 真实数据库的调度、重试和耗时允许不同，因此执行 trace 不参与负载实例 ID。
 - 对比 checker 时直接共享已保存的历史文件，避免“参数相同但输入不同”。
 
-## 6. 扩展顺序
+## 6. 各类输入的准入条件
 
-1. **KV 回归集**：迁移并核验 `examples/histories/` 中的 SI、SER、TCC 样例，补充最小 accept/reject 对例。
+1. **KV 回归集**保留已核验的 SI、SER、TCC 正反例，新增用例须声明预期与来源。
 2. **KV 模板**：先规范现有 rw-register，再按实验问题加入 list-append、smallbank 或 YCSB 风格模板。
 3. **定向异常集**：为 write skew、lost update 等场景建立小而明确的用例，不追求事务规模。
 4. **SQL 模板**：只有在 04 能记录谓词语义、06 有兼容 checker 后，才加入 TPC-C 或 phantom 场景。
