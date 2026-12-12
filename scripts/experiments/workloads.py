@@ -34,7 +34,13 @@ def select(name, override=None):
     source = ROOT / instance["input"]
     if not source.is_file() or not source.resolve().is_relative_to(ROOT):
         raise ValueError("Expected an input from this checkout")
-    if mode == "execute":
+    if name == "smallbank":
+        plan = json.loads(source.read_bytes())
+        if (mode != "execute" or plan.get("template") != "smallbank/v1"
+                or spec["initial_state"] != "preloaded_balances_zero_versions"
+                or set(spec["operations"]) != {"read", "write"}):
+            raise ValueError("Expected a SmallBank balance plan")
+    elif mode == "execute":
         plan = json.loads(source.read_bytes())
         operations = [op for session in plan["sessions"] for txn in session["transactions"]
                       for op in txn["operations"]]
@@ -49,6 +55,24 @@ def select(name, override=None):
     elif source.suffix != ".edn" or set(spec["operations"]) != {"read", "append"}:
         raise ValueError("Expected an EDN list-append history")
     return path, spec, entries[0], source
+
+
+def check_bank_default(directory):
+    capture = json.loads((directory / "capture.json").read_bytes())
+    ledger = capture["smallbank"]
+    outcomes = {str(i): "aborted" if i == 6 else "committed" for i in range(1, 10)}
+    rows = ledger["final_rows"]
+    with (directory / "trace.jsonl").open(encoding="utf-8") as stream:
+        attempts = [e for e in map(json.loads, stream) if e.get("txn_id") == 6 and e["record_type"] == "transaction"]
+    if (capture["outcomes"] != outcomes or capture["committed"] != 8
+            or not attempts or attempts[-1].get("error_type") != "InsufficientSavings"
+            or attempts[-1].get("status") != "aborted"
+            or set(ledger["committed"]) != set(outcomes) - {"6"}
+            or ledger["committed"]["7"]["penalty_cents"] != 100
+            or ledger["committed"]["5"]["balance_cents"] != 0
+            or ledger["expected_total_cents"] != 3700 or ledger["actual_total_cents"] != 3700
+            or [rows[str(i)]["cents"] for i in range(1, 7)] != [0, 0, 1000, 2900, 1000, -1200]):
+        raise ValueError("SmallBank default failed business reconciliation")
 
 
 def execute(name, override, image, output):
@@ -86,6 +110,8 @@ def execute(name, override, image, output):
                    and captures[0]["history_sha256"] == record["history_sha256"])
     else:
         matched = record["history_source_sha256"] == digest
+    if name == "smallbank":
+        check_bank_default(output / "run_default/captures/capture-1")
     checks = record["checker_results"]
     if (not matched or record["status"] != "completed" or len(checks) != 1
             or checks[0]["checker"] != checker["checker"] or checks[0]["isolation"] != checker["config"]

@@ -1,0 +1,51 @@
+package generator;
+
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonToken;
+import generator.general.TransactionPlan;
+import generator.smallbank.SmallBankPlan;
+import history.History;
+import util.HistoryFingerprint;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Properties;
+
+/** An immutable input shared by offline inspection, archiving and JDBC replay. */
+public interface ExecutionPlan {
+    History<Long, Long> newHistory();
+    void applyTo(Properties config);
+    String instanceId();
+    int historyIndex();
+    Long seed();
+    byte[] bytes() throws IOException;
+
+    default String save(Path path) throws IOException {
+        byte[] bytes = bytes();
+        Files.write(path, bytes, StandardOpenOption.CREATE_NEW);
+        return HistoryFingerprint.sha256(bytes);
+    }
+
+    static ExecutionPlan load(Path path, String expectedHash) throws IOException {
+        byte[] bytes = Files.readAllBytes(path);
+        if (expectedHash != null && !HistoryFingerprint.sha256(bytes).equalsIgnoreCase(expectedHash)) {
+            throw new IOException("Plan SHA-256 mismatch: " + path);
+        }
+        // Inspect only the template. Large register plans should never require a second JSON tree.
+        try (var parser = new JsonFactory().createParser(bytes)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) throw new IOException("Expected a plan object");
+            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                String name = parser.currentName();
+                parser.nextToken();
+                if ("template".equals(name)) {
+                    if (SmallBankPlan.TEMPLATE.equals(parser.getValueAsString())) return SmallBankPlan.parse(bytes);
+                    break;
+                }
+                parser.skipChildren();
+            }
+        }
+        return TransactionPlan.parse(bytes);
+    }
+}

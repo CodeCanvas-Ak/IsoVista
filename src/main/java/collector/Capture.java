@@ -42,8 +42,10 @@ public final class Capture implements AutoCloseable {
         summary.put("plan_sha256", planHash);
         summary.put("db_type", config.getProperty(Config.DB_TYPE));
         summary.put("requested_isolation", config.getProperty(Config.DB_ISOLATION));
-        summary.put("initial_state", "POSTGRES".equalsIgnoreCase(config.getProperty(Config.DB_TYPE))
-                ? "empty_missing_zero" : "preloaded_zero");
+        String initial = "POSTGRES".equalsIgnoreCase(config.getProperty(Config.DB_TYPE))
+                ? "empty_missing_zero" : "preloaded_zero";
+        summary.put("initial_state", "smallbank".equals(config.getProperty(Config.WORKLOAD_TYPE))
+                ? "preloaded_balances_zero_versions" : initial);
         summary.put("trace_enabled", record);
         for (long txn : pending.getTransactions().keySet()) outcomes.put(txn, "not_started");
         summary.put("planned", outcomes.size());
@@ -57,6 +59,10 @@ public final class Capture implements AutoCloseable {
             schedule = null;
         }
         trace = record ? Files.newBufferedWriter(directory.resolve("trace.jsonl"), StandardOpenOption.CREATE_NEW) : null;
+    }
+
+    void bankReport(Map<String, Object> report) {
+        summary.put("smallbank", report);
     }
 
     long now() { return System.nanoTime() - origin; }
@@ -99,8 +105,13 @@ public final class Capture implements AutoCloseable {
     }
 
     void operation(Transaction<Long, Long> txn, int attempt, Operation<Long, Long> op, long start, int rows) {
+        operation(txn, attempt, op, start, rows, null);
+    }
+
+    void operation(Transaction<Long, Long> txn, int attempt, Operation<Long, Long> op, long start, int rows, Long cents) {
         if (trace != null) {
             var entry = base(txn, attempt, "operation", start);
+            if (cents != null) entry.put("cents", cents);
             entry.put("op_id", op.getId() + 1);
             entry.put("type", op.getType().name().toLowerCase(Locale.ROOT));
             entry.put("key", op.getKey());

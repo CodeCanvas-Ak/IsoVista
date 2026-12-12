@@ -1,0 +1,20 @@
+{
+  "template": "smallbank/v1",
+  "accounts": 3,
+  "initialCents": 1000,
+  "sessions": [
+    [
+      {"type": "BALANCE", "account": 1},
+      {"type": "DEPOSIT_CHECKING", "account": 1, "cents": 250},
+      {"type": "TRANSACT_SAVINGS", "account": 1, "cents": -250},
+      {"type": "AMALGAMATE", "account": 1, "target": 2},
+      {"type": "BALANCE", "account": 1}
+    ],
+    [
+      {"type": "TRANSACT_SAVINGS", "account": 3, "cents": -1001},
+      {"type": "WRITE_CHECK", "account": 3, "cents": 2100},
+      {"type": "WRITE_CHECK", "account": 2, "cents": 100},
+      {"type": "BALANCE", "account": 2}
+    ]
+  ]
+}

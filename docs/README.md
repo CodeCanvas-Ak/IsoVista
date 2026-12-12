@@ -6,7 +6,7 @@
 
 | Task | Guide |
 | --- | --- |
-| Try register, list-append or blind-write examples | [Run a workload default](guides/workload-defaults.md) |
+| Try register, list-append, blind-write, YCSB or SmallBank examples | [Run a workload default](guides/workload-defaults.md) |
 | Save, validate or execute a register workload | [Transaction plans](guides/transaction-plans.md) |
 | Record actual reads, transaction attempts and controlled interleavings | [Capture a register workload](guides/capture-registers.md) |
 | Upload a history, inspect a conflict or download the evidence | [Web walkthrough](guides/use-cases.md) |

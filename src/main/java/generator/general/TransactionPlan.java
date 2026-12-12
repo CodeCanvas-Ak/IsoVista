@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import generator.ExecutionPlan;
 import history.History;
 import history.Operation;
 import util.HistoryFingerprint;
@@ -11,14 +12,14 @@ import util.HistoryFingerprint;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Properties;
 
 /** A plan owns its wire data. JDBC receives a fresh, mutable History on every call. */
-public final class TransactionPlan {
+public final class TransactionPlan implements ExecutionPlan {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);
@@ -123,17 +124,18 @@ public final class TransactionPlan {
         return (JSON.writeValueAsString(data) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
-    public String save(Path path) throws IOException {
-        byte[] bytes = bytes();
-        Files.write(path, bytes, StandardOpenOption.CREATE_NEW);
-        return HistoryFingerprint.sha256(bytes);
-    }
+    public void applyTo(Properties config) { data.parameters.applyTo(config); }
+    public Long seed() { return data.parameters.getSeed(); }
 
     public static TransactionPlan load(Path path, String expectedHash) throws IOException {
         byte[] bytes = Files.readAllBytes(path);
         if (expectedHash != null && !HistoryFingerprint.sha256(bytes).equalsIgnoreCase(expectedHash)) {
             throw new IOException("Plan SHA-256 mismatch: " + path);
         }
+        return parse(bytes);
+    }
+
+    public static TransactionPlan parse(byte[] bytes) throws IOException {
         var plan = new TransactionPlan(JSON.readValue(bytes, Document.class));
         plan.validate();
         // Reject coercions, duplicate fields, explicit null read values and noncanonical encodings.

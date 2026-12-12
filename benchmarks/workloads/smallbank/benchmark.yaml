@@ -1,0 +1,16 @@
+version: 1
+id: smallbank
+model: kv-rw
+format: text
+operations: [read, write]
+initial_state: preloaded_balances_zero_versions
+capabilities: [execute, import]
+coverage: Five SmallBank transactions on paired savings and checking registers. Fixed customer IDs, integer cents, no SQL predicates.
+reference: https://www.vldb.org/pvldb/vol14/p2141-vandevoort.pdf
+source: benchmarks/workloads/smallbank/plan.json
+default:
+  mode: execute
+  input: benchmarks/workloads/smallbank/plan.json
+  checker: POLYSI_SERIALIZABLE
+  expected: unknown
+incompatible: ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY

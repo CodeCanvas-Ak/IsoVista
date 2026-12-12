@@ -6,9 +6,10 @@ import checker.result.CheckerRunner;
 import collector.Collector;
 import collector.Capture;
 import config.Config;
+import generator.ExecutionPlan;
 import generator.general.GeneralGenerator;
 import generator.general.PlanBatch;
-import generator.general.TransactionPlan;
+import generator.smallbank.SmallBankPlan;
 import history.History;
 import history.serializer.HistorySerializer;
 import lombok.SneakyThrows;
@@ -83,7 +84,7 @@ public class Main implements Callable<Integer> {
             throw new IllegalArgumentException("Use CONFIG, --save-plans DIR CONFIG, --load-plan FILE or --execute-plan FILE CONFIG");
         }
         if (loadPlan != null) {
-            var plan = TransactionPlan.load(loadPlan, expectedHash);
+            var plan = ExecutionPlan.load(loadPlan, expectedHash);
             var pending = plan.newHistory();
             System.out.printf(Locale.ROOT, "plan_sha256=%s sessions=%d pending_transactions=%d operations=%d%n",
                     HistoryFingerprint.sha256(plan.bytes()), pending.getSessions().size(),
@@ -103,12 +104,16 @@ public class Main implements Callable<Integer> {
         }
         if (collectOnly) config.remove(Config.CHECKER_ISOLATION);
         if (executePlan != null) {
-            var plan = TransactionPlan.load(executePlan, expectedHash);
+            var plan = ExecutionPlan.load(executePlan, expectedHash);
             if (Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION))
                     || !"text".equals(readHistoryType(config))) {
                 throw new IllegalArgumentException("Plan execution requires workload.skipgeneration=false and history.type=text");
             }
-            plan.parameters().applyTo(config);
+            plan.applyTo(config);
+            if (plan instanceof SmallBankPlan && (!Set.of("H2", "POSTGRES-SAVE").contains(
+                    config.getProperty(Config.DB_TYPE, "").toUpperCase(Locale.ROOT)) || noTrace || schedule != null)) {
+                throw new IllegalArgumentException("SmallBank requires H2 or POSTGRES-SAVE with trace and free execution");
+            }
             config.setProperty(Config.WORKLOAD_HISTORY, "1");
             config.setProperty(Config.WORKLOAD_VARIABLE, "");
             run(config, plan);
@@ -131,7 +136,7 @@ public class Main implements Callable<Integer> {
     }
 
     @SneakyThrows
-    private void run(Properties config, TransactionPlan replay) {
+    private void run(Properties config, ExecutionPlan replay) {
         var log = LoggerFactory.getLogger(Main.class);
         log.info("DBTest start");
         var startedAt = java.time.Instant.now();
@@ -169,7 +174,7 @@ public class Main implements Callable<Integer> {
     private void runPrepared(Properties config, java.time.Instant startedAt,
                              Class<? extends Collector> collector,
                              Path currentDirectory,
-                             TransactionPlan replay) {
+                             ExecutionPlan replay) {
         var log = LoggerFactory.getLogger(Main.class);
         var isolationStr = config.getProperty(Config.CHECKER_ISOLATION);
         List<Triple<Class<? extends Checker>, IsolationLevel, String>> checkerIsoList = new ArrayList<>();
@@ -257,6 +262,7 @@ public class Main implements Callable<Integer> {
                         var instance = collector.getDeclaredConstructor(Properties.class).newInstance(pointConfig);
                         try {
                             instance.setCapture(capture);
+                            if (plan instanceof SmallBankPlan) instance.setBank((SmallBankPlan) plan);
                             history = instance.collect(pending);
                         } finally {
                             instance.close();

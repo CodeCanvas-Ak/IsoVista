@@ -37,29 +37,45 @@ public abstract class DBClient implements AutoCloseable {
         execSession(session, isolationLevel, null);
     }
 
-    @SneakyThrows
     void execSession(Session<Long, Long> session, IsolationLevel isolationLevel, Capture capture) {
+        execSession(session, isolationLevel, capture, null);
+    }
+
+    @SneakyThrows
+    void execSession(Session<Long, Long> session, IsolationLevel isolationLevel, Capture capture, SmallBankLedger bank) {
         connection.setAutoCommit(false);
         connection.setTransactionIsolation(isolationLevel.getConstant());
         if (capture != null) capture.session(session.getId(), connection, maxRestartTimes);
 
-        try (var read = connection.prepareStatement("SELECT val FROM " + table + " WHERE var=?");
-             var write = connection.prepareStatement(writeSql())) {
+        String select = bank == null ? "SELECT val FROM " + table + " WHERE var=?"
+                : "SELECT val, cents FROM " + table + " WHERE var=? FOR UPDATE";
+        String update = bank == null ? writeSql() : "UPDATE " + table + " SET val=?, cents=? WHERE var=?";
+        try (var read = connection.prepareStatement(select);
+             var write = connection.prepareStatement(update)) {
             for (var transaction : session.getTransactions()) {
                 for (int attempt = 0; !transaction.isSuccess() && attempt < maxRestartTimes; attempt++) {
                     for (var op : transaction.getOps()) {
                         if (op.getType() == Operation.Type.READ) op.setValue(null);
                     }
+                    var business = bank == null ? null : bank.start(transaction);
                     boolean committing = false;
                     long started = capture == null ? 0 : capture.now();
                     if (capture != null) capture.begin(transaction, attempt);
                     try {
                         for (var op : transaction.getOps()) {
+                            Long cents = null;
+                            if (business != null && op.getType() == Operation.Type.WRITE) cents = business.write(op.getId());
                             if (capture != null) capture.before(transaction, attempt, op);
                             long start = capture == null ? 0 : capture.now();
                             int affected;
                             if (op.getType() == Operation.Type.WRITE) {
-                                bindWrite(write, op);
+                                if (business == null) {
+                                    bindWrite(write, op);
+                                } else {
+                                    write.setLong(1, op.getValue());
+                                    write.setLong(2, cents);
+                                    write.setLong(3, op.getKey());
+                                }
                                 affected = write.executeUpdate();
                                 if (affected != 1) throw new SQLException("Unexpected register update count");
                             } else {
@@ -68,11 +84,16 @@ public abstract class DBClient implements AutoCloseable {
                                     affected = rows.next() ? 1 : 0;
                                     op.setValue(affected == 1 ? rows.getLong(1) : missingValue(op.getKey()));
                                     if (affected == 1 && rows.wasNull()) throw new SQLException("Null register value");
+                                    if (business != null) {
+                                        cents = rows.getLong(2);
+                                        business.read(cents);
+                                    }
                                 }
                             }
-                            if (capture != null) capture.operation(transaction, attempt, op, start, affected);
+                            if (capture != null) capture.operation(transaction, attempt, op, start, affected, cents);
                             afterOperation();
                         }
+                        if (business != null) business.beforeCommit();
                         if (capture != null) capture.boundary(transaction, attempt, "commit_request");
                         committing = true;
                         connection.commit();
@@ -93,16 +114,18 @@ public abstract class DBClient implements AutoCloseable {
                             capture.rollback(transaction, attempt, rollbackStart);
                             capture.finish(transaction, attempt, started, unknown ? "commit_unknown" : "aborted", e);
                         }
+                        if (e instanceof SmallBankLedger.InsufficientSavings) break;
                         if (!retryable) throw e;
                         continue;
                     }
                     // A trace write failure after commit must never trigger a second execution.
                     transaction.setSuccess(true);
+                    if (business != null) business.committed();
                     if (capture != null) capture.finish(transaction, attempt, started, "committed", null);
                     log.trace("transaction {} success", transaction.getId());
                 }
                 if (!transaction.isSuccess()) {
-                    log.warn("transaction {} aborted after {} attempts", transaction.getId(), maxRestartTimes);
+                    log.warn("transaction {} aborted", transaction.getId());
                 }
             }
         }

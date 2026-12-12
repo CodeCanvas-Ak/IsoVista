@@ -2,6 +2,7 @@ package generator.general;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
+import generator.ExecutionPlan;
 import lombok.Getter;
 
 import java.io.IOException;
@@ -77,17 +78,17 @@ public final class PlanBatch {
         }
     }
 
-    public static String filename(int point, TransactionPlan plan) {
+    public static String filename(int point, ExecutionPlan plan) {
         return "point-" + (point + 1) + "-history-" + plan.historyIndex() + ".json";
     }
 
-    public static String save(Path directory, int point, TransactionPlan plan) throws IOException {
+    public static String save(Path directory, int point, ExecutionPlan plan) throws IOException {
         Files.createDirectories(directory);
         String file = filename(point, plan);
         var entry = new LinkedHashMap<String, Object>();
         entry.put("file", file);
         entry.put("instance_id", plan.instanceId());
-        entry.put("seed", plan.parameters().getSeed());
+        if (plan.seed() != null) entry.put("seed", plan.seed());
         entry.put("history_index", plan.historyIndex());
         entry.put("plan_sha256", plan.save(directory.resolve(file)));
         String line = JSON.writeValueAsString(entry) + "\n";

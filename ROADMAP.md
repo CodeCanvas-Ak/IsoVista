@@ -1,13 +1,13 @@
 # IsoVista 代码地图
 
-> 2026-12-12 · 基于 `a0e039a` 核对 M5 的 Checker 登记、SER 对照和三个负载默认实例。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-12 · 基于 `52c205d` 和 M5.5 工作区核对 Checker 登记、SER 对照和五种负载默认实例。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
 ### 1.1 数据流
 
 ```text
-生成    GeneralGenerator → TransactionPlan → JDBC Collector → 实测历史 ─┐
+计划    GeneralGenerator → TransactionPlan 或 SmallBankPlan 显式输入 → JDBC Collector → 实测历史 ─┐
 导入    text / Elle → 原始文件快照 → Loader → 历史 ──┴→ CheckerRunner → 结果、反例与运行归档
 
 Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索引 → Vue
@@ -29,7 +29,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 
 ### 1.3 Java 主流程
 
-[事务计划指南](docs/guides/transaction-plans.md)提供可执行样例。CLI 的 `--save-plans DIR CONFIG` 离线生成，`--load-plan FILE` 只读重载，`--execute-plan FILE CONFIG` 采集并检查单份计划。后两者可加 `--sha256 HASH`。自动生成与执行重载文件都会在采集前写入 `plans/point-N-history-I.json` 和 `plans/manifest.jsonl`，随运行归档。清单包含 `instance_id`、种子、历史序号和 `plan_sha256`。未指定种子时整批选取一次。FastAPI 可透传字符串 `workload_seed`，Vue 默认省略。文件操作仅限 CLI。
+[事务计划指南](docs/guides/transaction-plans.md)提供可执行样例。CLI 的 `--save-plans DIR CONFIG` 离线生成，`--load-plan FILE` 只读重载，`--execute-plan FILE CONFIG` 采集并检查单份计划。后两者可加 `--sha256 HASH`，也支持[显式 SmallBank 计划](docs/guides/workload-defaults.md#smallbank-transactions)。SmallBank 不含种子，仅支持 H2 和 POSTGRES-SAVE，要求开启 trace 且不指定调度。[业务对账](src/main/java/collector/SmallBankLedger.java)写入 `capture.json.smallbank`，操作事件的 `cents` 为余额，`value` 为写版本。FastAPI 和 Vue 保留原有通用负载流程。自动生成与执行重载文件都会在采集前写入 `plans/point-N-history-I.json` 和 `plans/manifest.jsonl`，随运行归档。清单包含 `instance_id`、种子、历史序号和 `plan_sha256`。生成计划未指定种子时整批选取一次。FastAPI 可透传字符串 `workload_seed`，Vue 默认省略。文件操作仅限 CLI。
 
 [采集指南](docs/guides/capture-registers.md)介绍 `--collect-only`、`--no-trace` 和与 `--execute-plan` 配套的 `--schedule FILE`。每次采集在检查前写入 `captures/capture-N/`，包含 `capture.json`、`history.txt` 和默认开启的 `trace.jsonl`。归档的 `run.json.captures` 按执行顺序逐次引用文件和哈希，重复历史也各占一项。只采集时 `run.json.status=collected`，没有 checker 判定。FastAPI 继续读取 `metadata.json`，Vue 对空结果显示无检查详情。
 
@@ -59,7 +59,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | 分组 | 当前键 |
 | --- | --- |
 | 数据库 | `db.url`、`db.username`、`db.password`、`db.type`、`db.isolation` |
-| 负载 | `workload.type`（生成支持 general、ycsb，后者每事务一次操作）、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
+| 负载 | `workload.type`（生成支持 general、ycsb，后者每事务一次操作，smallbank 仅重载）、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
 | 已有历史 | `history.path`、`history.type`（`text` 或 `elle`） |
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |
@@ -85,7 +85,7 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 **局部快测**　按改动选择一项或一组。Maven 可直接替换测试类名。
 
 ```bash
-mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest test
+mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest test
 python -m unittest backend.test_main backend.test_graph_view
 python -B -m unittest discover -s scripts/experiments
 node --test frontend/src/features/bugs/graphPresentation.test.js
@@ -109,7 +109,7 @@ docker build -f scripts/standalone/test-env.Dockerfile -t isovista-test-env:loca
 docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace isovista-test-env:local mvn -B clean test
 ```
 
-**负载与对照**　[默认实例](docs/guides/workload-defaults.md)支持寄存器、list-append、blind-write 和 YCSB 点读写。v1 导入 text 做 [SI](benchmarks/experiments/si-comparison.yaml) 或 [SER](benchmarks/experiments/ser-comparison.yaml) 对照，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。用 `python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml` 离线预览多维组合和串行预算，指定 `--output` 后生成计划并执行。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析。FastAPI 原样传递 `checker.isolation`，Vue 增加 PolySER 选项并限制输入为 text。实验脚本版本变更后需切回原版续跑旧实验。
+**负载与对照**　[默认实例](docs/guides/workload-defaults.md)支持寄存器、list-append、blind-write、YCSB 点读写和 SmallBank。v1 导入 text 做 [SI](benchmarks/experiments/si-comparison.yaml) 或 [SER](benchmarks/experiments/ser-comparison.yaml) 对照，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。用 `python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml` 离线预览多维组合和串行预算，指定 `--output` 后生成计划并执行。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析。FastAPI 原样传递 `checker.isolation`，Vue 增加 PolySER 选项并限制输入为 text。实验脚本版本变更后需切回原版续跑旧实验。
 
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
@@ -117,7 +117,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
-| M5.4，2026-12-12 | YCSB 子集固定计划在 H2 实测 24 笔提交，PolySI 返回 accept。预期未知 |
+| M5.5，2026-12-12 | JDK 11 全量 101 项、固定回归 16 条零跳过，脚本 26 项通过。五种默认例均运行，分别拒绝不兼容选择。SmallBank 在 H2 2.2.222、PostgreSQL 16.16 各 8 笔提交、1 笔余额不足回滚，最终 3700 分。PolySER 与离线 SMT_SER 均返回 accept，预期未知。YCSB 两份历史由 SMT_SI 离线复核，均与 PolySI 一致。两种新负载在其他数据库未验证 |
+| M5.4，2026-12-12 | YCSB 子集固定计划在 H2 和 PostgreSQL 16.16 各实测 24 笔提交，PolySI 返回 accept。预期未知 |
 | M5，2026-12-12 | JDK 11 完整测试 97 项、固定历史 16 条均通过，零跳过。SER 同预算 12 项符合预期。打包 CLI 验证 PolySER 的反例、阶段、错误、超时和跳过。脚本 25 项、后端 29 项、前端图逻辑 2 项通过。三个负载默认例和不兼容例已验证。Docker 浏览器实测 4 项通过，含选择 PolySER、上传、归档与原始 DOT 下载 |
 | 已推送 `a0e039a` | M2、M3、M4 三笔一并推送。[CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48937520599) 和 [Docker Image CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48937520643) 通过 |
 | M4，2026-12-12 | PostgreSQL 16.16 小规模矩阵 6 份计划、12 次独立采集、108 次检查全部完成，均为未知预期。续跑保留原始证据，10 个分析文件离线重建一致。试跑副本模拟缺一项，断库只补该项。另做读比例 × 键空间 4 点扫描。实验脚本 20 项通过 |
@@ -140,4 +141,4 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 4. 执行路线
 
-下一步是 [M5 负载扩展中的 SmallBank](docs/plans/11-roadmap.md#m5)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步是 [M6 的 SQL 范围谓词](docs/plans/11-roadmap.md#m6)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

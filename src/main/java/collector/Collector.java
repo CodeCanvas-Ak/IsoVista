@@ -2,6 +2,7 @@ package collector;
 
 import config.Config;
 import history.History;
+import generator.smallbank.SmallBankPlan;
 import lombok.SneakyThrows;
 import util.SessionTasks;
 
@@ -18,6 +19,11 @@ import java.util.function.Supplier;
 
 public abstract class Collector<KeyType, ValType> {
     private Capture capture;
+    private SmallBankPlan bank;
+
+    public void setBank(SmallBankPlan plan) {
+        this.bank = plan;
+    }
 
     public void setCapture(Capture capture) {
         this.capture = capture;
@@ -52,7 +58,14 @@ public abstract class Collector<KeyType, ValType> {
     @SneakyThrows
     protected final History<Long, Long> collectRegisters(History<Long, Long> history,
                                                         Supplier<? extends DBClient> clients) {
-        createTable();
+        var ledger = bank == null ? null : new SmallBankLedger(bank);
+        if (bank == null) {
+            createTable();
+        } else {
+            if (capture == null || nKey != bank.keys()) throw new IllegalArgumentException("Invalid bank capture");
+            createRegisterTable("SCHEMA", "var BIGINT PRIMARY KEY, val BIGINT NOT NULL, cents BIGINT NOT NULL DEFAULT "
+                    + bank.initialCents());
+        }
         Set<DBClient> activeClients = ConcurrentHashMap.newKeySet();
         Runtime runtime = Runtime.getRuntime();
         Thread shutdown = new Thread(() -> cleanUpOnShutdown(activeClients), "cleanup-register-table");
@@ -72,7 +85,7 @@ public abstract class Collector<KeyType, ValType> {
                     try (var client = clients.get()) {
                         activeClients.add(client);
                         try {
-                            client.execSession(session, isolation, capture);
+                            client.execSession(session, isolation, capture, ledger);
                         } finally {
                             activeClients.remove(client);
                         }
@@ -84,6 +97,7 @@ public abstract class Collector<KeyType, ValType> {
                 });
             }
             SessionTasks.run(tasks);
+            if (ledger != null) ledger.reconcile(connection, registerTable, history, capture);
         }
 
         int attempted = history.getTransactions().size();

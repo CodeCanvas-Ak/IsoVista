@@ -2,6 +2,8 @@
 
 Run the commands from the repository root with JDK 11. A plan fixes each session's operations, including the values it will write. Database scheduling, read results and commit outcomes can differ between runs.
 
+The generator supports `general` and [single-operation YCSB](workload-defaults.md#ycsb-point-operations). [SmallBank](workload-defaults.md#smallbank-transactions) uses an explicit business plan with the same load and execution commands. Its balances depend on JDBC reads and its manifest omits the seed.
+
 ## Generate and inspect offline
 
 ```sh
