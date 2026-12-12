@@ -1,0 +1,11 @@
+{
+  "format": "range-insert-history/v1",
+  "events": [
+    {"event": "initial", "rows": [{"id": 5, "val": 51}, {"id": 10, "val": 101}, {"id": 30, "val": 301}, {"id": 35, "val": 351}], "row_count": 4, "complete": true},
+    {"event": "a_read_1", "lower": 10, "upper": 30, "rows": [{"id": 10, "val": 101}, {"id": 30, "val": 301}], "row_count": 2, "complete": true},
+    {"event": "b_insert", "inserted": {"id": 40, "val": 201}, "affected_rows": 1},
+    {"event": "b_commit"},
+    {"event": "a_read_2", "lower": 10, "upper": 30, "rows": [{"id": 10, "val": 101}, {"id": 30, "val": 301}], "row_count": 2, "complete": true},
+    {"event": "a_commit"}
+  ]
+}

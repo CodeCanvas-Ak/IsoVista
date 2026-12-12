@@ -29,6 +29,7 @@ JDBC collectors create one private table per collection in the `dbtest` database
 ## What you can check
 
 - Load register or list-append histories. For generated register workloads, use a dedicated MySQL, PostgreSQL, MariaDB or H2 database.
+- Reproduce a [concurrent insert between two SQL range reads](docs/guides/range-insert.md) and check the complete row sets with RangeSnapshot and Viper.
 - Select supported combinations of C4, PolySI, VeriStrong, Viper and Elle. Each implementation has [specific models, isolation levels and runtime requirements](ROADMAP.md#21-配置键).
 - Inspect counterexamples and performance profiles, download original artifacts, compare SI checkers under Docker limits, or reduce PolySI counterexamples offline.
 

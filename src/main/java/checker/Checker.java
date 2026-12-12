@@ -1,7 +1,9 @@
 package checker;
 
 import history.History;
+import history.RangeHistory;
 
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
 
@@ -13,6 +15,14 @@ public interface Checker<KeyType, ValType> {
      * @return true if the history is valid, false otherwise
      */
     boolean verify(History<KeyType, ValType> history);
+
+    default String rangeLimitation(RangeHistory history) {
+        return "checker does not support range histories";
+    }
+
+    default boolean verifyRange(RangeHistory history, Path archive) {
+        throw new UnsupportedOperationException("No range adapter");
+    }
 
     /**
      * Outputs a dot file to the given path.
@@ -34,7 +44,7 @@ public interface Checker<KeyType, ValType> {
      * instead of turning an incompatible input into a verification failure.
      */
     default boolean supportsHistoryType(String historyType) {
-        return true;
+        return !RangeHistory.TYPE.equalsIgnoreCase(historyType);
     }
 
     /**

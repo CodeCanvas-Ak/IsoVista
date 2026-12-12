@@ -4,6 +4,7 @@ import checker.Checker;
 import checker.IsolationLevel;
 import exceptions.NotImplementedException;
 import history.History;
+import history.RangeHistory;
 import lombok.extern.slf4j.Slf4j;
 import util.RuntimeInfoRecorder;
 
@@ -12,6 +13,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -50,6 +52,28 @@ public final class CheckerRunner {
     public static CheckerResult run(Checker checker, IsolationLevel isolation,
                                     String isolationConfig, History history,
                                     String historyType, String historySha256, long timeoutMs) {
+        return execute(checker, isolation, isolationConfig, historyType, historySha256, timeoutMs,
+                "range".equals(historyType) ? "Use a typed range history" : null, () -> checker.verify(history));
+    }
+
+    public static CheckerResult runRange(Checker<?, ?> checker, IsolationLevel isolation, String selection,
+                                         RangeHistory history, String sha, long timeoutMs) {
+        return runRange(checker, isolation, selection, history, sha, timeoutMs, null);
+    }
+
+    public static CheckerResult runRange(Checker<?, ?> checker, IsolationLevel isolation, String selection,
+                                         RangeHistory history, String sha, long timeoutMs, Path archive) {
+        String reason = history.incompleteReason();
+        if (reason == null) reason = checker.rangeLimitation(history);
+        var result = execute(checker, isolation, selection, RangeHistory.TYPE, sha, timeoutMs, reason,
+                () -> checker.verifyRange(history, archive));
+        result.getAssumptions().add("Two identical inclusive scans around one committed fresh insert, no other writers");
+        return result;
+    }
+
+    private static CheckerResult execute(Checker checker, IsolationLevel isolation, String isolationConfig,
+                                         String historyType, String historySha256, long timeoutMs,
+                                         String limitation, Callable<Boolean> verify) {
         String checkerName = checkerName(checker.getClass());
         String isolationName = isolation == null ? isolationConfig : isolation.toString();
         CheckerResult result = new CheckerResult();
@@ -60,9 +84,9 @@ public final class CheckerRunner {
         result.setHistorySha256(historySha256);
         result.setCounterexampleFormat("none");
 
-        if (!checker.supportsHistoryType(historyType)) {
+        if (limitation != null || !checker.supportsHistoryType(historyType)) {
             result.setStatus(CheckerStatus.SKIPPED);
-            result.setSkippedReason("checker does not support history type " + historyType);
+            result.setSkippedReason(limitation != null ? limitation : "checker does not support history type " + historyType);
             return result;
         }
         result.setCounterexampleFormat(checker.counterexampleFormat());
@@ -70,8 +94,8 @@ public final class CheckerRunner {
         long startedAt = System.nanoTime();
         try {
             Boolean verdict = timeoutMs > 0
-                    ? verifyWithTimeout(checker, history, timeoutMs)
-                    : checker.verify(history);
+                    ? verifyWithTimeout(verify, timeoutMs)
+                    : verify.call();
             result.setDurationMs(elapsedMs(startedAt));
             result.setStatus(Boolean.TRUE.equals(verdict) ? CheckerStatus.ACCEPT : CheckerStatus.REJECT);
             if (Boolean.TRUE.equals(verdict)) {
@@ -139,9 +163,9 @@ public final class CheckerRunner {
         return null;
     }
 
-    private static Boolean verifyWithTimeout(Checker checker, History history, long timeoutMs)
+    private static Boolean verifyWithTimeout(Callable<Boolean> verify, long timeoutMs)
             throws TimeoutException {
-        FutureTask<Boolean> task = new FutureTask<>(() -> checker.verify(history));
+        FutureTask<Boolean> task = new FutureTask<>(verify);
         Thread worker = new Thread(task, "checker-timeout-guard");
         worker.setDaemon(true);
         worker.start();

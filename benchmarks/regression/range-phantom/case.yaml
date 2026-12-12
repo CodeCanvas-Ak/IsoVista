@@ -1,0 +1,19 @@
+schema_version: 1
+id: range-phantom
+kind: regression
+model: sql-range-insert
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/range-phantom/history.json
+  description: The second scan also sees the fresh row at key 20.
+anomalies: [phantom-read]
+assumptions: [complete-initial-state, complete-range-results, one-fresh-insert]
+checks:
+  - checker: RangeSnapshot
+    isolation: RANGE_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: Viper
+    isolation: VIPER_SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [python3, viper]

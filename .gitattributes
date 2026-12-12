@@ -1,2 +1,4 @@
 examples/plans/*.json text eol=lf
 benchmarks/workloads/*/plan.json text eol=lf
+benchmarks/range/**/*.json text eol=lf
+benchmarks/regression/range-*/history.json text eol=lf

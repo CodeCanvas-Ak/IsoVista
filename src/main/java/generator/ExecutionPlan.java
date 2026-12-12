@@ -15,7 +15,9 @@ import java.util.Properties;
 
 /** An immutable input shared by offline inspection, archiving and JDBC replay. */
 public interface ExecutionPlan {
-    History<Long, Long> newHistory();
+    interface Registers extends ExecutionPlan {
+        History<Long, Long> newHistory();
+    }
     void applyTo(Properties config);
     String instanceId();
     int historyIndex();
@@ -40,6 +42,7 @@ public interface ExecutionPlan {
                 String name = parser.currentName();
                 parser.nextToken();
                 if ("template".equals(name)) {
+                    if (RangePlan.TEMPLATE.equals(parser.getValueAsString())) return RangePlan.parse(bytes);
                     if (SmallBankPlan.TEMPLATE.equals(parser.getValueAsString())) return SmallBankPlan.parse(bytes);
                     break;
                 }

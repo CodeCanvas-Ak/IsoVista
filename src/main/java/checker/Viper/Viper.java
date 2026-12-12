@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
 import exceptions.NotImplementedException;
 import history.History;
+import history.RangeHistory;
 import history.serializer.ViperHistorySerializer;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
@@ -52,19 +53,44 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
     @Override
     @SneakyThrows
     public boolean verify(History<VarType, ValType> history) {
-        profile = Map.of();
-        if (!supportsHistoryType(config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE))) {
+        if (!"text".equalsIgnoreCase(config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE))) {
             throw new NotImplementedException();
         }
 
+        return verifyLogs(dir -> new ViperHistorySerializer().serializeHistory((History<Long, Long>) history,
+                dir.toString()));
+    }
+
+    @Override
+    public String rangeLimitation(RangeHistory history) {
+        return history.viperLimitation();
+    }
+
+    @Override
+    @SneakyThrows
+    public boolean verifyRange(RangeHistory history, Path archive) {
+        return verifyLogs(dir -> {
+            ViperHistorySerializer.serializeRange(history, dir);
+            if (archive != null) {
+                FileUtils.copyDirectory(dir.toFile(), archive.resolve("viper_range").toFile());
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface LogWriter {
+        void write(Path directory) throws IOException;
+    }
+
+    private boolean verifyLogs(LogWriter writer) throws Exception {
+        profile = Map.of();
         Path scratch = Files.createDirectories(Path.of("viper_tmp"));
         Path directory = Files.createTempDirectory(scratch, "check-").toAbsolutePath();
         try {
             Path logDirectory = directory.resolve("logs");
             Path configFile = directory.resolve("config.yaml");
             Path resultFile = directory.resolve("test_perf.txt");
-            new ViperHistorySerializer().serializeHistory((History<Long, Long>) history,
-                    logDirectory.resolve("json").toString());
+            writer.write(logDirectory.resolve("json"));
             writeConfig(directory, logDirectory, configFile);
 
             runPython(directory, configFile, resultFile);
@@ -188,7 +214,7 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
 
     @Override
     public boolean supportsHistoryType(String historyType) {
-        return !"elle".equalsIgnoreCase(historyType);
+        return "text".equalsIgnoreCase(historyType) || RangeHistory.TYPE.equals(historyType);
     }
 
     @Override

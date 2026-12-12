@@ -1,0 +1,27 @@
+{
+  "template": "range-insert/v1",
+  "initial": [
+    {
+      "id": 5,
+      "val": 51
+    },
+    {
+      "id": 10,
+      "val": 101
+    },
+    {
+      "id": 30,
+      "val": 301
+    },
+    {
+      "id": 35,
+      "val": 351
+    }
+  ],
+  "lower": 10,
+  "upper": 30,
+  "insert": {
+    "id": 20,
+    "val": 201
+  }
+}

@@ -5,12 +5,15 @@ import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import collector.Collector;
 import collector.Capture;
+import collector.RangeCollector;
 import config.Config;
 import generator.ExecutionPlan;
+import generator.RangePlan;
 import generator.general.GeneralGenerator;
 import generator.general.PlanBatch;
 import generator.smallbank.SmallBankPlan;
 import history.History;
+import history.RangeHistory;
 import history.serializer.HistorySerializer;
 import lombok.SneakyThrows;
 import org.apache.commons.io.FileUtils;
@@ -85,7 +88,11 @@ public class Main implements Callable<Integer> {
         }
         if (loadPlan != null) {
             var plan = ExecutionPlan.load(loadPlan, expectedHash);
-            var pending = plan.newHistory();
+            if (plan instanceof RangePlan) {
+                System.out.printf("plan_sha256=%s sessions=2 pending_transactions=2 operations=3%n", plan.instanceId());
+                return 0;
+            }
+            var pending = ((ExecutionPlan.Registers) plan).newHistory();
             System.out.printf(Locale.ROOT, "plan_sha256=%s sessions=%d pending_transactions=%d operations=%d%n",
                     HistoryFingerprint.sha256(plan.bytes()), pending.getSessions().size(),
                     pending.getTransactions().size(), pending.getOperations().size());
@@ -105,9 +112,14 @@ public class Main implements Callable<Integer> {
         if (collectOnly) config.remove(Config.CHECKER_ISOLATION);
         if (executePlan != null) {
             var plan = ExecutionPlan.load(executePlan, expectedHash);
+            boolean range = plan instanceof RangePlan;
+            String format = range ? RangeHistory.TYPE : "text";
             if (Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION))
-                    || !"text".equals(readHistoryType(config))) {
-                throw new IllegalArgumentException("Plan execution requires workload.skipgeneration=false and history.type=text");
+                    || !format.equalsIgnoreCase(config.getProperty(Config.HISTORY_TYPE, format))) {
+                throw new IllegalArgumentException("Plan execution requires workload.skipgeneration=false and history.type=" + format);
+            }
+            if (range && (schedule != null || noTrace)) {
+                throw new IllegalArgumentException("Range plans use a fixed interleaving and require tracing");
             }
             plan.applyTo(config);
             if (plan instanceof SmallBankPlan && (!Set.of("H2", "POSTGRES-SAVE").contains(
@@ -121,7 +133,8 @@ public class Main implements Callable<Integer> {
         }
         // Archived imports keep a path relative to their archived configuration.
         var historyPath = config.getProperty(Config.HISTORY_PATH);
-        if ("history_source.txt".equals(historyPath) || "history_source.edn".equals(historyPath)) {
+        if ("history_source.txt".equals(historyPath) || "history_source.edn".equals(historyPath)
+                || "history_source.json".equals(historyPath)) {
             Path sibling = Path.of(configFile).toAbsolutePath().getParent().resolve(historyPath);
             if (Files.isRegularFile(sibling)) {
                 config.setProperty(Config.HISTORY_PATH, sibling.toString());
@@ -191,6 +204,9 @@ public class Main implements Callable<Integer> {
         var enableProfile = Boolean.parseBoolean(config.getProperty(Config.PROFILER_ENABLE));
         var profiler = Profiler.getInstance();
         var skipGeneration = Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION));
+        if (!skipGeneration && replay == null && RangeHistory.TYPE.equals(readHistoryType(config))) {
+            throw new IllegalArgumentException("Use --execute-plan with a range-insert/v1 plan");
+        }
         var batch = skipGeneration || replay != null ? null : new PlanBatch(config);
         if (!skipGeneration && "ycsb".equalsIgnoreCase(config.getProperty(Config.WORKLOAD_TYPE))
                 && "POSTGRES".equalsIgnoreCase(config.getProperty(Config.DB_TYPE))) {
@@ -206,7 +222,7 @@ public class Main implements Callable<Integer> {
             config.setProperty(Config.WORKLOAD_VARIABLE, "");
         }
         var historyType = readHistoryType(config);
-        if (!skipGeneration && !"text".equals(historyType)) {
+        if (!skipGeneration && !(replay instanceof RangePlan) && !"text".equals(historyType)) {
             throw new IllegalArgumentException("Register plans require history.type=text");
         }
         var historySource = skipGeneration ? snapshotHistory(config, currentDirectory) : null;
@@ -247,14 +263,32 @@ public class Main implements Callable<Integer> {
                 if (historySource != null) {
                     verificationConfig.setProperty(Config.HISTORY_PATH, historySource.toString());
                 }
-                History history;
+                History history = null;
+                RangeHistory range = null;
+                Path rangeSource = null;
                 String historySha256;
-                if (!skipGeneration) {
+                if (RangeHistory.TYPE.equals(historyType)) {
+                    rangeSource = historySource;
+                    if (!skipGeneration) {
+                        RuntimeStageRecorder.updateStage("Range Collection");
+                        PlanBatch.save(currentDirectory.resolve("plans"), point, replay);
+                        String file = "plans/" + PlanBatch.filename(point, replay);
+                        var record = new RangeCollector().collect(currentDirectory, pointConfig, (RangePlan) replay, file);
+                        runRecord.getCaptures().add(record);
+                        rangeSource = currentDirectory.resolve((String) record.get("history_path"));
+                    }
+                    range = RangeHistory.load(rangeSource);
+                    historySha256 = HistoryFingerprint.sha256(rangeSource);
+                    if (range.incompleteReason() == null) {
+                        RangeHistory.JSON.writerWithDefaultPrettyPrinter()
+                                .writeValue(currentDirectory.resolve("range_diff.json").toFile(), range.difference());
+                    }
+                } else if (!skipGeneration) {
                     log.info("Prepare transaction plan {} of {}", i + 1 + historyNum * point, historyNum * nBatch);
                     RuntimeStageRecorder.updateStage("History Collection");
                     var plan = replay != null ? replay : new GeneralGenerator(batch.spec(point)).plan(i + 1);
                     PlanBatch.save(currentDirectory.resolve("plans"), point, plan);
-                    var pending = plan.newHistory();
+                    var pending = ((ExecutionPlan.Registers) plan).newHistory();
                     String id = "capture-" + (1 + i + historyNum * point);
                     String file = "plans/" + PlanBatch.filename(point, plan);
                     String hash = HistoryFingerprint.sha256(currentDirectory.resolve(file));
@@ -298,8 +332,11 @@ public class Main implements Callable<Integer> {
                              NoSuchMethodException e) {
                         throw new RuntimeException(e);
                     }
-                    CheckerResult result = CheckerRunner.run(checkerInstance, isolation,
-                            checkerAndIsolation.getRight(), history, historyType, historySha256, checkerTimeoutMs);
+                    CheckerResult result = range == null
+                            ? CheckerRunner.run(checkerInstance, isolation, checkerAndIsolation.getRight(),
+                                    history, historyType, historySha256, checkerTimeoutMs)
+                            : CheckerRunner.runRange(checkerInstance, isolation, checkerAndIsolation.getRight(),
+                                    range, historySha256, checkerTimeoutMs, currentDirectory);
                     checkerResults.add(result);
                     if (enableProfile) {
                         profiler.endTick(tag);
@@ -319,8 +356,16 @@ public class Main implements Callable<Integer> {
                             } catch (IOException e) {
                                 throw new RuntimeException("Failed to create bug directory " + bugDir, e);
                             }
-                            outputBugHistory(history, checkerConfig, bugDir);
-                            var counterexample = CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
+                            String counterexample;
+                            if (range != null) {
+                                Files.copy(rangeSource, bugDir.resolve("bug_hist.json"));
+                                Files.copy(currentDirectory.resolve("range_diff.json"), bugDir.resolve("range_diff.json"));
+                                counterexample = null;
+                                result.setCounterexampleNote("See range_diff.json for complete row-set differences");
+                            } else {
+                                outputBugHistory(history, checkerConfig, bugDir);
+                                counterexample = CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
+                            }
                             writeBugMetadata(bugDir, result, counterexample, historySha256);
                             break;
                         case ACCEPT:
@@ -446,6 +491,9 @@ public class Main implements Callable<Integer> {
         if (source == null || source.isBlank()) {
             throw new IllegalArgumentException("Missing required configuration: " + Config.HISTORY_PATH);
         }
+        if (RangeHistory.TYPE.equals(readHistoryType(config)) && Files.exists(Path.of(source).resolveSibling("incomplete"))) {
+            throw new IOException("Cannot import an incomplete range capture");
+        }
         Path snapshot = directory.resolve("history_source." + historyExtension(readHistoryType(config)));
         return Files.copy(Paths.get(source), snapshot, StandardCopyOption.REPLACE_EXISTING);
     }
@@ -472,6 +520,8 @@ public class Main implements Callable<Integer> {
                 return "txt";
             case "elle":
                 return "edn";
+            case "range":
+                return "json";
             default:
                 throw new IllegalArgumentException("Unsupported history type: " + historyType);
         }

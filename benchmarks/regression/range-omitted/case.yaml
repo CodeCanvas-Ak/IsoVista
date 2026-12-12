@@ -1,0 +1,15 @@
+schema_version: 1
+id: range-omitted
+kind: regression
+model: sql-range-insert
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/range-omitted/history.json
+  description: Both scans omit an initial row. Viper cannot check this case.
+anomalies: [missing-initial-row]
+assumptions: [complete-initial-state, complete-range-results, one-fresh-insert]
+checks:
+  - checker: RangeSnapshot
+    isolation: RANGE_SNAPSHOT_ISOLATION
+    verdict: reject

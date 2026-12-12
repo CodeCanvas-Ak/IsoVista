@@ -1,6 +1,6 @@
 # IsoVista 平台目标
 
-**下一步做 [M6 的 SQL 范围谓词](11-roadmap.md#m6)。** 已能保存[事务计划](../guides/transaction-plans.md)、[逐次归档](../guides/capture-registers.md)并用[一份配置完成 PostgreSQL 采集与 SI 对照](../guides/run-si-experiment.md)，支持[多维扫描与离线分析](../guides/run-si-experiment.md#preview-a-parameter-sweep)。
+**下一步做 [M6 的业务谓词扩展](11-roadmap.md#m6)。** 已能保存[事务计划](../guides/transaction-plans.md)、[逐次归档](../guides/capture-registers.md)并用[一份配置完成 PostgreSQL 采集与 SI 对照](../guides/run-si-experiment.md)，支持[多维扫描与离线分析](../guides/run-si-experiment.md#preview-a-parameter-sweep)。
 
 | 想解决的问题 | 唯一维护位置 |
 | --- | --- |
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | C1 工具接入 | 可编译模板，新增适配代码 ≤200 行，贯通判定、反例和性能记录 | 已有共用清单、`CheckerRunner` 和 PolySER 适配器样例。仍需统一更多运行时假设。[M5](11-roadmap.md#m5) |
 | C2 公平比较 | 任意两个规格和输入假设兼容的实现可同机、同历史、同预算一键比较，保留可比阶段和原始指标 | 三种 SI 实现可比较导入和采集历史，两种 SER 实现可比较导入的 text。[M3](11-roadmap.md#m3) · [M5](11-roadmap.md#m5) |
-| C3 基准覆盖 | 支持 KV 和 SQL 谓词，逐项标明 TPC 系、YCSB、SmallBank、RUBiS、Twitter 和文献用例的覆盖范围 | 已有寄存器、blind-write、list-append 导入、YCSB 点读写和 SmallBank 五类业务的 KV 投影，缺 SQL 谓词观测与判定。[M5](11-roadmap.md#m5) · [M6](11-roadmap.md#m6) |
+| C3 基准覆盖 | 支持 KV 和 SQL 谓词，逐项标明 TPC 系、YCSB、SmallBank、RUBiS、Twitter 和文献用例的覆盖范围 | 已有寄存器、blind-write、list-append 导入、YCSB 点读写和 SmallBank 五类业务的 KV 投影，已验证单表 SQL 闭区间双读，缺更多业务谓词。[M5](11-roadmap.md#m5) · [M6](11-roadmap.md#m6) |
 | C4 数据库覆盖 | 实测至少 12 种独立产品，包含云 NewSQL 和 NoSQL | 现有 5 个注册名对应 4 种产品。PostgreSQL 两种策略只计一次，导入样本不计。[M2](11-roadmap.md#m2) · [M7](11-roadmap.md#m7) |
 | C5 自动化 | 一份配置驱动生成、采集、扫描、检查、续跑和复现 | Python 可展开寄存器多维矩阵并调用 Java 生成，已接固定计划采集与检查。采集中断需另建归档。[M1](11-roadmap.md#m1) 至 [M4](11-roadmap.md#m4) |
 | C6 自动分析 | 从原始记录重建时序、阶段堆叠、散点、完成率和预期符合率 | 扫描报告含时序、阶段图、散点和完成率，按判定汇总各历史中位数。跨实现阶段含义仍需核对。[M3](11-roadmap.md#m3) · [M4](11-roadmap.md#m4) |

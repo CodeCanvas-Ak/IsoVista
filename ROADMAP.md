@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-12 · 基于 `52c205d` 和 M5.5 工作区核对 Checker 登记、SER 对照和五种负载默认实例。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-12 · 基于 `3f35a31` 和 M6 首批改动核对单表范围双读和两种 SI 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -8,6 +8,7 @@
 
 ```text
 计划    GeneralGenerator → TransactionPlan 或 SmallBankPlan 显式输入 → JDBC Collector → 实测历史 ─┐
+范围    RangePlan → 双连接 RangeCollector → RangeHistory → RangeSnapshot / Viper
 导入    text / Elle → 原始文件快照 → Loader → 历史 ──┴→ CheckerRunner → 结果、反例与运行归档
 
 Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索引 → Vue
@@ -40,6 +41,8 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 5. 在 `<output.path>/<output.run_id>` 写入日志、profile、反例、`results.yaml` 和 `run.json`，最后发布 `metadata.json`。默认 ID 为 `run_<timestamp>`。清单按 snake_case 序列化，状态为小写。配置副本移除 `db.password` 并清洗 `db.url` 中的密码与敏感参数。
 6. 文件移动失败向上传播。失败时保留 `current/`，下一次执行将已有非日志产物移入 `workspaces/cli_previous_<uid>/`。多个 CLI 进程要使用独立工作目录。
 
+[范围查询指南](docs/guides/range-insert.md)使用同一 CLI 的 `--load-plan`、`--execute-plan`、`--collect-only` 和历史导入。显式 [RangePlan](src/main/java/generator/RangePlan.java) 自带交错顺序，要求保留 trace。仅 H2 和 POSTGRES-SAVE 的 RC、RR 可执行。[RangeCollector](src/main/java/collector/RangeCollector.java) 在独立表执行两次闭区间读取和一次新键插入，保存 `captures/capture-1/history.json`、SQL、实际隔离及每步返回证据。[RangeHistory](src/main/java/history/RangeHistory.java) 使用原始 JSON 文件的 SHA-256。导入快照为 `history_source.json`。不完整观测会跳过检查，完整观测生成 `range_diff.json`，拒绝时同时保留 `bug_hist.json`。Viper 的转换输入在 `viper_range/`。新增格式及选择仅用于 CLI，FastAPI 与 Vue 的输入仍限 text、Elle。
+
 ### 1.4 FastAPI 与 Vue 契约
 
 | 接口或边界 | 当前行为 |
@@ -60,7 +63,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | --- | --- |
 | 数据库 | `db.url`、`db.username`、`db.password`、`db.type`、`db.isolation` |
 | 负载 | `workload.type`（生成支持 general、ycsb，后者每事务一次操作，smallbank 仅重载）、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
-| 已有历史 | `history.path`、`history.type`（`text` 或 `elle`） |
+| 已有历史 | `history.path`、`history.type`（`text`、`elle` 或 CLI 专用的 `range`） |
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |
 
@@ -74,7 +77,8 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 | `SNAPSHOT_ISOLATION` | `PolySI` |
 | `SERIALIZABLE` | `SMT_SER` |
 | `POLYSI_SERIALIZABLE` | `PolySER`，仅 text。与 `SMT_SER` 一样解析到 `SERIALIZABLE` |
-| `VIPER_SNAPSHOT_ISOLATION` | `Viper` |
+| `VIPER_SNAPSHOT_ISOLATION` | `Viper`，支持 text 和受限 range |
+| `RANGE_SNAPSHOT_ISOLATION` | [RangeSnapshot](src/main/java/checker/RangeSnapshot.java)，仅受控双读 range |
 | `POLYSI+_SNAPSHOT_ISOLATION` | `SMT_SI` |
 | `ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY` | `ELLE_TCC`。内部枚举为 `CAUSAL_CONSISTENCY`，Elle 命令使用 `causal-cerone` |
 
@@ -85,7 +89,7 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 **局部快测**　按改动选择一项或一组。Maven 可直接替换测试类名。
 
 ```bash
-mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest test
+mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest,RangeTest test
 python -m unittest backend.test_main backend.test_graph_view
 python -B -m unittest discover -s scripts/experiments
 node --test frontend/src/features/bugs/graphPresentation.test.js
@@ -109,6 +113,8 @@ docker build -f scripts/standalone/test-env.Dockerfile -t isovista-test-env:loca
 docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace isovista-test-env:local mvn -B clean test
 ```
 
+**范围双读**　按[范围查询指南](docs/guides/range-insert.md)准备镜像后，运行 `python scripts/experiments/range_insert.py --output result/range`。脚本使用独立的 PostgreSQL 临时容器，采集完成后停库再检查，支持 `--recheck` 和不依赖 Docker 的 `--report-only`。
+
 **负载与对照**　[默认实例](docs/guides/workload-defaults.md)支持寄存器、list-append、blind-write、YCSB 点读写和 SmallBank。v1 导入 text 做 [SI](benchmarks/experiments/si-comparison.yaml) 或 [SER](benchmarks/experiments/ser-comparison.yaml) 对照，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。用 `python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml` 离线预览多维组合和串行预算，指定 `--output` 后生成计划并执行。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析。FastAPI 原样传递 `checker.isolation`，Vue 增加 PolySER 选项并限制输入为 text。实验脚本版本变更后需切回原版续跑旧实验。
 
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
@@ -117,6 +123,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M6 范围双读，2026-12-12 | JDK 11 干净复跑 108 项，固定回归 23 条，零跳过。另一次全量里原有 Dgraph 的 Viper 检查超过 300 秒，复跑用时约 37 秒并返回 reject，原因未确定。实验脚本 28 项通过。H2 2.2.222 和 PostgreSQL 16.16 均实测区间内外 × RC、RR 四格，两个实现只在区间内 RC 拒绝。PostgreSQL 停库复查、禁用 Docker 后重建的报告和 JSON 与原件一致 |
 | M5.5，2026-12-12 | JDK 11 全量 101 项、固定回归 16 条零跳过，脚本 26 项通过。五种默认例均运行，分别拒绝不兼容选择。SmallBank 在 H2 2.2.222、PostgreSQL 16.16 各 8 笔提交、1 笔余额不足回滚，最终 3700 分。PolySER 与离线 SMT_SER 均返回 accept，预期未知。YCSB 两份历史由 SMT_SI 离线复核，均与 PolySI 一致。两种新负载在其他数据库未验证 |
 | M5.4，2026-12-12 | YCSB 子集固定计划在 H2 和 PostgreSQL 16.16 各实测 24 笔提交，PolySI 返回 accept。预期未知 |
 | M5，2026-12-12 | JDK 11 完整测试 97 项、固定历史 16 条均通过，零跳过。SER 同预算 12 项符合预期。打包 CLI 验证 PolySER 的反例、阶段、错误、超时和跳过。脚本 25 项、后端 29 项、前端图逻辑 2 项通过。三个负载默认例和不兼容例已验证。Docker 浏览器实测 4 项通过，含选择 PolySER、上传、归档与原始 DOT 下载 |
@@ -134,11 +141,11 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 - **计划边界。** v1 计划记录寄存器操作，跨会话读返回和提交确认由单独的调度文件约束。相同计划可能产生不同的数据库交错和读值。`TpccGenerator.generate()` 返回 `null`。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集边界。** 逐事务尝试刷新 trace，硬中断可能丢失未刷新尾部。带 `incomplete` 标记的采集不能用于检查。采集失败时保留 `current/` 供诊断。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。
-- **比较范围有限。** 同预算比较限于 text 寄存器历史，三个 SI 实现和两个 SER 实现各自成组。采集和扫描仍限 PostgreSQL RC、RR 与 SI 检查。按实际判定汇总未知预期，另列已知预期且符合的耗时。多维扫描由 Python 展开，每个组合单独调用 Java 生成计划。小规模样例用于验证流程，耗时含启动成本，无法据此判断算法扩展性。
-- **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。SQL 谓词观测未接通。
+- **比较范围有限。** 同预算比较限于 text 寄存器历史，三个 SI 实现和两个 SER 实现各自成组。寄存器实验采集和扫描仍限 PostgreSQL RC、RR 与 SI 检查。范围实验只对照正确性。按实际判定汇总未知预期，另列已知预期且符合的耗时。多维扫描由 Python 展开，每个组合单独调用 Java 生成计划。小规模样例用于验证流程，耗时含启动成本，无法据此判断算法扩展性。
+- **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。SQL 谓词限单表、一个写者、一次新键插入和相同主键区间的两次完整读取。两次都遗漏同一初始行时，RangeSnapshot 拒绝，Viper 跳过。未覆盖一般过滤、连接、更新和删除。
 - **外部工具限制。** SMT 原生输入压紧稀疏事务号，保留零起始和会话内递增校验。回归与对照每项独立 JVM，避免原生库重载。PolySI 与 SMT 可输出 DOT，Elle 绘制 SVG 依赖 Graphviz，Viper 无反例图。
 - **资源共享。** Web 并发仍竞争数据库和机器资源。实验使用串行调度并核验 cgroup，CPU 配额不保证独占核心。前端图与图表保留独立懒加载单元，修改分包时同时验证 Run 和 Bug 路由。
 
 ## 4. 执行路线
 
-下一步是 [M6 的 SQL 范围谓词](docs/plans/11-roadmap.md#m6)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步是 [M6 的业务谓词扩展](docs/plans/11-roadmap.md#m6)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

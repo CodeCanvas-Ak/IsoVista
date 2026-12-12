@@ -3,6 +3,7 @@ package history.serializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import history.History;
 import history.Operation;
+import history.RangeHistory;
 import history.Session;
 import history.Transaction;
 import lombok.Data;
@@ -16,6 +17,8 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 public class ViperHistorySerializer implements HistorySerializer<Long, Long> {
@@ -58,6 +61,33 @@ public class ViperHistorySerializer implements HistorySerializer<Long, Long> {
                 throw new RuntimeException(e);
             }
         });
+    }
+
+    /** Viper JSON uses one line per transaction and a dedicated global scan for the initial table. */
+    public static void serializeRange(RangeHistory history, Path dir) throws IOException {
+        if (history.incompleteReason() != null || history.viperLimitation() != null) {
+            throw new IOException("Unsupported or incomplete range history");
+        }
+        Files.createDirectories(dir);
+        var init = List.of("range", "nil", "nil", history.initial().rows, List.of());
+        var row = history.insert().inserted;
+        // For this proven-fresh key a committed INSERT is a successful write.
+        // ALGO 6 builds missing-key range edges for w, but not for i.
+        var insert = List.of("w", row.getId(), row.getVal(), true);
+        var initial = new LinkedHashMap<String, Object>();
+        initial.put("isInitial", true);
+        initial.put("value", List.of(init));
+        var sessions = List.of(initial,
+                Map.of("value", List.of(scan(history.first()), scan(history.second()))),
+                Map.of("value", List.of(insert)));
+        for (int i = 0; i < sessions.size(); i++) {
+            Files.writeString(dir.resolve("J" + i + ".log"), RangeHistory.JSON.writeValueAsString(sessions.get(i))
+                    + "\n", StandardOpenOption.CREATE_NEW);
+        }
+    }
+
+    private static List<Object> scan(RangeHistory.Event event) {
+        return List.of("range", event.lower, event.upper, event.rows, List.of());
     }
 
     @Data

@@ -18,6 +18,10 @@ mvn -B -DskipTests package
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --list-checkers
 ```
 
+### Range inputs
+
+`range` is a distinct typed history. A checker must explicitly opt in through `supportsHistoryType`, `rangeLimitation` and `verifyRange`. The default refuses this format. [RangeSnapshot](../../src/main/java/checker/RangeSnapshot.java) shows the bounded reference rule. [Viper](../../src/main/java/checker/Viper/Viper.java) has an additional input guard and keeps its native files in the run archive. The runner checks the observation contract before entering either adapter. Mark a range-only entry with `registerComparison: false`. Register fixed histories with `model: sql-range-insert` as in the [phantom case](../../benchmarks/regression/range-phantom/case.yaml). See the [experiment](../guides/range-insert.md) for the assumptions behind the verdicts.
+
 ### PolySER integration size
 
 Counting physical lines added for this adapter gives 84 lines across the adapter (54), catalog entry (1), Vue selection and compatibility guard (5), regression declarations (9) and SER comparison configuration (15). The existing SERVerifier (244 lines) and SERSolver (193 lines) are unchanged. These counts separate adapter wiring from shared catalog and runner infrastructure, tests and documentation. The [two-checker example](../guides/run-si-experiment.md#compare-serializability-checkers) checks the same register fixtures with both implementations.

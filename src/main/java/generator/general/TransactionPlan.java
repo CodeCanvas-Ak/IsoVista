@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Properties;
 
 /** A plan owns its wire data. JDBC receives a fresh, mutable History on every call. */
-public final class TransactionPlan implements ExecutionPlan {
+public final class TransactionPlan implements ExecutionPlan.Registers {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);

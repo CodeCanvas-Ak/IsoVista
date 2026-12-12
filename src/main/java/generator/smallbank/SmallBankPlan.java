@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Properties;
 
 /** Explicit customer IDs replace name lookups. The text projection stores versions only. */
-public final class SmallBankPlan implements ExecutionPlan {
+public final class SmallBankPlan implements ExecutionPlan.Registers {
     public static final String TEMPLATE = "smallbank/v1";
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)

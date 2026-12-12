@@ -6,6 +6,7 @@
 
 | Task | Guide |
 | --- | --- |
+| Reproduce a phantom and check complete result sets | [SQL range reads](guides/range-insert.md) |
 | Try register, list-append, blind-write, YCSB or SmallBank examples | [Run a workload default](guides/workload-defaults.md) |
 | Save, validate or execute a register workload | [Transaction plans](guides/transaction-plans.md) |
 | Record actual reads, transaction attempts and controlled interleavings | [Capture a register workload](guides/capture-registers.md) |

@@ -1,0 +1,19 @@
+schema_version: 1
+id: range-stable
+kind: regression
+model: sql-range-insert
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/range-stable/history.json
+  description: Both scans see only initial rows despite an in-range commit.
+anomalies: []
+assumptions: [complete-initial-state, complete-range-results, one-fresh-insert]
+checks:
+  - checker: RangeSnapshot
+    isolation: RANGE_SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: Viper
+    isolation: VIPER_SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [python3, viper]

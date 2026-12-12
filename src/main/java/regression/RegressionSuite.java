@@ -5,6 +5,7 @@ import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import config.Config;
 import history.History;
+import history.RangeHistory;
 import lombok.extern.slf4j.Slf4j;
 import org.yaml.snakeyaml.Yaml;
 import util.HistoryFingerprint;
@@ -286,16 +287,22 @@ public final class RegressionSuite {
             return result;
         }
         String historyType = historyPath.toString().toLowerCase(Locale.ROOT).endsWith(".edn") ? "elle" : Config.DEFAULT_HISTORY_TYPE;
-        History history;
+        History history = null;
+        RangeHistory range = null;
         try {
-            history = HistoryLoaderFactory.getHistoryLoader(historyType).loadHistory(historyPath.toString());
-        } catch (RuntimeException e) {
+            if ("sql-range-insert".equals(regressionCase.getModel())) {
+                historyType = RangeHistory.TYPE;
+                range = RangeHistory.load(historyPath);
+            } else {
+                history = HistoryLoaderFactory.getHistoryLoader(historyType).loadHistory(historyPath.toString());
+            }
+        } catch (IOException | RuntimeException e) {
             result.setActual("error");
             result.setOutcome(CaseResult.ERROR);
             result.setDetail("cannot load history: " + e.getMessage());
             return result;
         }
-        String historySha256 = "elle".equals(historyType) ? HistoryFingerprint.sha256(historyPath)
+        String historySha256 = range != null || "elle".equals(historyType) ? HistoryFingerprint.sha256(historyPath)
                 : HistoryFingerprint.ofHistory(history, historyType);
         result.setHistorySha256(historySha256);
 
@@ -324,8 +331,22 @@ public final class RegressionSuite {
         config.setProperty(Config.WORKLOAD_SKIP_GENERATION, "true");
         config.setProperty(Config.CHECKER_ISOLATION, resolved.getIsolation().toString());
 
-        CheckerResult checkerResult = CheckerRunner.run(checkerClass, resolved.getIsolation(), check.getIsolation(),
-                config, history, historyType, historySha256, check.getTimeoutMs());
+        CheckerResult checkerResult;
+        try {
+            if (range != null) {
+                var checker = checkerClass.getConstructor(Properties.class).newInstance(config);
+                checkerResult = CheckerRunner.runRange(checker, resolved.getIsolation(), check.getIsolation(),
+                        range, historySha256, check.getTimeoutMs());
+            } else {
+                checkerResult = CheckerRunner.run(checkerClass, resolved.getIsolation(), check.getIsolation(),
+                        config, history, historyType, historySha256, check.getTimeoutMs());
+            }
+        } catch (ReflectiveOperationException e) {
+            result.setActual("error");
+            result.setOutcome(CaseResult.ERROR);
+            result.setDetail("Cannot create checker: " + e.getMessage());
+            return result;
+        }
         result.setDurationMs(checkerResult.getDurationMs());
         result.setActual(checkerResult.getStatus().value());
         result.setDetail(checkerResult.getError() != null ? checkerResult.getError() : checkerResult.getSkippedReason());
