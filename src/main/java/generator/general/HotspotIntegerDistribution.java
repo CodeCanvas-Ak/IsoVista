@@ -12,7 +12,6 @@ public class HotspotIntegerDistribution extends AbstractIntegerDistribution {
     private final int lower;
     private final int upper;
     private final double hotProb;
-    private final BernoulliDistribution bernoulliDistribution;
     private final UniformIntegerDistribution hotDistribution;
     private final UniformIntegerDistribution nonHotDistribution;
 
@@ -30,9 +29,8 @@ public class HotspotIntegerDistribution extends AbstractIntegerDistribution {
         this.upper = upper;
         this.hotProb = hotProb;
         int mid = (int) ((upper - lower) * hotProb + lower);
-        bernoulliDistribution = new BernoulliDistribution(1 - hotProb);
-        hotDistribution = new UniformIntegerDistribution(lower, mid);
-        nonHotDistribution = new UniformIntegerDistribution(mid + 1, upper);
+        hotDistribution = new UniformIntegerDistribution(rng, lower, mid);
+        nonHotDistribution = mid == upper ? hotDistribution : new UniformIntegerDistribution(rng, mid + 1, upper);
     }
 
     @Override
@@ -72,7 +70,7 @@ public class HotspotIntegerDistribution extends AbstractIntegerDistribution {
 
     @Override
     public int sample() {
-        if (bernoulliDistribution.sample()) {
+        if (random.nextDouble() < 1 - hotProb) {
             return hotDistribution.sample();
         } else {
             return nonHotDistribution.sample();

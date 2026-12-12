@@ -1,8 +1,8 @@
 # IsoVista 实施路线图
 
-> 2026-12-12 · 基线 [001b10c](../../ROADMAP.md#23-已记录验证状态)。M1–M7 都有待实现或待验证的部分。[平台目标](README.md#criteria)用于衡量覆盖，开发顺序以本文为准。
+> 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2–M7 仍有待实现或验证的部分。
 
-**现在先做 [M1](#m1)。** 已能比较导入的固定历史，生成负载仍无法保存为独立可执行的计划。先打通计划、实测、对照，交付能重复使用的工具。
+**下一步做 [M2](#m2)。** 同一份寄存器计划可以离线保存、校验、重载并交给 JDBC。接下来为每次执行留存真实读值、提交与失败记录，供后续 SI 对照复用。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -12,6 +12,8 @@
 
 <a id="m1"></a>
 ## M1 · 保存并重载事务计划
+
+[使用指南](../guides/transaction-plans.md)和[双会话样例](../../examples/plans/two-sessions.json)覆盖 v1 自由并发计划。等待事件保留空字段，执行同步点与逐次采集归 M2。
 
 1. 用双会话小样固定[计划格式](workload-and-history.md#plan)、字节和哈希。先打通生成、只读加载、构造待执行事务，给受控交错预留同步点。
 2. 改造 [GeneralGenerator](../../src/main/java/generator/general/GeneralGenerator.java) 的随机来源和写值分配，对 uniform、zipf、hotspot 逐项验证。保留旧配置，缺省种子时记录实际值。

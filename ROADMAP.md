@@ -1,13 +1,13 @@
 # IsoVista 代码地图
 
-> 2026-12-12 · 应用代码基线 `001b10c`。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-12 · 在 `3bd542d` 上接入 M1 事务计划。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
 ### 1.1 数据流
 
 ```text
-生成    GeneralGenerator → JDBC Collector → 实测历史 ─┐
+生成    GeneralGenerator → TransactionPlan → JDBC Collector → 实测历史 ─┐
 导入    text / Elle → 原始文件快照 → Loader → 历史 ──┴→ CheckerRunner → 结果、反例与运行归档
 
 Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索引 → Vue
@@ -18,7 +18,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 
 | 任务 | 入口 | 关键实现 |
 | --- | --- | --- |
-| CLI 与参数 | [Main](src/main/java/Main.java) · [Config](src/main/java/config/Config.java) · [ConfigParser](src/main/java/util/ConfigParser.java) | `run`、`runOneShot`、单维扫描和 checker 映射 |
+| CLI 与参数 | [Main](src/main/java/Main.java) · [Config](src/main/java/config/Config.java) · [ConfigParser](src/main/java/util/ConfigParser.java) | `run`、`runPrepared`、单维扫描和 checker 映射 |
 | 生成和执行 | [GeneralGenerator](src/main/java/generator/general/GeneralGenerator.java) · [Collector](src/main/java/collector/Collector.java) · [DBClient](src/main/java/collector/DBClient.java) | 会话、采样、JDBC 重试与读值回填 |
 | 历史与格式 | [history](src/main/java/history/) · [HistoryFingerprint](src/main/java/util/HistoryFingerprint.java) | 会话、事务、操作、loader、serializer 与指纹 |
 | 算法与适配 | [checker](src/main/java/checker/) · [统一结果](src/main/java/checker/result/) | C4 和 PolySI 图检查、VeriStrong 原生实现、Viper 和 Elle 外部进程 |
@@ -28,6 +28,8 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | 实验 | [脚本](scripts/experiments/) · [配置](benchmarks/experiments/) | 同预算 SI 对照、离线分析、PolySI 反例归约 |
 
 ### 1.3 Java 主流程
+
+[事务计划指南](docs/guides/transaction-plans.md)提供可执行样例。CLI 的 `--save-plans DIR CONFIG` 离线生成，`--load-plan FILE` 只读重载，`--execute-plan FILE CONFIG` 采集并检查单份计划。后两者可加 `--sha256 HASH`。自动生成与执行重载文件都会在采集前写入 `plans/point-N-history-I.json` 和 `plans/manifest.jsonl`，随运行归档。清单包含 `instance_id`、种子、历史序号和 `plan_sha256`。未指定种子时整批选取一次。FastAPI 可透传字符串 `workload_seed`，Vue 默认省略。文件操作仅限 CLI。
 
 1. `Main.run` 在扫描 checker 前校验 `db.type`。实现类按静态 `NAME` 发现，通过 `Properties` 构造。导入模式允许 `db.type=NONE`。
 2. `workload.skipgeneration=false` 生成负载，在专用 `dbtest` 中为每次采集创建并清理独立表。为 `true` 时快照 `history.path`，再按 `history.type` 加载，跳过数据库。归档保留 `history_source.txt` 或 `history_source.edn` 的字节、相对路径和 SHA-256。
@@ -55,7 +57,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | 分组 | 当前键 |
 | --- | --- |
 | 数据库 | `db.url`、`db.username`、`db.password`、`db.type`、`db.isolation` |
-| 负载 | `workload.type`、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable` |
+| 负载 | `workload.type`、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
 | 已有历史 | `history.path`、`history.type`（`text` 或 `elle`） |
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |
@@ -80,7 +82,7 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 **局部快测**　按改动选择一项或一组。Maven 可直接替换测试类名。
 
 ```bash
-mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest test
+mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest test
 python -m unittest backend.test_main backend.test_graph_view
 python -B -m unittest discover -s scripts/experiments
 node --test frontend/src/features/bugs/graphPresentation.test.js
@@ -110,6 +112,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M1，2026-12-12 | 合并公共测试重构后，Linux JDK 11 完整测试 88 项零跳过，固定历史 14 条检查全部符合预期。打包 CLI 验证离线重载、哈希不符拒绝、H2 采集与归档、三种分布各两份计划及旧 text 导入。外部数据库未验证 |
 | 本地回归，2026-12-12 | 在 `001b10c` 基础上整理测试后，用 Linux JDK 11 容器跑完 77 项，零跳过。9 份回归清单含 6 个实现、14 条检查，全部符合预期。另通过后端 29 项、实验脚本 11 项和图逻辑 2 项 |
 | 已发布基线 `001b10c` | [CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48913621899) 和 [Docker Image CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48913621903) 通过。前者使用固定 API 响应，后者按 digest 启动发布镜像，验证真实上传、队列、判定、归档和 DOT 下载 |
 | 既有 SI 实验 | 18 条测量核对过预期、输入和限额，7 个分析文件离线重建一致。该归档的 `image_revision` 未知，无法归到当前版本 |
@@ -117,7 +120,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 3. 当前风险
 
-- **计划无法复现。** `GeneralGenerator` 共享采样器，写值分配受线程顺序影响，hotspot 仍有独立随机源。`TpccGenerator.generate()` 返回 `null`。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
+- **计划边界。** v1 只支持自由并发寄存器，尚不执行同步点。相同计划可能产生不同的数据库交错和读值。`TpccGenerator.generate()` 返回 `null`。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集记录不完整。** `Collector` 回填读值、过滤未提交事务并添加初态写。全通过时无法取回每份实测历史，首个指纹与去重后的 `history_hashes` 无法还原各次尝试。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。
 - **比较范围有限。** 实验 YAML 目前只接受已有 text、已知预期和三个 SI 实现的非空子集。Java 单维 `workload.variable` 与 YAML 独立展开。分析器只汇总符合预期且限额已核实的耗时。现有两份输入同时改变结构和预期，无法独立说明规模效应。
 - **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。SQL 谓词观测未接通。
@@ -126,4 +129,4 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 4. 执行路线
 
-下一步是 [M1 可复现事务计划](docs/plans/11-roadmap.md#m1)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步是 [M2 执行与逐次归档](docs/plans/11-roadmap.md#m2)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

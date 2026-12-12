@@ -11,7 +11,7 @@
 <a id="plan"></a>
 ## 生成与重载
 
-复用 [GeneralGenerator](../../src/main/java/generator/general/GeneralGenerator.java)。实验层解析批量扫描，生成器一次只处理一组确定参数。下列参数名用于[拟议的实验配置](checking-and-analysis.md#experiment)。
+[事务计划 v1](../guides/transaction-plans.md)已接入 CLI，支持自由并发，等待事件留给 M2。复用 [GeneralGenerator](../../src/main/java/generator/general/GeneralGenerator.java)。实验层解析批量扫描，生成器一次只处理一组确定参数。下列参数名用于[拟议的实验配置](checking-and-analysis.md#experiment)。
 
 | 参数 | 现有 `workload.*` 后缀 | 边界 |
 | --- | --- | --- |
@@ -19,7 +19,7 @@
 | `sessions`、`txns_per_session`、`ops_per_txn` | `session`、`transaction`、`operation` | 正整数，检查总量和 ID 溢出 |
 | `read_ratio`、`key_space` | `readproportion`、`key` | 比例在 [0, 1] 内，键空间为正 |
 | `distribution` | `distribution` | uniform、zipf、hotspot，记录生效的分布参数 |
-| `seed` | 待新增 | 旧配置缺省时生成一次并保存实际值 |
+| `seed` | `seed` | 旧配置缺省时生成一次并保存实际值 |
 
 1. **派生种子。** 用根种子、规范化的单份负载参数和历史序号派生计划种子，再按会话和采样用途分流。固定派生算法和版本。批量大小、扫描顺序、数据库、checker、采集和测量编号均不参与。所有采样都走指定随机流，包括热点内外的选择与分支内采样。
 2. **固定顺序。** 会话和事务从 1 起编号，事务 ID 全局唯一且会话内递增。先生成操作序列，再按会话、事务、操作顺序为每个键分配互异正写值。零留给初态。读只记录键，执行后才有读值。定向计划可声明等待事件，普通计划不强加跨会话顺序。

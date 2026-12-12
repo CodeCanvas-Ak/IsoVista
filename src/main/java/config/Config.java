@@ -14,6 +14,7 @@ public class Config {
 
     // workload configs
     public static final String WORKLOAD_TYPE = "workload.type";
+    public static final String WORKLOAD_SEED = "workload.seed";
     public static final String WORKLOAD_HISTORY = "workload.history";
     public static final String WORKLOAD_SESSION = "workload.session";
     public static final String WORKLOAD_TRANSACTION = "workload.transaction";

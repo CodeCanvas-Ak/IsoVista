@@ -1,11 +1,12 @@
 # IsoVista documentation
 
-[Start IsoVista with Docker](../README.md#run-this-checkout-with-docker) from the repository root. Use the first guide to check a history without a running database.
+[Start IsoVista with Docker](../README.md#run-this-checkout-with-docker) from the repository root. Use the Web walkthrough to check a history without a running database.
 
 ## Run and investigate
 
 | Task | Guide |
 | --- | --- |
+| Save, validate or execute a register workload | [Transaction plans](guides/transaction-plans.md) |
 | Upload a history, inspect a conflict or download the evidence | [Web walkthrough](guides/use-cases.md) |
 | Start disposable MySQL or PostgreSQL services | [Standalone databases](../scripts/standalone/README.md) |
 | Compare PolySI, SMT_SI and Viper with fixed limits | [Run and resume a comparison](guides/run-si-experiment.md) |

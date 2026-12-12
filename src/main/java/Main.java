@@ -4,17 +4,19 @@ import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import collector.Collector;
 import config.Config;
-import exceptions.NotImplementedException;
 import generator.general.GeneralGenerator;
+import generator.general.PlanBatch;
+import generator.general.TransactionPlan;
 import history.History;
 import history.serializer.HistorySerializer;
 import lombok.SneakyThrows;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.tuple.Triple;
 import org.reflections.Reflections;
+import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import util.*;
 
@@ -27,24 +29,62 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.Callable;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
-@Slf4j
 @Command(name = "DBTest", mixinStandardHelpOptions = true, version = "DBTest 0.1", description = "Test database isolation level.")
 public class Main implements Callable<Integer> {
 
-    @Parameters(index = "0", description = "Config file")
+    @Parameters(index = "0", arity = "0..1", description = "Config file (omit for --load-plan)")
     private String configFile;
+
+    @Option(names = "--save-plans", description = "Generate plans in a new directory without JDBC")
+    private Path savePlans;
+
+    @Option(names = "--load-plan", description = "Validate one plan and reconstruct pending transactions offline")
+    private Path loadPlan;
+
+    @Option(names = "--execute-plan", description = "Collect and check one saved plan with the supplied database config")
+    private Path executePlan;
+
+    @Option(names = "--sha256", description = "Require this SHA-256 when loading or executing a plan")
+    private String expectedHash;
 
     @Override
     @SneakyThrows
     public Integer call() {
-        log.info("DBTest start");
+        if ((savePlans != null ? 1 : 0) + (loadPlan != null ? 1 : 0) + (executePlan != null ? 1 : 0) > 1
+                || (expectedHash != null && loadPlan == null && executePlan == null)
+                || (loadPlan == null) != (configFile != null)) {
+            throw new IllegalArgumentException("Use CONFIG, --save-plans DIR CONFIG, --load-plan FILE or --execute-plan FILE CONFIG");
+        }
+        if (loadPlan != null) {
+            var plan = TransactionPlan.load(loadPlan, expectedHash);
+            var pending = plan.newHistory();
+            System.out.printf(Locale.ROOT, "plan_sha256=%s sessions=%d pending_transactions=%d operations=%d%n",
+                    HistoryFingerprint.sha256(plan.bytes()), pending.getSessions().size(),
+                    pending.getTransactions().size(), pending.getOperations().size());
+            return 0;
+        }
         var config = new Properties();
         try (var fileInputStream = new FileInputStream(configFile)) {
             config.load(fileInputStream);
+        }
+        if (savePlans != null) {
+            new PlanBatch(config).saveAll(savePlans);
+            return 0;
+        }
+        if (executePlan != null) {
+            var plan = TransactionPlan.load(executePlan, expectedHash);
+            if (Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION))
+                    || !"text".equals(readHistoryType(config))) {
+                throw new IllegalArgumentException("Plan execution requires workload.skipgeneration=false and history.type=text");
+            }
+            plan.parameters().applyTo(config);
+            config.setProperty(Config.WORKLOAD_HISTORY, "1");
+            config.setProperty(Config.WORKLOAD_VARIABLE, "");
+            run(config, plan);
+            return 0;
         }
         // Archived imports keep a path relative to their archived configuration.
         var historyPath = config.getProperty(Config.HISTORY_PATH);
@@ -58,8 +98,14 @@ public class Main implements Callable<Integer> {
         return 0;
     }
 
-    @SneakyThrows
     public void run(Properties config) {
+        run(config, null);
+    }
+
+    @SneakyThrows
+    private void run(Properties config, TransactionPlan replay) {
+        var log = LoggerFactory.getLogger(Main.class);
+        log.info("DBTest start");
         var startedAt = java.time.Instant.now();
         var collectorReflections = new Reflections("collector");
         Set<Class<? extends Collector>> collectorSubClasses = collectorReflections.getSubTypesOf(Collector.class);
@@ -94,16 +140,18 @@ public class Main implements Callable<Integer> {
         try {
             RuntimeInfoRecorder.start();
             RuntimeStageRecorder.createCSV();
-            runPrepared(config, startedAt, collector, checkers, currentDirectory);
+            runPrepared(config, startedAt, collector, checkers, currentDirectory, replay);
         } finally {
             stopRecording();
         }
     }
 
     @SneakyThrows
-    private static void runPrepared(Properties config, java.time.Instant startedAt,
-                                    Class<? extends Collector> collector,
-                                    Map<String, Class<? extends Checker>> checkers, Path currentDirectory) {
+    private void runPrepared(Properties config, java.time.Instant startedAt,
+                             Class<? extends Collector> collector,
+                             Map<String, Class<? extends Checker>> checkers, Path currentDirectory,
+                             TransactionPlan replay) {
+        var log = LoggerFactory.getLogger(Main.class);
         var isolationStr = config.getProperty(Config.CHECKER_ISOLATION);
         List<Triple<Class<? extends Checker>, IsolationLevel, String>> checkerIsoList = new ArrayList<>();
         if (isolationStr.startsWith("[")) {
@@ -121,10 +169,9 @@ public class Main implements Callable<Integer> {
         var enableProfile = Boolean.parseBoolean(config.getProperty(Config.PROFILER_ENABLE));
         var profiler = Profiler.getInstance();
         var skipGeneration = Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION));
-        int historyNum = 1;
-        if (!skipGeneration) {
-            historyNum = Integer.parseInt(config.getProperty(Config.WORKLOAD_HISTORY));
-        } else {
+        var batch = skipGeneration || replay != null ? null : new PlanBatch(config);
+        int historyNum = batch == null ? 1 : batch.getHistories();
+        if (skipGeneration) {
             log.info("Skip workload generation");
             // disable some config
             config.setProperty(Config.DB_TYPE, "NONE");
@@ -133,34 +180,58 @@ public class Main implements Callable<Integer> {
             config.setProperty(Config.WORKLOAD_VARIABLE, "");
         }
         var historyType = readHistoryType(config);
+        if (!skipGeneration && !"text".equals(historyType)) {
+            throw new IllegalArgumentException("Register plans require history.type=text");
+        }
         var historySource = skipGeneration ? snapshotHistory(config, currentDirectory) : null;
         var historySourceSha256 = historySource == null ? null : HistoryFingerprint.sha256(historySource);
         var checkerTimeoutMs = Long.parseLong(config.getProperty(Config.CHECKER_TIMEOUT_MS, "0"));
-        int nBatch = 1;
-        AtomicInteger bugCount = new AtomicInteger();
+        int nBatch = batch == null ? 1 : batch.size();
+        int bugCount = 0;
         List<CheckerResult> checkerResults = new ArrayList<>();
         if (enableProfile) {
             profiler.startTick("run_total_time");
         }
         Map<String, Map<String, Long>> profileInfo = new HashMap<>();
-        TriFunction<Integer, Integer, Integer, Void> runOneShot = (Integer currentBatch, Integer totalBatch, Integer nHist) -> {
-            for (int i = 1; i <= nHist; i++) {
-                var verificationConfig = (Properties) config.clone();
+        BiConsumer<String, String> outputProfileInfo = (String var, String val) -> {
+            var stages = profileInfo.values().stream()
+                    .map(Map::keySet)
+                    .flatMap(Set::stream)
+                    .distinct()
+                    .collect(Collectors.toList());
+            Profiler.createCSV(var, checkerIsoList.stream().map(Triple::getRight).collect(Collectors.toList()), stages);
+            for (var triple : checkerIsoList) {
+                var checkerIsolation = triple.getLeft().getName() + "-" + triple.getMiddle();
+                var avgTime = profiler.getAvgTime(checkerIsolation);
+                var maxMemory = profiler.getMemory(checkerIsolation);
+                var profileMap = profileInfo.getOrDefault(checkerIsolation, new HashMap<String, Long>());
+                var stageTimeList = new ArrayList<Long>();
+                stages.forEach(stage -> stageTimeList.add(profileMap.getOrDefault(stage, 0L)));
+                Profiler.appendToCSV(val, Math.min(avgTime, stageTimeList.stream().reduce(0L, Long::sum)), maxMemory, triple.getRight(), stageTimeList);
+                profiler.removeTag(checkerIsolation);
+            }
+        };
+        for (int point = 0; point < nBatch; point++) {
+            var pointConfig = (Properties) config.clone();
+            if (batch != null) batch.spec(point).applyTo(pointConfig);
+            for (int i = 0; i < historyNum; i++) {
+                var verificationConfig = (Properties) pointConfig.clone();
                 verificationConfig.setProperty(Config.HISTORY_TYPE, historyType);
                 if (historySource != null) {
                     verificationConfig.setProperty(Config.HISTORY_PATH, historySource.toString());
                 }
-                History history = null;
+                History history;
                 if (!skipGeneration) {
-                    // generate history
-                    log.info("Start workload generation {} of {}", i + nHist * currentBatch, nHist * totalBatch);
+                    log.info("Prepare transaction plan {} of {}", i + 1 + historyNum * point, historyNum * nBatch);
                     RuntimeStageRecorder.updateStage("History Collection");
-                    history = new GeneralGenerator(config).generate();
+                    var plan = replay != null ? replay : new GeneralGenerator(batch.spec(point)).plan(i + 1);
+                    PlanBatch.save(currentDirectory.resolve("plans"), point, plan);
+                    history = plan.newHistory();
 
                     // collect result
                     log.info("Start history collection");
                     try {
-                        var collectorInstance = collector.getDeclaredConstructor(Properties.class).newInstance(config);
+                        var collectorInstance = collector.getDeclaredConstructor(Properties.class).newInstance(pointConfig);
                         try {
                             history = collectorInstance.collect(history);
                         } finally {
@@ -213,7 +284,7 @@ public class Main implements Callable<Integer> {
                         case REJECT:
                             log.info("FIND BUG!");
                             // serialize history and output the counterexample
-                            var bugDir = currentDirectory.resolve("bug_" + bugCount.getAndIncrement());
+                            var bugDir = currentDirectory.resolve("bug_" + bugCount++);
                             try {
                                 Files.createDirectories(bugDir);
                             } catch (IOException e) {
@@ -234,43 +305,8 @@ public class Main implements Callable<Integer> {
                     }
                 }
             }
-            return null;
-        };
-
-        var variable = config.getProperty(Config.WORKLOAD_VARIABLE);
-        BiConsumer<String, String> outputProfileInfo = (String var, String val) -> {
-            var stages = profileInfo.values().stream()
-                    .map(Map::keySet)
-                    .flatMap(Set::stream)
-                    .distinct()
-                    .collect(Collectors.toList());
-            Profiler.createCSV(var, checkerIsoList.stream().map(Triple::getRight).collect(Collectors.toList()), stages);
-            for (var triple : checkerIsoList) {
-                var checkerIsolation = triple.getLeft().getName() + "-" + triple.getMiddle();
-                var avgTime = profiler.getAvgTime(checkerIsolation);
-                var maxMemory = profiler.getMemory(checkerIsolation);
-                var profileMap = profileInfo.getOrDefault(checkerIsolation, new HashMap<String, Long>());
-                var stageTimeList = new ArrayList<Long>();
-                stages.forEach(stage -> stageTimeList.add(profileMap.getOrDefault(stage, 0L)));
-                Profiler.appendToCSV(val, Math.min(avgTime, stageTimeList.stream().reduce(0L, Long::sum)), maxMemory, triple.getRight(), stageTimeList);
-                profiler.removeTag(checkerIsolation);
-            }
-        };
-        if (variable != null && !variable.isBlank()) {
-            var fullVariable = "workload." + variable;
-            var valueListString = config.getProperty(fullVariable);
-            var valueList = ConfigParser.parseListString(valueListString);
-            nBatch = valueList.length;
-            for (int i = 0; i < valueList.length; i++) {
-                var value = valueList[i];
-                config.setProperty(fullVariable, value);
-                log.info("Run one shot {} = {}", fullVariable, value);
-                runOneShot.apply(i, nBatch, historyNum);
-                outputProfileInfo.accept(variable, value);
-            }
-        } else {
-            runOneShot.apply(0, nBatch, historyNum);
-            outputProfileInfo.accept(null, "0");
+            boolean scanning = batch != null && !batch.getVariable().isEmpty();
+            outputProfileInfo.accept(scanning ? batch.getVariable() : null, scanning ? batch.value(point) : "0");
         }
 
         if (enableProfile) {
@@ -313,9 +349,21 @@ public class Main implements Callable<Integer> {
         runRecord.setEnvironment(RunRecord.environment());
         runRecord.setCheckerResults(checkerResults);
         runRecord.setStatus("completed");
+        if (configFile != null) closeCliLog();
         RuntimeDataSerializer.getInstance(outputPath, config.getProperty(Config.OUTPUT_RUN_ID))
-                .outputToPath(historyNum * nBatch, bugCount.get(), archivedConfig, enableProfile,
+                .outputToPath(historyNum * nBatch, bugCount, archivedConfig, enableProfile,
                         currentDirectory, checkerResults, runRecord);
+    }
+
+    // On Windows-backed mounts a renamed open log may be invisible until its handle closes.
+    // Leave the console attached for the final metadata and any archive errors.
+    private static void closeCliLog() {
+        var root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        if (root instanceof ch.qos.logback.classic.Logger) {
+            var logger = (ch.qos.logback.classic.Logger) root;
+            var file = logger.getAppender("FILE");
+            if (file != null && logger.detachAppender(file)) file.stop();
+        }
     }
 
     private static void stopRecording() {
@@ -401,8 +449,11 @@ public class Main implements Callable<Integer> {
 
     @SneakyThrows
     public static void main(String... args) {
-        int exitCode = new CommandLine(new Main()).execute(args);
-        if (exitCode == 0) {
+        var main = new Main();
+        var cli = new CommandLine(main);
+        int exitCode = cli.execute(args);
+        if (exitCode == 0 && !cli.isUsageHelpRequested() && !cli.isVersionHelpRequested()
+                && main.configFile != null && main.savePlans == null) {
             FileUtils.deleteDirectory(Paths.get(Config.DEFAULT_CURRENT_PATH).toFile());
         }
         System.exit(exitCode);
