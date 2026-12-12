@@ -1,79 +1,32 @@
-# How to Check a New Database
+# Add a JDBC collector
 
-This guide describes the **current** collector API. The proposed executor/trace evolution is documented separately in [Executor and Logger](../plans/04-executor-and-logger.md).
+Use [MySQLCollector](../../src/main/java/collector/mysql/MySQLCollector.java) as a working example for read-write registers. Start with a disposable database and a dedicated `dbtest` namespace. The proposed [capture format](../plans/workload-and-history.md#capture) is future work.
 
-## 1. Add the JDBC driver
+## Register the driver and collector
 
-Add the database driver to `pom.xml`, using a version compatible with JDK 11 and the target database. For example, the existing MySQL driver uses `mysql:mysql-connector-java:8.0.33`.
+1. Add a JDK 11 compatible JDBC driver to [pom.xml](../../pom.xml). Load the driver explicitly only if auto-discovery fails.
+2. Create a package under `src/main/java/collector/`. Extend [Collector](../../src/main/java/collector/Collector.java) with the key and value types you support. Expose a public static `NAME` and a public constructor accepting `Properties`.
+3. Choose a unique [registration name](../../ROADMAP.md#21-配置键). `Main` discovers subclasses by reflection and selects the name supplied in `db.type`. Add a matching option to [Configuration.vue](../../frontend/src/features/configuration/Configuration.vue) if Web users need it.
 
-Load the driver explicitly in the collector when driver auto-discovery is insufficient:
+## Reuse the register lifecycle
 
-```java
-static {
-    try {
-        Class.forName("com.mysql.cj.jdbc.Driver");
-    } catch (ClassNotFoundException e) {
-        throw new RuntimeException(e);
-    }
-}
-```
+| Method | Responsibility |
+| --- | --- |
+| `collect` | Call `collectRegisters` with a factory that returns a fresh client per session and uses the run's `registerTable` |
+| `createTable` | Create a private table with key and value types that cover the workload |
+| `createVariables` | Establish the initial state. Use `initializeRegisterRows` for prepopulated zero values |
+| `dropDatabase` | Remove only this collection's private table with `dropRegisterTable` |
 
-## 2. Implement a collector
+The shared implementation runs sessions, closes clients, removes uncommitted transactions and adds the initial writes. A nonempty workload with no committed transaction fails. Keep this behavior when adding a dialect.
 
-Create a package under `src/main/java/collector/` and extend `Collector`. Provide a unique registration name and a `Properties` constructor:
+## Adapt SQL only where required
 
-```java
-public class ExampleCollector extends Collector<Long, Long> {
-    public static final String NAME = "EXAMPLE";
+[DBClient](../../src/main/java/collector/DBClient.java) handles JDBC isolation, commit, rollback and retry. It reads with `SELECT val FROM <table> WHERE var=?` and writes with `UPDATE <table> SET val=? WHERE var=?`. The default client raises an error on a missing register.
 
-    public ExampleCollector(Properties config) {
-        super(config);
-    }
-}
-```
+Override `writeSql` and `bindWrite` together when parameter order or types differ. Define missing-row behavior explicitly. For example, the [PostgreSQL reproduction client](../../src/main/java/collector/postgresql_reproduce/PostgreSQLClient.java) uses an upsert and interprets a missing row as the initial zero. Its random delay is specific to that strategy.
 
-`Main` discovers subclasses through reflection and selects one using `db.type=EXAMPLE`. Existing names are `MYSQL`, `POSTGRES`, `POSTGRES-SAVE`, `H2`, and `MARIA`; do not reuse them.
+## Verify the adapter
 
-Implement the abstract methods:
-
-- `collect`: prepare the schema, execute sessions, fill observed read values, handle unsuccessful transactions, and return the collected history.
-- `createTable`: create the required database objects.
-- `createVariables`: insert initial keys and values.
-- `dropDatabase`: clean up only objects owned by the test run.
-
-Use `src/main/java/collector/mysql/MySQLCollector.java` as the reference. Share the lifecycle in `Collector.collectRegisters` and assign SQL to the private `registerTable` in the dedicated `dbtest` namespace. The collector removes the table it created.
-
-## 3. Extend DBClient only when necessary
-
-`DBClient` already provides JDBC connections, transaction isolation, commit/rollback retry, and read-write register SQL. Reuse it when the database is compatible.
-
-Override or extend it when the dialect or operation model differs. A write currently maps to:
-
-```sql
-UPDATE <registerTable> SET val = ? WHERE var = ?;
-```
-
-A read currently maps to:
-
-```sql
-SELECT val FROM <registerTable> WHERE var = ?;
-```
-
-The returned value is written back into the history operation. Preserve session order, transaction boundaries, rollback behavior, and actual observed values. Do not fabricate values for failed or empty reads.
-
-## 4. Check configuration and consumers
-
-- Confirm `db.isolation` maps to the intended JDBC isolation constant and verify the database's actual semantics.
-- Keep JDBC URLs and credentials in local configuration, not in committed examples or generated artifacts.
-- If the UI needs a new database option, update `frontend/src/features/configuration/Configuration.vue` as well as the Java collector.
-- Add a Compose file under `scripts/standalone/` only when it provides a reproducible local test service.
-
-## 5. Validate
-
-Using JDK 11 and a dedicated database:
-
-1. Run `mvn -B -DskipTests package` and the relevant local tests.
-2. Execute a small generated workload through the CLI; verify keys, read values, transaction outcomes, and cleanup.
-3. Exercise retry and rollback behavior with a controlled failure.
-4. Run the same small case through FastAPI and inspect logs, bug output, and result packaging.
-5. Document any unverified database versions, external checkers, or native dependencies explicitly.
+- Follow the [build instructions](../../ROADMAP.md#22-环境与常用命令) and [register isolation tests](../../src/test/java/collector/RegisterCollectorTest.java). Keep credentials in local configuration.
+- Check the actual database isolation, initial reads, read-after-write values, transaction order and cleanup on a small generated workload. Exercise rollback and retry with a controlled failure.
+- For a Web option, repeat the case through FastAPI and inspect the submitted configuration and archive. Record the database and driver versions and mark unverified combinations explicitly.

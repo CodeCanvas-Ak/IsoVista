@@ -1,14 +1,23 @@
 # IsoVista documentation
 
-Start with the [root README](../README.md) to build and run IsoVista. Consult the [code map](../ROADMAP.md) for current behavior, configuration, and verification records.
+[Start IsoVista with Docker](../README.md#run-this-checkout-with-docker) from the repository root. Use the first guide to check a history without a running database.
 
-| Directory | Contents |
+## Run and investigate
+
+| Task | Guide |
 | --- | --- |
-| `guides/` | [Local Web demo](guides/use-cases.md), [SI checker comparison](guides/run-si-experiment.md), and [offline history reduction](guides/run-history-reduction.md) |
-| `development/` | [Add a checker](development/how-to-implement-a-new-checker.md) or [add a database](development/how-to-check-a-new-database.md) |
-| `plans/` | [Design documents](plans/README.md) and [implementation milestones](plans/11-roadmap.md) |
-| `images/` | Diagrams and screenshots used by the documentation |
+| Upload a history, inspect a conflict or download the evidence | [Web walkthrough](guides/use-cases.md) |
+| Start disposable MySQL or PostgreSQL services | [Standalone databases](../scripts/standalone/README.md) |
+| Compare PolySI, SMT_SI and Viper with fixed limits | [Run and resume a comparison](guides/run-si-experiment.md) |
+| Minimize a rejected history and verify the remaining cycle | [Offline reduction](guides/run-history-reduction.md) |
 
-Java sources live in `src/`, the FastAPI service in `backend/`, and the Web client in `frontend/`. `benchmarks/` contains regression and measurement inputs, `examples/` contains sample histories, and `scripts/` contains experiment and local service commands. Run the commands from the repository root unless a guide specifies a different directory.
+## Develop and extend
 
-Runtime archives belong in `result/`. Use `.local/` for private working material and saved local diagnostics. Both are excluded from version control.
+| Task | Start here |
+| --- | --- |
+| Find code, configuration, test commands or known limitations | [Code map](../ROADMAP.md) · [Contributing](../CONTRIBUTING.md) |
+| Extend the Java pipeline | [Add a checker](development/how-to-implement-a-new-checker.md) · [Add a database](development/how-to-check-a-new-database.md) |
+| Work on the UI or run browser tests | [Frontend](../frontend/README.md) |
+| Choose the next implementation task | [Milestones](plans/11-roadmap.md) · [Platform goals and design](plans/README.md) |
+
+Keep runtime archives under `result/` and private notes under `.local/`. Both are excluded from version control.

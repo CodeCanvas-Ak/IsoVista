@@ -1,40 +1,30 @@
-# IsoVista 目标态设计文档
+# IsoVista 平台目标
 
-本目录保存后续设计，不代表功能已经实现。代码现状、已验证环境与当前风险以 [ROADMAP.md](../../ROADMAP.md) 为准；实际开发顺序以 [11 · 单人实施路线图](11-roadmap.md) 为准。
+**下一步从 [M1 事务计划](11-roadmap.md#m1) 开始。** 现有工具能比较已导入的历史。接下来的目标是保存负载计划，在真实数据库上多次执行，逐次取回实测历史，再让不同 checker 检查同一份输入。
 
-## 阅读约定
-
-- **先实现项目能力**。从[可复现计划](11-roadmap.md#m1)开始，打通采集、归档、同历史比较和参数扫描。已有上传、图解释和离线归约继续复用。
-- **按证据核对覆盖**。[C1–C6](01-vision-and-architecture.md#criteria) 给出长期目标、现状和缺口。SQL 谓词、基准目录、checker 接入和多库验证都有实施入口。高级合成、在线和白盒能力按依赖启动。
-- **设计逐步落地**：文档中的新目录、字段和接口是目标契约。实现时应先写最小版本和回归测试，再回写实际结果，不把计划字段冒充现有能力。
-- **只保留必要规则**：文献用于解释设计来源，具体结论以原论文为准；不在各文档重复堆砌文献清单、数量指标或未经实测的性能目标。
-
-## 文档索引
-
-| 文档 | 唯一职责 | 用途 |
-| --- | --- | --- |
-| [01 · 愿景与总体架构](01-vision-and-architecture.md) | 目标边界、组件关系与演进原则 | 主线指导 |
-| [02 · Benchmark 与回归历史](02-benchmark-suite.md) | 历史样例、预期结论、来源与负载模板规范 | 主线 |
-| [03 · Workload Generator](03-workload-generator.md) | 可复现负载参数、事务模板与生成器扩展 | 基础先行，高级生成可选 |
-| [04 · Executor 与 Logger](04-executor-and-logger.md) | 执行观测、trace、数据库能力与 SQL 扩展 | 采集与扩库 |
-| [05 · History Synthesizer](05-history-synthesizer.md) | 历史归一化、变换与定向合成 | 归一化与 SQL 表示 |
-| [06 · History Checkers](06-history-checkers.md) | checker 适配、结果语义与交叉验证 | 主线 |
-| [07 · Bug Reducer](07-bug-reducer.md) | 历史归约、复现与去重的边界 | 复用离线归约 |
-| [08 · Visualization](08-visualization.md) | 图数据契约、异常解释与运行展示 | 主线 |
-| [09 · Performance Analysis](09-performance-analysis.md) | 指标定义与公平对比协议 | 主线 |
-| [10 · Experiment Automation](10-experiment-automation.md) | 实验配置、运行产物、断点续跑与图表生成 | 主线 |
-| [11 · 单人实施路线图](11-roadmap.md) | 阶段依赖、任务顺序与阶段验收 | 执行入口 |
-
-## 内容归属
-
-| 信息 | 唯一维护位置 |
+| 想解决的问题 | 唯一维护位置 |
 | --- | --- |
-| 当前目录、配置键、API、已知问题 | 根目录 `ROADMAP.md` |
-| 当前扩展操作步骤 | [开发指南](../README.md)中的 `development/` |
-| C1–C6、长期目标与组件边界 | `01` |
-| checker 结果状态与兼容性 | `06` |
-| 性能指标与比较方法 | `09` |
-| 实验配置、manifest 与 artifact 布局 | `10` |
-| 阶段顺序与完成标准 | `11` |
+| 现在有哪些功能、如何运行、验证到哪一步 | [代码地图](../../ROADMAP.md)及[使用指南](../README.md) |
+| 先做哪项、何时能进入下一步 | [实施路线图](11-roadmap.md) |
+| 如何生成计划、记录真实执行、导出历史、接入负载 | [负载与历史](workload-and-history.md) |
+| 如何选 checker、处理分歧、复查反例、做可比实验 | [检查与分析](checking-and-analysis.md) |
 
-修改某一契约时，只更新其归属文档和直接消费者；其他文档使用相对链接引用，避免多份拷贝逐渐失真。
+本目录保存设计。示例中的拟议字段要等实现后才能使用。功能落地后将实际命令与限制写回代码地图或指南，只在这里维护剩余设计和验收条件。
+
+<a id="criteria"></a>
+## 平台目标与缺口
+
+| 目标 | 达标条件 | 已有基础与主要缺口 |
+| --- | --- | --- |
+| C1 工具接入 | 可编译模板，新增适配代码 ≤200 行，贯通判定、反例和性能记录 | 已有反射发现和 `CheckerRunner`，缺统一注册与端到端样例。[M5](11-roadmap.md#m5) |
+| C2 公平比较 | 任意两个规格和输入假设兼容的实现可同机、同历史、同预算一键比较，保留可比阶段和原始指标 | 三种 SI 实现可比已导入的 text，待接采集历史和其他组合。[M3](11-roadmap.md#m3) · [M5](11-roadmap.md#m5) |
+| C3 基准覆盖 | 支持 KV 和 SQL 谓词，逐项标明 TPC 系、YCSB、SmallBank、RUBiS、Twitter 和文献用例的覆盖范围 | 已有寄存器生成、list-append 导入和固定回归，缺模板、谓词观测与判定。[M5](11-roadmap.md#m5) · [M6](11-roadmap.md#m6) |
+| C4 数据库覆盖 | 实测至少 12 种独立产品，包含云 NewSQL 和 NoSQL | 现有 5 个注册名对应 4 种产品。PostgreSQL 两种策略只计一次，导入样本不计。[M2](11-roadmap.md#m2) · [M7](11-roadmap.md#m7) |
+| C5 自动化 | 一份配置驱动生成、采集、扫描、检查、续跑和复现 | Java 单维扫描和 Python 固定历史矩阵尚未连通。[M1](11-roadmap.md#m1) 至 [M4](11-roadmap.md#m4) |
+| C6 自动分析 | 从原始记录重建时序、阶段堆叠、散点、完成率和预期符合率 | 已有耗时、内存、阶段图和判定表，待补跨历史统计、时序与未知预期。[M3](11-roadmap.md#m3) · [M4](11-roadmap.md#m4) |
+
+表中的 C4 表示数据库覆盖。代码中的 `checker/C4` 是检查器名称。
+
+## 设计来源
+
+最初的 12 份设计见 [上游 ai/plan](https://github.com/hengxin/IsoVista/tree/0f571958ffc174aea967af3e298aec4ad803a8dd/ai/plan)。`36e8e08` 将它们迁到本目录。用 `git show 001b10c:docs/plans/03-workload-generator.md` 可查合并前的单篇设计，其他主题同理。

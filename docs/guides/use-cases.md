@@ -20,6 +20,8 @@ Upload the recorded Dgraph history. PolySI reports `reject`. Open **Bugs** and s
 - Select a cycle edge with derivation evidence and expand it to inspect the supporting transactions and dependencies. Collapse the derivation to return focus to the cycle, or switch to the full graph to see all archived context. PolySI can choose different witnesses across runs of the same history, so select an expandable edge in the graph you see.
 - Select **Original DOT** to download `conflict.dot`, or select **Bug archive** to save it with `bug.json` and `bug_hist.txt`. The bug manifest attributes the counterexample to its checker and isolation level. The DOT records edge directions, labels, cycle markers, and derivation links.
 
+For a worked example, compare the [cycle](../images/dgraph_si_bug_collapsed.png) with the [expanded derivation](../images/dgraph_si_bug_expanded.png). Follow the edge from transaction 429 to 400 on key 378. Expanding it reveals transaction 234 and the dependencies behind the edge.
+
 ### Inspect a failed run
 
 Create a text file in a temporary directory containing the single line `invalid history line`. To create it and print its path on Windows, run the following in PowerShell.
@@ -46,19 +48,19 @@ Select **Download** in **Runs**. For the accept and reject scenarios, `run.json`
 
 ## Compare SI checkers on the same history
 
-1. Upload the same history for all checkers.
+1. Upload a single text history for all three checkers.
 2. Select the PolySI, Viper, and VeriStrong snapshot isolation options in **Checker Setting**.
 3. After the run, compare verdicts, total time, stage profiles, and runtime information.
 
 ![Runtime information](../images/runtime_info.png)
 
-For a rigorous comparison, also record the history hash, timeout, memory limit, software versions, and machine environment. Compare semantic verdicts independently of the witness each checker emits, and record timeouts and execution errors separately. [Performance Analysis](../plans/09-performance-analysis.md)
+For a rigorous comparison, also record the history hash, timeout, memory limit, software versions, and machine environment. Compare semantic verdicts independently of the witness each checker emits, and record timeouts and execution errors separately. [Performance metrics](../plans/checking-and-analysis.md#metrics)
 
 ## Execute a generated workload against a local database
 
 1. Start a disposable MySQL or PostgreSQL test database. [Standalone Compose files and test credentials](../../scripts/standalone/README.md)
 2. Enter its JDBC URL, credentials, collector type, and database isolation level.
-3. Configure a small workload and one compatible checker, then start the run.
+3. Turn off **Skip Generator**, configure a small workload and one compatible checker, then start the run.
 4. Inspect logs and artifacts before increasing the workload size.
 
-Record the database isolation level and checker specification separately. When IsoVista runs in Docker, use a JDBC host reachable from its container. On Docker Desktop, `host.docker.internal` addresses services published on the host. Use a disposable test database because collectors may create, clear, or drop `dbtest` objects.
+Record the database isolation level and checker specification separately. When IsoVista runs in Docker, use a JDBC host reachable from its container. On Docker Desktop, `host.docker.internal` addresses services published on the host. Grant the test account permission to create and drop private tables in `dbtest`.

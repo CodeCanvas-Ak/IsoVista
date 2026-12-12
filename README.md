@@ -2,21 +2,7 @@
 
 IsoVista is a black-box database isolation checking system. It generates or loads transaction histories, executes workloads on supported databases, checks histories with multiple algorithms, and visualizes counterexamples and runtime profiles.
 
-## Current capabilities
-
-- Check read-write register and list-append histories with integrated C4, PolySI, VeriStrong, Viper, and Elle-based checkers.
-- Check configured RC, RR, RA, TCC, SI, and SER specifications, subject to each checker's model and assumptions.
-- Collect histories through JDBC collectors for MySQL, PostgreSQL, MariaDB, and H2.
-- Upload existing histories, inspect dependency graphs, and download bug artifacts.
-- Monitor runtime information and checker stage profiles through the Web UI.
-- Compare SI checkers on archived histories under shared Docker resource limits and rebuild reports offline.
-- Reduce supported PolySI counterexamples and independently recheck the resulting dependency cycle.
-
-Feature support depends on the selected history model and external runtime. See [ROADMAP.md](ROADMAP.md) for exact registration names, current limitations, and verification status.
-
-## Architecture
-
-![IsoVista architecture](docs/images/arch.png)
+Start with the [upload walkthrough](docs/guides/use-cases.md#demonstrate-si-with-uploaded-histories) or browse the [documentation index](docs/README.md). The [code map](ROADMAP.md) lists current features and limitations. The [implementation roadmap](docs/plans/11-roadmap.md) covers future work.
 
 ## Run this checkout with Docker
 
@@ -25,7 +11,7 @@ docker build -t isovista:local .
 docker run --name isovista-demo --rm -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:8000:8000 isovista:local
 ```
 
-Run these commands from the repository root. The Web UI listens at `http://127.0.0.1:8080` and the backend at `http://127.0.0.1:8000`. The demo uses packaged histories and needs no running database. [Local SI demo](docs/guides/use-cases.md#demonstrate-si-with-uploaded-histories)
+Run these commands from the repository root. The Web UI listens at `http://127.0.0.1:8080` and the backend at `http://127.0.0.1:8000`. For a first run, turn on **Skip Generator**, choose **Read-Write Register(Text)**, upload the [valid SI example](benchmarks/regression/si-valid-accept/history.txt), select **Snapshot Isolation(PolySI)** and click **Start**. The expected result is `accept`. Uploads require no running database.
 
 Download the ZIP archives before stopping the demo with `docker stop isovista-demo`. Docker removes the demo container and its local results after it stops.
 
@@ -38,24 +24,21 @@ docker run --name IsoVista \
   isovista:local
 ```
 
-Generated workloads require a dedicated test database. JDBC collectors create one private table per collection in the `dbtest` database or schema and remove that table when the run ends.
+JDBC collectors create one private table per collection in the `dbtest` database or schema and remove that table when the run ends.
 
-## Local development
+## What you can check
 
-Prerequisites:
+- Load register or list-append histories. For generated register workloads, use a dedicated MySQL, PostgreSQL, MariaDB or H2 database.
+- Select supported combinations of C4, PolySI, VeriStrong, Viper and Elle. Each implementation has [specific models, isolation levels and runtime requirements](ROADMAP.md#21-配置键).
+- Inspect counterexamples and performance profiles, download original artifacts, compare SI checkers under Docker limits, or reduce PolySI counterexamples offline.
 
-- JDK 11 for Java builds and tests
-- Node.js 24 and npm for the frontend
-- Python 3.10 with `backend/requirements.txt` (the CI baseline)
-- Additional native or external dependencies for MonoSAT, VeriStrong, Viper, Elle, and database integration tests
-
-The verified commands, startup order, configuration keys, and current environment constraints are maintained in [ROADMAP.md](ROADMAP.md). Frontend-specific commands are in [frontend/README.md](frontend/README.md). Local MySQL and PostgreSQL Compose files are documented in [scripts/standalone/README.md](scripts/standalone/README.md).
+![IsoVista architecture](docs/images/arch.png)
 
 ## History input
 
 ### Read-write register
 
-Text operations use `r/w(key, value, session id, txn id)`:
+Each text operation specifies the key, value, session ID and transaction ID in that order.
 
 ```text
 w(1,0,0,0)
@@ -66,25 +49,11 @@ r(2,0,1,2)
 
 ### List-append
 
-IsoVista can load Jepsen/Elle-style list-append histories. See the [Jepsen history format](https://github.com/jepsen-io/history) and the existing examples under `examples/histories/`.
+For a [Jepsen-style](https://github.com/jepsen-io/history) list-append history, use the [accepted EDN example](benchmarks/regression/elle-list-append-accept/history.edn) with the Elle checker. The register and list formats carry different semantics.
 
-## Usage and extension guides
+## Development
 
-- Find the guide or design document you need. [Documentation index](docs/README.md)
-- [Reproduce the SI checker comparison](docs/guides/run-si-experiment.md). Run a Docker-budgeted YAML experiment and regenerate the figures from its archive.
-- Shorten a PolySI counterexample while retaining a verified cycle. [Offline history reduction](docs/guides/run-history-reduction.md)
-- [Contributing guide](CONTRIBUTING.md): development workflow, change expectations, and pull-request checklist.
-- Walk through the SI demo, checker comparisons, and generated workloads. [Use cases](docs/guides/use-cases.md)
-- [How to check a new database](docs/development/how-to-check-a-new-database.md): current collector extension steps.
-- [How to implement a new checker](docs/development/how-to-implement-a-new-checker.md): current checker contract and registration.
-- [Target-state designs](docs/plans/README.md): proposed designs, not implemented features.
-- [Single-person implementation roadmap](docs/plans/11-roadmap.md): prioritized stages and acceptance criteria.
-
-## Known limitations
-
-- The backend defaults to one worker and gives each run its own input and work directory. Concurrent runs still share machine resources.
-- Native libraries and external checkers require a compatible runtime. A successful frontend build does not prove that the full checking pipeline works.
-- Large workloads can exhaust local resources. Start with small histories and record timeout, OOM, and execution errors separately from semantic verdicts.
+See [setup and test commands](ROADMAP.md#22-环境与常用命令), [task guides](docs/README.md) and [contributing](CONTRIBUTING.md). Native libraries and external checkers require a compatible runtime. Use small inputs first and record timeouts, out-of-memory events and errors separately from semantic verdicts.
 
 ## Related projects
 

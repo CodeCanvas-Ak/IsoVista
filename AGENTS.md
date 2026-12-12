@@ -4,20 +4,22 @@
 
 - 若根目录存在本地 `NEXT_SESSION_HANDOFF.md`，先读它补充最近会话上下文。该文件已由 `.gitignore` 和 `.dockerignore` 排除，长期事实以代码和验证记录为准。
 - 开始任务前先读 [ROADMAP.md](ROADMAP.md) 的「代码地图」「配置与运行」「当前风险」「执行路线」。它是当前代码事实的唯一常驻入口，代码核对基线记录在该文件顶部。
-- [docs/plans/](docs/plans) 是目标态设计稿，不代表功能已经实现；实施顺序只看 [11-roadmap](docs/plans/11-roadmap.md)。
+- [平台设计](docs/plans/README.md)记录目标与缺口。实施顺序只看[路线图](docs/plans/11-roadmap.md)。
 - 实现状态以源码和测试为准。外部 checker、数据库、原生库或 Docker 未实际验证时，明确写「未验证」。
 
 ## 按任务定位
 
-| 任务 | 先读 | 主要改动位置 |
+Java 路径相对 `src/main/java/`，其他路径相对仓库根目录。具体用法看[指南索引](docs/README.md)。
+
+| 任务 | 先读 | 修改入口 |
 | --- | --- | --- |
-| 主流程、配置、批量实验 | ROADMAP 的「配置与运行」；目标设计再看 `docs/plans/10-experiment-automation.md` | `src/main/java/Main.java`、`config/Config.java`、`util/ConfigParser.java` |
-| 新增或修改 checker | `docs/development/how-to-implement-a-new-checker.md`；目标设计再看 `docs/plans/06-history-checkers.md` | `checker/**`、对应 `src/test/java/*Verifier*` |
-| 新增数据库 | `docs/development/how-to-check-a-new-database.md` | `collector/**`、`pom.xml`、`scripts/standalone/` |
-| 历史格式与样例 | ROADMAP 的「代码地图」；目标设计再看 `docs/plans/02-benchmark-suite.md` | `history/**`、`examples/histories/` |
-| 后端、运行队列或 API | ROADMAP 的「FastAPI 与 Vue 契约」 | `backend/main.py`、`frontend/src/api/` |
-| 前端展示 | `docs/plans/08-visualization.md` 及当前组件 | `frontend/src/features/` |
-| 实验与分析图表 | `docs/guides/run-si-experiment.md`、`docs/plans/09-performance-analysis.md` | `benchmarks/experiments/`、`scripts/experiments/` |
+| 主流程、配置 | [配置键](ROADMAP.md#21-配置键) | `Main.java`、`config/Config.java`、`util/ConfigParser.java` |
+| Checker | [接入步骤](docs/development/how-to-implement-a-new-checker.md) · [兼容性设计](docs/plans/checking-and-analysis.md#checker) | `checker/`、`src/test/java/`、`benchmarks/regression/` |
+| 数据库 | [接入步骤](docs/development/how-to-check-a-new-database.md) · [采集设计](docs/plans/workload-and-history.md#capture) | `collector/`、`pom.xml`、`scripts/standalone/` |
+| 生成与历史 | [计划设计](docs/plans/workload-and-history.md#plan) | `generator/`、`history/`、`examples/histories/` |
+| 队列与 API | [FastAPI 与 Vue 契约](ROADMAP.md#14-fastapi-与-vue-契约) | `backend/`、`frontend/src/api/` |
+| 前端展示 | [前端指南](frontend/README.md) | `frontend/src/features/` |
+| 实验、分析与归约 | [SI 实验](docs/guides/run-si-experiment.md) · [离线归约](docs/guides/run-history-reduction.md) · [实验设计](docs/plans/checking-and-analysis.md#experiment) | `benchmarks/experiments/`、`scripts/experiments/` |
 
 ## 全仓约束
 
@@ -28,33 +30,15 @@
 5. 不删除或弱化失败测试来换取通过，不用未运行的检查声称验证完成。
 6. 未经用户要求，不执行 commit、push、发布或历史改写。
 
-## 常用命令
+## 验证入口
 
-```bash
-# Java：需要 JDK 11
-mvn -B -DskipTests package
-mvn -B -Dtest=HistoryLoaderSerializerTest test
-mvn -B clean test
-
-# 后端语法与隔离回归
-python -m compileall -q backend
-python -m unittest backend.test_main backend.test_graph_view
-
-# 前端：在 frontend/ 下执行
-npm ci
-npm run build
-
-# 正式集成镜像
-docker build --no-cache -t isovista .
-```
-
-JDK 25 与项目的 Lombok 1.18.26 不兼容，会表现为大量 Lombok 生成成员缺失。先用 JDK 11 建立基线，不要误报为代码回归。
+[分层命令和测试环境](ROADMAP.md#22-环境与常用命令)按改动选择。局部快测目标 30 秒内，优先跑相关类或模块。涉及原生 checker、外部进程或完整历史矩阵时单独跑全量验证，核对实际发现数和跳过项。JDK 25 与项目 Lombok 不兼容，先用 JDK 11 复核。
 
 ## 开发约定（oil-dev）
 
-- 快测：`mvn -B -Dtest={target} test`（JDK 11）；前端改完后在 `frontend/` 跑 `npm run build`。
-- 重测：`mvn -B clean test`；涉及 Web 流程时补后端启动与 API 冒烟。
-- 门禁：`mvn -B -DskipTests package`、`python -m compileall -q backend`、`cd frontend && npm ci && npm run build`；发布前再跑 `docker build --no-cache -t isovista .`。
+- 快测：`mvn -B -Dtest={target} test`（JDK 11）。前端改完后在 `frontend/` 跑 `npm run build`。
+- 重测：`mvn -B clean test`。涉及 Web 流程时补后端启动与 API 冒烟。
+- 门禁：`mvn -B -DskipTests package`、`python -m compileall -q backend`、`cd frontend && npm ci && npm run build`。发布前再跑 `docker build --no-cache -t isovista .`。
 - 高风险：`src/main/java/checker/**`、`src/main/java/Main.java`、`backend/main.py`、`Dockerfile`、`config.properties`。
 - 禁改：`third_party/**`。
 

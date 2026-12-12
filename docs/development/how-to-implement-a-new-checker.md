@@ -1,78 +1,29 @@
-# How to Implement a New Checker
+# Add a checker
 
-This guide describes the current checker API. `CheckerRunner` records a result for each check and distinguishes acceptance and rejection from timeout, OOM, error, and an unsupported input model.
+Start with the [Checker interface](../../src/main/java/checker/Checker.java) and a working adapter. [PolySI](../../src/main/java/checker/PolySI/PolySI.java) produces DOT graphs, [Elle](../../src/main/java/checker/elle/Elle.java) supports optional SVG output, and [Viper](../../src/main/java/checker/Viper/Viper.java) runs an external tool without a graph.
 
-## 1. Implement the interface
+## Register the implementation
 
-Create a class under `src/main/java/checker/` that implements `Checker`, exposes a unique static `NAME`, and provides a `Properties` constructor:
+1. Implement `Checker<KeyType, ValType>` under `src/main/java/checker/`. Expose a unique public static `NAME` and a public `Properties` constructor for reflection.
+2. Map one unambiguous `checker.isolation` value to that name and the intended `IsolationLevel` in [ConfigParser](../../src/main/java/util/ConfigParser.java). Check the [current mappings](../../ROADMAP.md#21-配置键) for conflicts.
+3. To expose the checker in the UI, add the option in [Configuration.vue](../../frontend/src/features/configuration/Configuration.vue) and verify the value received by the Java parser.
 
-```java
-public class ExampleChecker implements Checker<Long, Long> {
-    public static final String NAME = "EXAMPLE";
+## Define the input and result
 
-    public ExampleChecker(Properties config) {
-        // Read checker-specific settings and initialize resources.
-    }
-}
-```
+| Hook | Contract |
+| --- | --- |
+| `supportsHistoryType` | Override the default when only particular formats are supported. The runner marks incompatible types as skipped |
+| `verify` | Return `true` for acceptance and `false` for a verified violation. Propagate invalid input or tool failure explicitly |
+| `getProfileInfo` | Report measured stages in milliseconds. Omit unavailable stages. Use existing names such as `Construction`, `Encoding`, `Pruning`, `Solving` or `Traversal` when the boundaries match |
+| `outputDotFile` | For DOT output, write the last counterexample to the supplied path |
+| `counterexampleFormat` and `outputCounterexample` | Override for SVG or no graph. Declare `none` for unsupported output and use the project's `NotImplementedException` for unavailable hooks |
 
-`Main` discovers the implementation through reflection and constructs it with the current `Properties` object.
+Document initialization, write uniqueness, read sources, aborted operations and model assumptions. For external processes register the PID with `RuntimeInfoRecorder.addPid(process.pid())`, retain stdout and stderr and verify that the current invocation produced a valid verdict. [CheckerRunner](../../src/main/java/checker/result/CheckerRunner.java) separates timeouts, OOM, errors and skipped inputs from semantic results.
 
-## 2. Implement the verification hooks
+For DOT, preserve node and edge identity, direction, labels, `ops`, `relate_to`, `style` and `in_cycle` where applicable. Check the [graph API](../../ROADMAP.md#14-fastapi-与-vue-契约) and confirm the UI can display the archived evidence. A rejected history remains available even when there is no graph.
 
-### `verify`
+## Verify the change
 
-```java
-boolean verify(History<Long, Long> history);
-```
+Add a minimal accepted history and a rejected one with known expectations. Choose additional cases for assumptions the adapter relies on. For external tools, cover failure to start, invalid output, timeouts and exit-code handling. Verify the actual counterexample format and any reported stage units.
 
-Return `true` when the input satisfies the checker's specification and `false` when a violation is found. Document the supported isolation level, data model, initialization rules, duplicate-write behavior, and any completeness assumptions. Invalid or unsupported input should fail explicitly rather than being reported as a semantic violation.
-
-For JNI or subprocess implementations, preserve the original output and error stream. When starting a subprocess, register its PID so runtime monitoring can include it:
-
-```java
-RuntimeInfoRecorder.addPid(process.pid());
-```
-
-### `outputDotFile`
-
-```java
-void outputDotFile(String path);
-```
-
-After a violation, write the counterexample graph to the supplied path. The backend parses DOT with pydot, and `BugView.vue` consumes the resulting nodes and edges. Preserve the attributes expected by `GET /view/{bug_id}`, including node/edge IDs, labels, `ops`, `relate_to`, `style`, and `in_cycle` where applicable. Optional attributes may be absent—for example, a single-transaction node has no `relate_to`—and the API will return empty values instead of failing the whole view.
-
-Declare the supported input model with `supportsHistoryType`. For counterexamples, implement `counterexampleFormat` and `outputCounterexample` when the format differs from the default DOT hook. Choose `none` or throw the project's `NotImplementedException` when no graph is available. The runner still archives the history.
-
-If SI or SER explanation utilities apply, see the existing `AnomalyInterpreter` usage under `src/main/java/checker/`. Validate both graph syntax and the Web view; generating a DOT file alone is not enough.
-
-### `getProfileInfo`
-
-```java
-Map<String, Long> getProfileInfo();
-```
-
-Return stage durations in milliseconds. Use the existing names where applicable:
-
-- Solver-based checkers: `Construction`, `Encoding`, `Pruning`, `Solving`.
-- Graph-based checkers: `Construction`, `Traversal`.
-
-Do not report missing measurements as zero. Keep total runtime, stage timing, and output I/O distinguishable for later performance analysis.
-
-## 3. Register the configuration
-
-Add an unambiguous `checker.isolation` entry in `util/ConfigParser.java`, mapping the configuration value to the checker `NAME` and the intended `IsolationLevel`. See the current mappings in [ROADMAP](../../ROADMAP.md).
-
-If the checker should be selectable in the UI, update `frontend/src/features/configuration/Configuration.vue` and verify the submitted configuration against the Java parser.
-
-## 4. Add regression coverage
-
-Under `src/test/java/`, add at least:
-
-- A minimal accepting history and a minimal rejecting history.
-- Boundary cases for initialization, duplicate writes, aborted operations, and the supported data model.
-- Counterexample DOT generation and parsing checks.
-- Stage profile presence and units.
-- For external tools: non-zero exit, malformed output, timeout, and missing dependency behavior.
-
-Run the focused test with JDK 11, then the full relevant verifier suite. Record native libraries, solver versions, and any tests that could not be executed.
+Run the [focused tests and relevant integration checks](../../ROADMAP.md#22-环境与常用命令). Add reproducible inputs to [the regression suite](../../benchmarks/regression/) with the intended checker, specification and verdict. Record any native libraries or external tools that remain unverified.
