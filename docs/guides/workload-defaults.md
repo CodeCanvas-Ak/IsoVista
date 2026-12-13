@@ -22,11 +22,15 @@ python scripts/experiments/workloads.py smallbank --output result/default-bank
 
 ## YCSB point operations
 
+For ordered reads with a concurrent insert, use the separate [YCSB Scan plan](ycsb-scan.md).
+
 The [default](../../benchmarks/workloads/ycsb/default.properties) takes the read/update mix from [YCSB workload A](https://github.com/brianfrankcooper/YCSB/blob/master/workloads/workloada). Each record has one BIGINT field. Preload keys 1 through 8 with zero, then issue a single SELECT or UPDATE per transaction. Each update assigns a new positive version for that key. Seed 42 yields 12 reads and 12 updates. Concurrent read results remain unknown until execution.
 
 Use the [plan commands](transaction-plans.md) with `workload.type=ycsb` and `workload.operation=1`. The other register parameters retain their domains, including read probability [0,1] and uniform, zipf (default exponent 1.5) or hotspot sampling. The sampler is IsoVista's own. This subset omits multi-field payloads, YCSB key scrambling, inserts, deletes, scans and read-modify-write. The empty-table POSTGRES strategy is incompatible. Use POSTGRES-SAVE for PostgreSQL.
 
 ## SmallBank transactions
+
+Use the separate [Balance and Amalgamate experiment](smallbank-balance.md) for name lookup, three-table joins and non-locking reads across a transfer.
 
 The [plan](../../benchmarks/workloads/smallbank/plan.json) adapts the [five SmallBank programs](https://www.vldb.org/pvldb/vol14/p2141-vandevoort.pdf#page=3) to point operations. Customers have fixed numeric IDs from 1 through `accounts`. Savings for customer i uses key 2i−1 and checking uses 2i. This omits customer-name lookups, joins and predicate checks. All amounts are signed 64-bit integer cents. Each row starts at `initialCents` (nonnegative) and version 0. Each inner array is one session, each command a separate JDBC transaction. The executor locks the rows it reads with SELECT FOR UPDATE, including for BALANCE.
 

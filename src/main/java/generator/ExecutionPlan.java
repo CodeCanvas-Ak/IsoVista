@@ -3,8 +3,11 @@ package generator;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonToken;
 import generator.general.TransactionPlan;
+import generator.rubis.AuctionPlan;
+import generator.smallbank.BalancePlan;
 import generator.smallbank.SmallBankPlan;
 import generator.tpcc.StockLevelPlan;
+import generator.ycsb.ScanPlan;
 import history.History;
 import util.HistoryFingerprint;
 
@@ -44,6 +47,9 @@ public interface ExecutionPlan {
                 parser.nextToken();
                 if ("template".equals(name)) {
                     if (StockLevelPlan.TEMPLATE.equals(parser.getValueAsString())) return StockLevelPlan.parse(bytes);
+                    if (AuctionPlan.TEMPLATE.equals(parser.getValueAsString())) return AuctionPlan.parse(bytes);
+                    if (BalancePlan.TEMPLATE.equals(parser.getValueAsString())) return BalancePlan.parse(bytes);
+                    if (ScanPlan.TEMPLATE.equals(parser.getValueAsString())) return ScanPlan.parse(bytes);
                     if (RangePlan.TEMPLATE.equals(parser.getValueAsString())) return RangePlan.parse(bytes);
                     if (SmallBankPlan.TEMPLATE.equals(parser.getValueAsString())) return SmallBankPlan.parse(bytes);
                     break;

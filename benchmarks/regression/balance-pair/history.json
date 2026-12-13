@@ -1,0 +1,224 @@
+{
+  "format": "smallbank-balance-history/v1",
+  "events": [
+    {
+      "event": "initial",
+      "input": {
+        "mode": "pair",
+        "customer": "alice",
+        "source": "alice",
+        "target": "bob"
+      },
+      "rows": [
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "savings",
+          "cents": 1000,
+          "version": 0
+        },
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "checking",
+          "cents": 200,
+          "version": 0
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "kind": "savings",
+          "cents": 2000,
+          "version": 0
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "kind": "checking",
+          "cents": 400,
+          "version": 0
+        },
+        {
+          "id": 3,
+          "name": "carol",
+          "kind": "savings",
+          "cents": 3000,
+          "version": 0
+        },
+        {
+          "id": 3,
+          "name": "carol",
+          "kind": "checking",
+          "cents": 600,
+          "version": 0
+        },
+        {
+          "id": 4,
+          "name": "dave",
+          "kind": "savings",
+          "cents": 4000,
+          "version": 0
+        },
+        {
+          "id": 4,
+          "name": "dave",
+          "kind": "checking",
+          "cents": 800,
+          "version": 0
+        }
+      ],
+      "rowCount": 8,
+      "complete": true,
+      "totalCents": 12000
+    },
+    {
+      "event": "a_read_1",
+      "input": {
+        "mode": "pair",
+        "customer": "alice",
+        "source": "alice",
+        "target": "bob"
+      },
+      "rows": [
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "savings",
+          "cents": 1000,
+          "version": 0
+        },
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "checking",
+          "cents": 200,
+          "version": 0
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "kind": "savings",
+          "cents": 2000,
+          "version": 0
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "kind": "checking",
+          "cents": 400,
+          "version": 0
+        }
+      ],
+      "rowCount": 4,
+      "complete": true,
+      "totalCents": 3600
+    },
+    {
+      "event": "b_amalgamate",
+      "input": {
+        "mode": "pair",
+        "customer": "alice",
+        "source": "alice",
+        "target": "bob"
+      },
+      "rows": [
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "savings",
+          "cents": 1000,
+          "version": 0
+        },
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "checking",
+          "cents": 200,
+          "version": 0
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "kind": "checking",
+          "cents": 400,
+          "version": 0
+        }
+      ],
+      "rowCount": 3,
+      "complete": true,
+      "totalCents": 1600,
+      "affected": 3,
+      "updates": [
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "savings",
+          "cents": 0,
+          "version": 1
+        },
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "checking",
+          "cents": 0,
+          "version": 1
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "kind": "checking",
+          "cents": 1600,
+          "version": 1
+        }
+      ]
+    },
+    {
+      "event": "b_commit"
+    },
+    {
+      "event": "a_read_2",
+      "input": {
+        "mode": "pair",
+        "customer": "alice",
+        "source": "alice",
+        "target": "bob"
+      },
+      "rows": [
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "savings",
+          "cents": 0,
+          "version": 1
+        },
+        {
+          "id": 1,
+          "name": "alice",
+          "kind": "checking",
+          "cents": 0,
+          "version": 1
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "kind": "savings",
+          "cents": 2000,
+          "version": 0
+        },
+        {
+          "id": 2,
+          "name": "bob",
+          "kind": "checking",
+          "cents": 1600,
+          "version": 1
+        }
+      ],
+      "rowCount": 4,
+      "complete": true,
+      "totalCents": 3600
+    },
+    {
+      "event": "a_commit"
+    }
+  ]
+}

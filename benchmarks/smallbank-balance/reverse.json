@@ -1,0 +1,9 @@
+{
+  "template": "smallbank-balance/v1",
+  "input": {
+    "mode": "pair",
+    "customer": "alice",
+    "source": "bob",
+    "target": "alice"
+  }
+}

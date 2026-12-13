@@ -1,0 +1,18 @@
+schema_version: 1
+id: rubis-first
+kind: regression
+model: rubis-bid
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/rubis-first/history.json
+  description: An empty auction receives its first bid between joined reads.
+anomalies: [phantom]
+assumptions: [fixed-auctions, complete-public-bids, single-store-bid]
+checks:
+  - checker: AuctionSnapshot
+    isolation: AUCTION_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject

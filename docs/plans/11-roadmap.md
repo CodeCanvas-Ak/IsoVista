@@ -1,8 +1,8 @@
 # IsoVista 实施路线图
 
-> 2026-12-12 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读和 TPC-C Stock-Level 子集，其他谓词和 M7 待推进。
+> 2026-12-13 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读、TPC-C Stock-Level、YCSB Scan、SmallBank Balance 和 RUBiS StoreBid 子集，其他谓词和 M7 待推进。
 
-**下一步按 [M6](#m6) 补原始业务谓词。** 下一项是 YCSB Scan，先明确起始键、排序、返回上限和并发插入导致的窗口变化。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
+**下一步按 [M6](#m6) 补原始业务谓词。** 已在 SmallBank 和 RUBiS 复现跨表读取在两库 RR 下的差异。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -71,7 +71,13 @@
 
 [TPC-C Stock-Level 子集](../guides/stock-level.md)已在 H2 和 PostgreSQL 实测。固定地区和订单明细，读取最近 20 个订单的去重商品，按本仓库存和阈值计数。受控更新使数量同为 2、商品身份变化。StockSnapshot 核对完整行集，PolySI 在可转换时检查库存版本依赖。重复读用于 SI 对照，不据此评价 TPC-C 合规性。
 
-**剩余范围**　先补 YCSB Scan 与并发插入，保留顺序和截断边界，再推进其他业务谓词。当前未覆盖完整 TPC-C、订单窗口并发变动、删除和多写者。
+[YCSB Scan 子集](../guides/ycsb-scan.md)按字符串主键从起点升序取前 N 条。H2 和 PostgreSQL 实测窗口内插入、插在起点、满窗之后、起点之前和未满窗增长。ScanSnapshot 核对完整有序行，PolySI 检查受限窗口版本投影。
+
+[SmallBank Balance 子集](../guides/smallbank-balance.md)按姓名读储蓄和支票，中间由 Amalgamate 转走全部资金。RR 下 H2 2.2.222 返回混合版本，PostgreSQL 16.16 保留初始余额。另用双客户联合查询验证总额相等时的明细变化，按实测版本记录结果。
+
+[RUBiS StoreBid 子集](../guides/rubis-bid.md)用同一笔出价对比分表读和重复联合读。H2 和 PostgreSQL 在 RR 下的分表结果不同。加价、同价、低价、首次出价和其他拍品对照均已实测，核对最高价、领先者、笔数和明细。
+
+**剩余范围**　继续补 Twitter 和文献用例的业务谓词。当前未覆盖完整 TPC-C、订单窗口并发变动、删除和多写者。
 
 **通过条件**　至少一条真实链路能区分受控正反例、回看行集差异，观测不足时明确跳过。随后按原始语义逐项补 TPC-C、YCSB、SmallBank、RUBiS、Twitter 和文献用例。分别列明来源、覆盖表、默认实例和回归预期，具备第二个兼容产品后交叉验证。
 

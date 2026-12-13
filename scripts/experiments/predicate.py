@@ -5,7 +5,7 @@ import json
 import shutil
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from analyze import sha256
@@ -60,18 +60,22 @@ def java(image, directory, properties, flags=(), network="none", *, plan=None, h
 
 
 def collect(output, image, pg_image, cases, history_type):
-    with postgres(pg_image) as container:
+    with (postgres(pg_image) if pg_image else nullcontext()) as container:
         for position, isolation in cases:
             directory = output / "captures" / f"{position}-{isolation}"
             plan = output / f"{position}.json"
-            config = ["db.type=POSTGRES-SAVE", "db.url=jdbc:postgresql://127.0.0.1:5432/postgres",
-                      "db.username=postgres", "db.password=", "db.isolation=" + LEVELS[isolation],
-                      "workload.skipgeneration=false"]
+            if container:
+                config = ["db.type=POSTGRES-SAVE", "db.url=jdbc:postgresql://127.0.0.1:5432/postgres",
+                          "db.username=postgres"]
+            else:
+                config = ["db.type=H2", "db.url=jdbc:h2:mem:predicate", "db.username=sa"]
+            config.extend(["db.password=", "db.isolation=" + LEVELS[isolation], "workload.skipgeneration=false"])
             flags = ["--collect-only", "--execute-plan", "/plan.json", "--sha256", sha256(plan)]
-            java(image, directory, config, flags, "container:" + container, plan=plan, history_type=history_type)
+            java(image, directory, config, flags, "container:" + container if container else "none",
+                 plan=plan, history_type=history_type)
 
 
-def validate_capture(directory, plan, isolation, change):
+def validate_capture(directory, plan, isolation, change, *, db_type="POSTGRES-SAVE"):
     run = read(directory / "run.json")
     folder = directory / "captures/capture-1"
     capture = read(folder / "capture.json")
@@ -81,7 +85,7 @@ def validate_capture(directory, plan, isolation, change):
     trace = [json.loads(line) for line in (folder / "trace.jsonl").read_bytes().splitlines()]
     if ((folder / "incomplete").exists() or run["status"] != "collected" or run["checker_results"]
             or len(run["captures"]) != 1 or capture["status"] != "complete"
-            or capture["schedule_complete"] is not True or capture["db_type"] != "POSTGRES-SAVE"
+            or capture["schedule_complete"] is not True or capture["db_type"] != db_type
             or capture["outcomes"] != {"A": "committed", "B": "committed"}
             or capture["committed"] != 2 or capture["planned"] != 2
             or capture["trace_sha256"] != sha256(folder / "trace.jsonl")
@@ -115,13 +119,15 @@ def run_checks(directory, history, image, history_type, checkers, archived):
     return {c["checker"]: c["status"] for c in checks}
 
 
-def experiment(description, history_type, default_image, cases, check):
+def experiment(description, history_type, default_image, cases, check, *, allow_h2=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--image", default=default_image)
     parser.add_argument("--output", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--recheck", type=Path, help="Use existing captures without starting PostgreSQL")
     mode.add_argument("--report-only", type=Path, help="Rebuild from a full capture and check archive without Docker")
+    if allow_h2:
+        mode.add_argument("--h2", action="store_true", help="Capture in embedded H2 instead of PostgreSQL")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True)
@@ -131,7 +137,7 @@ def experiment(description, history_type, default_image, cases, check):
     image = docker_json("image", "inspect", args.image)[0]["Id"]
     source = args.recheck.resolve() if args.recheck else output
     if not args.recheck:
-        pg = docker_json("image", "inspect", "postgres:16-alpine")[0]["Id"]
+        pg = None if allow_h2 and args.h2 else docker_json("image", "inspect", "postgres:16-alpine")[0]["Id"]
         for position in sorted({case[0] for case in cases}):
             shutil.copyfile(ROOT / "benchmarks" / history_type / f"{position}.json", output / f"{position}.json")
         write_json(output / "images.json", {"cli": image, "postgres": pg})

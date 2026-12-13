@@ -3,6 +3,9 @@ package checker;
 import history.History;
 import history.RangeHistory;
 import history.PredicateHistory;
+import history.AuctionHistory;
+import history.BalanceHistory;
+import history.ScanHistory;
 import history.StockLevelHistory;
 
 import java.nio.file.Path;
@@ -17,6 +20,30 @@ public interface Checker<KeyType, ValType> {
      * @return true if the history is valid, false otherwise
      */
     boolean verify(History<KeyType, ValType> history);
+
+    default String auctionLimitation(AuctionHistory history) {
+        return "checker does not support RUBiS bids";
+    }
+
+    default boolean verifyAuction(AuctionHistory history, Path archive) {
+        throw new UnsupportedOperationException("No RUBiS bid adapter");
+    }
+
+    default String balanceLimitation(BalanceHistory history) {
+        return "checker does not support SmallBank balances";
+    }
+
+    default boolean verifyBalance(BalanceHistory history, Path archive) {
+        throw new UnsupportedOperationException("No SmallBank Balance adapter");
+    }
+
+    default String scanLimitation(ScanHistory history) {
+        return "checker does not support YCSB scans";
+    }
+
+    default boolean verifyScan(ScanHistory history, Path archive) {
+        throw new UnsupportedOperationException("No YCSB Scan adapter");
+    }
 
     default String stockLimitation(StockLevelHistory history) {
         return "checker does not support Stock-Level histories";

@@ -1,0 +1,18 @@
+schema_version: 1
+id: rubis-mixed
+kind: regression
+model: rubis-bid
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/rubis-mixed/history.json
+  description: Synthetic second join pairs an empty summary with a new bid.
+anomalies: [read-skew]
+assumptions: [fixed-auctions, complete-public-bids, single-store-bid]
+checks:
+  - checker: AuctionSnapshot
+    isolation: AUCTION_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject

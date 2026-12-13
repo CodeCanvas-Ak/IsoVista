@@ -1,0 +1,166 @@
+{
+  "format": "rubis-bid-history/v1",
+  "events": [
+    {
+      "event": "initial",
+      "input": {
+        "mode": "joined",
+        "readItem": 3,
+        "bid": {
+          "id": 5,
+          "item": 3,
+          "bidder": 14,
+          "cents": 1200
+        }
+      },
+      "complete": true,
+      "items": [
+        {
+          "item": 1,
+          "count": 3,
+          "maxCents": 2000,
+          "leader": 12
+        },
+        {
+          "item": 2,
+          "count": 1,
+          "maxCents": 5000,
+          "leader": 21
+        },
+        {
+          "item": 3,
+          "count": 0,
+          "maxCents": 0,
+          "leader": 0
+        }
+      ],
+      "bids": [
+        {
+          "id": 4,
+          "item": 2,
+          "bidder": 21,
+          "cents": 5000
+        },
+        {
+          "id": 3,
+          "item": 1,
+          "bidder": 13,
+          "cents": 1500
+        },
+        {
+          "id": 2,
+          "item": 1,
+          "bidder": 12,
+          "cents": 2000
+        },
+        {
+          "id": 1,
+          "item": 1,
+          "bidder": 11,
+          "cents": 1000
+        }
+      ],
+      "bidCount": 4
+    },
+    {
+      "event": "a_read_1",
+      "input": {
+        "mode": "joined",
+        "readItem": 3,
+        "bid": {
+          "id": 5,
+          "item": 3,
+          "bidder": 14,
+          "cents": 1200
+        }
+      },
+      "complete": true,
+      "items": [
+        {
+          "item": 3,
+          "count": 0,
+          "maxCents": 0,
+          "leader": 0
+        }
+      ],
+      "bids": [],
+      "bidCount": 0
+    },
+    {
+      "event": "b_store_bid",
+      "input": {
+        "mode": "joined",
+        "readItem": 3,
+        "bid": {
+          "id": 5,
+          "item": 3,
+          "bidder": 14,
+          "cents": 1200
+        }
+      },
+      "complete": true,
+      "items": [
+        {
+          "item": 3,
+          "count": 1,
+          "maxCents": 1200,
+          "leader": 14
+        }
+      ],
+      "bids": [
+        {
+          "id": 5,
+          "item": 3,
+          "bidder": 14,
+          "cents": 1200
+        }
+      ],
+      "bidCount": 1,
+      "previous": {
+        "item": 3,
+        "count": 0,
+        "maxCents": 0,
+        "leader": 0
+      },
+      "inserted": 1,
+      "updated": 1
+    },
+    {
+      "event": "b_commit"
+    },
+    {
+      "event": "a_read_2",
+      "input": {
+        "mode": "joined",
+        "readItem": 3,
+        "bid": {
+          "id": 5,
+          "item": 3,
+          "bidder": 14,
+          "cents": 1200
+        }
+      },
+      "complete": true,
+      "items": [
+        {
+          "item": 3,
+          "count": 0,
+          "maxCents": 0,
+          "leader": 0
+        }
+      ],
+      "bids": [
+        {
+          "id": 5,
+          "item": 3,
+          "bidder": 14,
+          "cents": 1200
+        }
+      ],
+      "bidCount": 1
+    },
+    {
+      "event": "a_commit"
+    }
+  ]
+}

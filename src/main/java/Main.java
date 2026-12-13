@@ -6,14 +6,20 @@ import checker.result.CheckerRunner;
 import collector.Collector;
 import collector.Capture;
 import collector.RangeCollector;
+import collector.AuctionCollector;
+import collector.BalanceCollector;
+import collector.ScanCollector;
 import collector.StockLevelCollector;
 import config.Config;
 import generator.ExecutionPlan;
 import generator.RangePlan;
 import generator.PredicatePlan;
 import generator.tpcc.StockLevelPlan;
+import generator.ycsb.ScanPlan;
 import generator.general.GeneralGenerator;
 import generator.general.PlanBatch;
+import generator.rubis.AuctionPlan;
+import generator.smallbank.BalancePlan;
 import generator.smallbank.SmallBankPlan;
 import history.History;
 import history.PredicateHistory;
@@ -276,9 +282,18 @@ public class Main implements Callable<Integer> {
                         RuntimeStageRecorder.updateStage("Predicate Collection");
                         PlanBatch.save(currentDirectory.resolve("plans"), point, replay);
                         String file = "plans/" + PlanBatch.filename(point, replay);
-                        var record = replay instanceof RangePlan
-                                ? new RangeCollector().collect(currentDirectory, pointConfig, (RangePlan) replay, file)
-                                : new StockLevelCollector().collect(currentDirectory, pointConfig, (StockLevelPlan) replay, file);
+                        Map<String, Object> record;
+                        if (replay instanceof AuctionPlan) {
+                            record = new AuctionCollector().collect(currentDirectory, pointConfig, (AuctionPlan) replay, file);
+                        } else if (replay instanceof BalancePlan) {
+                            record = new BalanceCollector().collect(currentDirectory, pointConfig, (BalancePlan) replay, file);
+                        } else if (replay instanceof ScanPlan) {
+                            record = new ScanCollector().collect(currentDirectory, pointConfig, (ScanPlan) replay, file);
+                        } else if (replay instanceof RangePlan) {
+                            record = new RangeCollector().collect(currentDirectory, pointConfig, (RangePlan) replay, file);
+                        } else {
+                            record = new StockLevelCollector().collect(currentDirectory, pointConfig, (StockLevelPlan) replay, file);
+                        }
                         runRecord.getCaptures().add(record);
                         predicateSource = currentDirectory.resolve((String) record.get("history_path"));
                     }
@@ -530,6 +545,9 @@ public class Main implements Callable<Integer> {
             case "elle":
                 return "edn";
             case "range":
+            case "rubis-bid":
+            case "smallbank-balance":
+            case "ycsb-scan":
             case "stock-level":
                 return "json";
             default:

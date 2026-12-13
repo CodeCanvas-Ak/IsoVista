@@ -30,6 +30,9 @@ JDBC collectors create one private table per collection in the `dbtest` database
 
 - Load register or list-append histories. For generated register workloads, use a dedicated MySQL, PostgreSQL, MariaDB or H2 database.
 - Reproduce a [concurrent insert between two SQL range reads](docs/guides/range-insert.md) and check the complete row sets with RangeSnapshot and Viper.
+- See which row a concurrent insert displaces in an [ordered YCSB scan](docs/guides/ycsb-scan.md).
+- Compare [SmallBank balance reads across a transfer](docs/guides/smallbank-balance.md) on H2 and PostgreSQL.
+- Check whether the [RUBiS auction summary and bid history](docs/guides/rubis-bid.md) agree across a new bid.
 - Select supported combinations of C4, PolySI, VeriStrong, Viper and Elle. Each implementation has [specific models, isolation levels and runtime requirements](ROADMAP.md#21-配置键).
 - Inspect counterexamples and performance profiles, download original artifacts, compare SI checkers under Docker limits, or reduce PolySI counterexamples offline.
 

@@ -1,0 +1,18 @@
+schema_version: 1
+id: rubis-tie
+kind: regression
+model: rubis-bid
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/rubis-tie/history.json
+  description: The original leader remains but a fourth bid appears.
+anomalies: [read-skew]
+assumptions: [fixed-auctions, complete-public-bids, single-store-bid]
+checks:
+  - checker: AuctionSnapshot
+    isolation: AUCTION_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject

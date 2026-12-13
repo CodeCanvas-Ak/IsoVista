@@ -1,0 +1,18 @@
+schema_version: 1
+id: balance-split
+kind: regression
+model: smallbank-balance
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/balance-split/history.json
+  description: A reads old savings and new checking in one Balance transaction.
+anomalies: [read-skew]
+assumptions: [fixed-accounts, complete-balance-versions, single-amalgamate]
+checks:
+  - checker: BalanceSnapshot
+    isolation: BALANCE_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject

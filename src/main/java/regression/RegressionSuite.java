@@ -7,6 +7,9 @@ import config.Config;
 import history.History;
 import history.RangeHistory;
 import history.PredicateHistory;
+import history.AuctionHistory;
+import history.BalanceHistory;
+import history.ScanHistory;
 import history.StockLevelHistory;
 import lombok.extern.slf4j.Slf4j;
 import org.yaml.snakeyaml.Yaml;
@@ -295,6 +298,15 @@ public final class RegressionSuite {
             if ("sql-range-insert".equals(regressionCase.getModel())) {
                 historyType = RangeHistory.TYPE;
                 predicate = RangeHistory.load(historyPath);
+            } else if ("rubis-bid".equals(regressionCase.getModel())) {
+                historyType = AuctionHistory.TYPE;
+                predicate = AuctionHistory.load(historyPath);
+            } else if ("smallbank-balance".equals(regressionCase.getModel())) {
+                historyType = BalanceHistory.TYPE;
+                predicate = BalanceHistory.load(historyPath);
+            } else if ("ycsb-scan".equals(regressionCase.getModel())) {
+                historyType = ScanHistory.TYPE;
+                predicate = ScanHistory.load(historyPath);
             } else if ("tpcc-stock-level".equals(regressionCase.getModel())) {
                 historyType = StockLevelHistory.TYPE;
                 predicate = StockLevelHistory.load(historyPath);

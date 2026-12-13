@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-12 · 基于 `15bf408` 和 M6 Stock-Level 改动核对多表读取、库存更新和两种 SI 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-13 · 基于 `d1177ac` 和 M6 本地改动核对 YCSB Scan、SmallBank Balance、RUBiS StoreBid 和两种 SI 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -9,6 +9,9 @@
 ```text
 计划    GeneralGenerator → TransactionPlan 或 SmallBankPlan 显式输入 → JDBC Collector → 实测历史 ─┐
 范围    RangePlan → 双连接 RangeCollector → RangeHistory → RangeSnapshot / Viper
+竞拍    AuctionPlan → AuctionCollector → AuctionHistory → AuctionSnapshot / PolySI
+余额    BalancePlan → BalanceCollector → BalanceHistory → BalanceSnapshot / PolySI
+扫描    ScanPlan → ScanCollector → ScanHistory → ScanSnapshot / PolySI
 库存    StockLevelPlan → StockLevelCollector → StockLevelHistory → StockSnapshot / PolySI
 导入    text / Elle → 原始文件快照 → Loader → 历史 ──┴→ CheckerRunner → 结果、反例与运行归档
 
@@ -46,6 +49,12 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 
 [Stock-Level 指南](docs/guides/stock-level.md)覆盖 TPC-C 的三表子集。显式 [StockLevelPlan](src/main/java/generator/tpcc/StockLevelPlan.java) 使用同一组 CLI 命令和固定调度。[StockLevelCollector](src/main/java/collector/StockLevelCollector.java) 记录订单窗口、去重后的本仓库存和低库存集合。[StockLevelHistory](src/main/java/history/StockLevelHistory.java) 与 range 共用有序采集和归档。结果包含 `stock_level_diff.json`，符合[投影约束](src/main/java/checker/PolySI/StockProjection.java)时 PolySI 另存 `stock_versions.txt`，拒绝时可输出 DOT。FastAPI 和 Vue 不开放 stock-level 输入。
 
+[YCSB Scan 指南](docs/guides/ycsb-scan.md)使用独立的 [ScanPlan](src/main/java/generator/ycsb/ScanPlan.java) 和双连接 [ScanCollector](src/main/java/collector/ScanCollector.java)。在 H2 和 POSTGRES-SAVE 上从起始字符串键升序取前 N 条，B 在 A 的两次读之间插入并提交。[ScanHistory](src/main/java/history/ScanHistory.java) 记录起点、方向、上限和实际行序。`scan_diff.json` 并列初始窗口、插入后窗口及两次实际返回，单列被挤出的尾行。PolySI 仅在[可投影](src/main/java/checker/PolySI/ScanProjection.java)时输出 `scan_versions.txt`。限 CLI，FastAPI 和 Vue 仍只导入 text、Elle。
+
+[SmallBank Balance 指南](docs/guides/smallbank-balance.md)使用独立的 [BalancePlan](src/main/java/generator/smallbank/BalancePlan.java)。[BalanceCollector](src/main/java/collector/BalanceCollector.java)建 Account、Savings、Checking 三张私有表，按姓名分两次读单客户余额或重复联合读取两位客户。两条读语句之间提交一次 Amalgamate。提交后从独立连接核对八条余额，在 `capture.json` 保留 `final_balances` 和 `final_cents`。[BalanceHistory](src/main/java/history/BalanceHistory.java) 保存金额和版本，生成 `balance_diff.json`。PolySI 在[可投影](src/main/java/checker/PolySI/BalanceProjection.java)时写入 `balance_versions.txt`。仅 CLI，FastAPI 和 Vue 沿用原有格式。
+
+[RUBiS StoreBid 指南](docs/guides/rubis-bid.md)使用 [AuctionPlan](src/main/java/generator/rubis/AuctionPlan.java) 和 [AuctionCollector](src/main/java/collector/AuctionCollector.java)。A 分表读拍品摘要和出价明细，或重复两次 LEFT JOIN。B 在两条语句之间提交出价，同时更新笔数、最高价和领先者。提交后独立连接核对 `capture.json` 中的 `final_items`、`final_bids`。[AuctionHistory](src/main/java/history/AuctionHistory.java) 保留出价顺序，在 `auction_diff.json` 显示按明细重算的摘要。PolySI 在[可转换](src/main/java/checker/PolySI/AuctionProjection.java)时保存 `auction_versions.txt`。仅 CLI，FastAPI 和 Vue 仍只导入 text、Elle。
+
 ### 1.4 FastAPI 与 Vue 契约
 
 | 接口或边界 | 当前行为 |
@@ -66,7 +75,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | --- | --- |
 | 数据库 | `db.url`、`db.username`、`db.password`、`db.type`、`db.isolation` |
 | 负载 | `workload.type`（生成支持 general、ycsb，后者每事务一次操作，smallbank 仅重载）、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
-| 已有历史 | `history.path`、`history.type`（`text`、`elle` 或 CLI 专用的 `range`、`stock-level`） |
+| 已有历史 | `history.path`、`history.type`（`text`、`elle` 或 CLI 专用的 `range`、`stock-level`、`ycsb-scan`、`smallbank-balance`、`rubis-bid`） |
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |
 
@@ -77,7 +86,10 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 | 配置值 | 实现 |
 | --- | --- |
 | `READ_COMMITTED` / `REPEATABLE_READ` / `READ_ATOMICITY` / `TRANSACTIONAL_CAUSAL_CONSISTENCY` | `C4` |
-| `SNAPSHOT_ISOLATION` | `PolySI`，含受限 stock-level 版本投影 |
+| `SNAPSHOT_ISOLATION` | `PolySI`，含受限 stock-level、ycsb-scan、smallbank-balance 和 rubis-bid 版本投影 |
+| `AUCTION_SNAPSHOT_ISOLATION` | [AuctionSnapshot](src/main/java/checker/AuctionSnapshot.java)，仅 rubis-bid |
+| `BALANCE_SNAPSHOT_ISOLATION` | [BalanceSnapshot](src/main/java/checker/BalanceSnapshot.java)，仅 smallbank-balance |
+| `SCAN_SNAPSHOT_ISOLATION` | [ScanSnapshot](src/main/java/checker/ScanSnapshot.java)，仅 ycsb-scan |
 | `STOCK_SNAPSHOT_ISOLATION` | [StockSnapshot](src/main/java/checker/StockSnapshot.java)，仅 stock-level |
 | `SERIALIZABLE` | `SMT_SER` |
 | `POLYSI_SERIALIZABLE` | `PolySER`，仅 text。与 `SMT_SER` 一样解析到 `SERIALIZABLE` |
@@ -93,7 +105,7 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 **局部快测**　按改动选择一项或一组。Maven 可直接替换测试类名。
 
 ```bash
-mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest,RangeTest,StockLevelTest test
+mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest,RangeTest,StockLevelTest,ScanTest,BalanceTest,AuctionTest test
 python -m unittest backend.test_main backend.test_graph_view
 python -B -m unittest discover -s scripts/experiments
 node --test frontend/src/features/bugs/graphPresentation.test.js
@@ -129,6 +141,9 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M6 RUBiS StoreBid，2026-12-13 | JDK 11 全量 126 项，固定回归 47 条零跳过，脚本 38 项通过。H2 2.2.222 和 PostgreSQL 16.16 各跑 6 个计划 × RC、RR。只有加价和同价的分表读在 RR 下两库结果不同。两种 SI 检查共 48 次判定符合预期 |
+| M6 SmallBank Balance，2026-12-13 | JDK 11 全量 121 项、固定回归 37 条零跳过，脚本 35 项通过。H2 2.2.222 和 PostgreSQL 16.16 各跑 4 个计划 × RC、RR，32 次 SI 判定符合实测基线。仅 split-rr 历史不同，H2 混读 1000 分，PostgreSQL 读到 1200 分。两库各自重采历史一致，离线复查与重新生成的报告及 JSON 一致 |
+| M6 YCSB Scan，2026-12-13 | JDK 11 全量 117 项、固定回归 31 条零跳过，脚本 32 项通过。H2 2.2.222 和 PostgreSQL 16.16 各跑 5 个计划 × RC、RR，逐组历史字节一致。窗口内插入、起点插入和未满窗增长仅在 RC 下被两种 SI 检查拒绝。重新采集、停库复查和纯 Python 重建的报告及 JSON 一致 |
 | M6 Stock-Level，2026-12-12 | JDK 11 全量 112 项、固定回归 27 条零跳过，脚本 30 项通过。H2 2.2.222 和 PostgreSQL 16.16 的库存替换与窗口外更新各跑 RC、RR，四组历史逐字节相同，两个实现仅对 RC 下的替换拒绝。重新采集、停库复查与纯 Python 重建的 Markdown 和 JSON 一致。旧范围实验复跑与旧归档重建一致 |
 | M6 范围双读，2026-12-12 | JDK 11 干净复跑 108 项，固定回归 23 条，零跳过。另一次全量里原有 Dgraph 的 Viper 检查超过 300 秒，复跑用时约 37 秒并返回 reject，原因未确定。实验脚本 28 项通过。H2 2.2.222 和 PostgreSQL 16.16 均实测区间内外 × RC、RR 四格，两个实现只在区间内 RC 拒绝。PostgreSQL 停库复查、禁用 Docker 后重建的报告和 JSON 与原件一致 |
 | M5.5，2026-12-12 | JDK 11 全量 101 项、固定回归 16 条零跳过，脚本 26 项通过。五种默认例均运行，分别拒绝不兼容选择。SmallBank 在 H2 2.2.222、PostgreSQL 16.16 各 8 笔提交、1 笔余额不足回滚，最终 3700 分。PolySER 与离线 SMT_SER 均返回 accept，预期未知。YCSB 两份历史由 SMT_SI 离线复核，均与 PolySI 一致。两种新负载在其他数据库未验证 |
@@ -149,7 +164,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 - **计划边界。** v1 计划记录寄存器操作，跨会话读返回和提交确认由单独的调度文件约束。相同计划可能产生不同的数据库交错和读值。`TpccGenerator` 只生成 Stock-Level 子集的初始行，需显式重载计划。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集边界。** 逐事务尝试刷新 trace，硬中断可能丢失未刷新尾部。带 `incomplete` 标记的采集不能用于检查。采集失败时保留 `current/` 供诊断。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。
 - **比较范围有限。** 同预算比较限于 text 寄存器历史，三个 SI 实现和两个 SER 实现各自成组。寄存器实验采集和扫描仍限 PostgreSQL RC、RR 与 SI 检查。范围实验只对照正确性。按实际判定汇总未知预期，另列已知预期且符合的耗时。多维扫描由 Python 展开，每个组合单独调用 Java 生成计划。小规模样例用于验证流程，耗时含启动成本，无法据此判断算法扩展性。
-- **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。范围双读限单表、一个写者、一次新键插入和相同主键区间的两次完整读取。两次都遗漏同一初始行时，RangeSnapshot 拒绝，Viper 跳过。Stock-Level 固定地区和订单，只更新库存。未覆盖一般 SQL、订单并发变动和删除。
+- **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。范围双读限单表、一个写者、一次新键插入和相同主键区间的两次完整读取。两次都遗漏同一初始行时，RangeSnapshot 拒绝，Viper 跳过。Stock-Level 固定地区和订单，只更新库存。YCSB Scan 限单表字符串主键、一个字段和一次新键插入。SmallBank Balance 仅覆盖固定客户和一个转账事务。RUBiS 只含一次公开出价，不含代理竞价或结拍。未覆盖一般 SQL、订单并发变动和删除。
 - **外部工具限制。** SMT 原生输入压紧稀疏事务号，保留零起始和会话内递增校验。回归与对照每项独立 JVM，避免原生库重载。PolySI 与 SMT 可输出 DOT，Elle 绘制 SVG 依赖 Graphviz，Viper 无反例图。
 - **资源共享。** Web 并发仍竞争数据库和机器资源。实验使用串行调度并核验 cgroup，CPU 配额不保证独占核心。前端图与图表保留独立懒加载单元，修改分包时同时验证 Run 和 Bug 路由。
 

@@ -1,0 +1,94 @@
+{
+  "format": "ycsb-scan-history/v1",
+  "events": [
+    {
+      "event": "initial",
+      "rows": [
+        {
+          "key": "user1",
+          "field0": 1
+        },
+        {
+          "key": "user10",
+          "field0": 10
+        },
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        },
+        {
+          "key": "user40",
+          "field0": 40
+        }
+      ],
+      "row_count": 5,
+      "complete": true
+    },
+    {
+      "event": "a_read_1",
+      "query": {
+        "startKey": "user10",
+        "order": "key_asc",
+        "recordCount": 3
+      },
+      "rows": [
+        {
+          "key": "user10",
+          "field0": 10
+        },
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        }
+      ],
+      "row_count": 3,
+      "complete": true
+    },
+    {
+      "event": "b_insert",
+      "inserted": {
+        "key": "user15",
+        "field0": 15
+      },
+      "affected_rows": 1
+    },
+    {
+      "event": "b_commit"
+    },
+    {
+      "event": "a_read_2",
+      "query": {
+        "startKey": "user10",
+        "order": "key_asc",
+        "recordCount": 3
+      },
+      "rows": [
+        {
+          "key": "user10",
+          "field0": 10
+        },
+        {
+          "key": "user15",
+          "field0": 15
+        },
+        {
+          "key": "user20",
+          "field0": 20
+        }
+      ],
+      "row_count": 3,
+      "complete": true
+    },
+    {
+      "event": "a_commit"
+    }
+  ]
+}

@@ -6,6 +6,9 @@
 
 | Task | Guide |
 | --- | --- |
+| Compare an auction leader, count and public bids | [RUBiS StoreBid](guides/rubis-bid.md) |
+| Check cross-table balances before and after a transfer | [SmallBank Balance](guides/smallbank-balance.md) |
+| Inspect a bounded scan after a concurrent insert | [YCSB Scan](guides/ycsb-scan.md) |
 | Compare Stock-Level items and stock versions across a commit | [TPC-C Stock-Level subset](guides/stock-level.md) |
 | Reproduce a phantom and check complete result sets | [SQL range reads](guides/range-insert.md) |
 | Try register, list-append, blind-write, YCSB or SmallBank examples | [Run a workload default](guides/workload-defaults.md) |

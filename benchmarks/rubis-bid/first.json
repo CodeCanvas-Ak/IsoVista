@@ -1,0 +1,13 @@
+{
+  "template": "rubis-bid/v1",
+  "input": {
+    "mode": "joined",
+    "readItem": 3,
+    "bid": {
+      "id": 5,
+      "item": 3,
+      "bidder": 14,
+      "cents": 1200
+    }
+  }
+}

@@ -6,6 +6,9 @@ import checker.PolySI.verifier.Pruning;
 import checker.PolySI.verifier.SIVerifier;
 import config.Config;
 import history.History;
+import history.AuctionHistory;
+import history.BalanceHistory;
+import history.ScanHistory;
 import history.StockLevelHistory;
 import util.Profiler;
 
@@ -42,7 +45,39 @@ public class PolySI<VarType, ValType> implements Checker<VarType, ValType> {
 
     @Override
     public boolean supportsHistoryType(String type) {
-        return StockLevelHistory.TYPE.equals(type) || Checker.super.supportsHistoryType(type);
+        return StockLevelHistory.TYPE.equals(type) || ScanHistory.TYPE.equals(type)
+                || AuctionHistory.TYPE.equals(type) || BalanceHistory.TYPE.equals(type)
+                || Checker.super.supportsHistoryType(type);
+    }
+
+    @Override
+    public String auctionLimitation(AuctionHistory history) {
+        return AuctionProjection.limitation(history);
+    }
+
+    @Override
+    public boolean verifyAuction(AuctionHistory history, Path archive) {
+        return audit(AuctionProjection.registers(history, archive));
+    }
+
+    @Override
+    public String balanceLimitation(BalanceHistory history) {
+        return BalanceProjection.limitation(history);
+    }
+
+    @Override
+    public boolean verifyBalance(BalanceHistory history, Path archive) {
+        return audit(BalanceProjection.registers(history, archive));
+    }
+
+    @Override
+    public String scanLimitation(ScanHistory history) {
+        return ScanProjection.limitation(history);
+    }
+
+    @Override
+    public boolean verifyScan(ScanHistory history, Path archive) {
+        return audit(ScanProjection.registers(history, archive));
     }
 
     @Override

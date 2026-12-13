@@ -1,0 +1,34 @@
+{
+  "template": "ycsb-scan/v1",
+  "initial": [
+    {
+      "key": "user1",
+      "field0": 1
+    },
+    {
+      "key": "user10",
+      "field0": 10
+    },
+    {
+      "key": "user20",
+      "field0": 20
+    },
+    {
+      "key": "user30",
+      "field0": 30
+    },
+    {
+      "key": "user40",
+      "field0": 40
+    }
+  ],
+  "query": {
+    "startKey": "user10",
+    "order": "key_asc",
+    "recordCount": 3
+  },
+  "insert": {
+    "key": "user15",
+    "field0": 15
+  }
+}

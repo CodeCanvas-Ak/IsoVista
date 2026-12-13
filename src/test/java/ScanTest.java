@@ -1,0 +1,163 @@
+import checker.IsolationLevel;
+import checker.PolySI.PolySI;
+import checker.ScanSnapshot;
+import checker.result.CheckerRunner;
+import checker.result.CheckerStatus;
+import collector.ScanCollector;
+import config.Config;
+import generator.ExecutionPlan;
+import generator.ycsb.ScanPlan;
+import history.ScanHistory;
+import history.ScanHistory.Query;
+import history.ScanHistory.Row;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import util.HistoryFingerprint;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.DriverManager;
+import java.util.Collections;
+import java.util.List;
+import java.util.Properties;
+import java.util.UUID;
+
+import static checker.result.CheckerStatus.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ScanTest {
+    @TempDir Path temp;
+    private static final Path ROOT = Path.of("benchmarks/ycsb-scan");
+
+    private ScanHistory stable() throws IOException {
+        return ScanHistory.load(Path.of("benchmarks/regression/scan-stable/history.json"));
+    }
+
+    private CheckerStatus check(ScanHistory h, boolean poly) {
+        var config = new Properties();
+        config.setProperty(Config.CHECKER_ISOLATION, "SNAPSHOT_ISOLATION");
+        return CheckerRunner.runPredicate(poly ? new PolySI<>(config) : new ScanSnapshot(config),
+                IsolationLevel.SNAPSHOT_ISOLATION, poly ? "SNAPSHOT_ISOLATION" : "SCAN_SNAPSHOT_ISOLATION",
+                h, "fixture", 0, temp).getStatus();
+    }
+
+    @Test
+    void validatesKeysOrderLimitAndHash() throws Exception {
+        var path = ROOT.resolve("shift.json");
+        var plan = ExecutionPlan.load(path, HistoryFingerprint.sha256(path));
+        assertArrayEquals(Files.readAllBytes(path), plan.bytes());
+        assertThrows(IOException.class, () -> ExecutionPlan.load(path, "0".repeat(64)));
+        String json = Files.readString(path);
+        for (String bad : List.of(json.replace("user15", "user10"), json.replace("user15", "user-1"),
+                json.replace("user20", "user9"), json.replace("key_asc", "desc"),
+                json.replace("\"recordCount\": 3", "\"recordCount\": 0"),
+                json.replace("\"recordCount\": 3", "\"recordCount\": 1.5"), json + "{}")) {
+            assertNotEquals(json, bad);
+            assertThrows(IOException.class, () -> ScanPlan.parse(bad.getBytes()));
+        }
+    }
+
+    @Test
+    void lexicalInclusiveStartAndLimitOneEvenWhenStartIsAbsent() throws Exception {
+        var h = stable();
+        h.first().query = h.second().query = new Query("user15", 1, "key_asc");
+        assertEquals(List.of(new Row("user20", 20)), h.snapshot());
+        assertEquals(List.of(h.inserted()), h.afterInsert());
+        h.first().rows = h.snapshot();
+        h.second().rows = h.afterInsert();
+        h.first().row_count = h.second().row_count = 1;
+        assertEquals(h.first().rows, h.difference().get("displaced"));
+        assertEquals(REJECT, check(h, false));
+        h.first().query = h.second().query = new Query("user2", 2, "key_asc");
+        assertEquals(List.of(new Row("user20", 20), new Row("user30", 30)), h.snapshot());
+        h.initial().rows.clear();
+        h.initial().row_count = 0;
+        h.first().rows = h.second().rows = List.of();
+        h.first().row_count = h.second().row_count = 0;
+        assertEquals(ACCEPT, check(h, false));
+    }
+
+    @Test
+    void wrongTailOrderValueOrEqualOmissionsAreNotExplainedByDisplacement() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            var h = stable();
+            if (i == 0) h.second().rows.set(1, h.inserted()); // dropped user20 instead of user30
+            if (i == 1) Collections.swap(h.second().rows, 0, 1);
+            if (i == 2) h.second().rows.set(0, new Row("user10", 99));
+            if (i == 3) {
+                h.first().rows.remove(2);
+                h.second().rows.remove(2);
+                h.first().row_count = h.second().row_count = 2;
+            }
+            if (i == 4) {
+                h.second().rows.add(new Row("user40", 40));
+                h.second().row_count++;
+            }
+            assertEquals(List.of(), h.difference().get("displaced"));
+            assertEquals(REJECT, check(h, false));
+            assertEquals(SKIPPED, check(h, true));
+        }
+    }
+
+    @Test
+    void missingEvidenceOrChangedQuerySkipsBoth() throws Exception {
+        for (boolean poly : List.of(true, false)) {
+            var h = stable();
+            h.second().complete = false;
+            assertEquals(SKIPPED, check(h, poly));
+            h = stable();
+            h.first().rows.remove(0);
+            assertEquals(SKIPPED, check(h, poly));
+            h = stable();
+            h.second().query = new Query("user10", 2, "key_asc");
+            assertEquals(SKIPPED, check(h, poly));
+            h = stable();
+            h.events.get(2).affected_rows = 0;
+            assertEquals(SKIPPED, check(h, poly));
+            h = stable();
+            h.events.remove(3);
+            assertEquals(SKIPPED, check(h, poly));
+        }
+        assertFalse(Files.exists(temp.resolve("scan_versions.txt")));
+    }
+
+    @Test
+    void h2FullAndShortWindowsAcrossOneCommit() throws Exception {
+        var config = new Properties();
+        try (var stream = Files.newInputStream(ROOT.resolve("h2.properties"))) { config.load(stream); }
+        String url = "jdbc:h2:mem:" + UUID.randomUUID();
+        config.setProperty(Config.DB_URL, url);
+        try (var anchor = DriverManager.getConnection(url, "sa", ""); var ddl = anchor.createStatement()) {
+            for (String name : List.of("shift", "start", "below", "beyond", "grow")) {
+                var plan = (ScanPlan) ExecutionPlan.load(ROOT.resolve(name + ".json"), null);
+                for (String level : List.of("READ_COMMITTED", "REPEATABLE_READ")) {
+                    config.setProperty(Config.DB_ISOLATION, "TRANSACTION_" + level);
+                    var root = Files.createDirectory(temp.resolve(name + level));
+                    plan.save(root.resolve("plan.json"));
+                    var capture = new ScanCollector().collect(root, config, plan, "plan.json");
+                    var path = root.resolve((String) capture.get("history_path"));
+                    assertEquals(HistoryFingerprint.sha256(path), capture.get("history_sha256"));
+                    var h = ScanHistory.load(path);
+                    assertNull(h.incompleteReason());
+                    boolean rc = level.equals("READ_COMMITTED");
+                    boolean changed = rc && List.of("shift", "start", "grow").contains(name);
+                    if (name.equals("start")) {
+                        assertEquals("user20", h.first().rows.get(0).getKey());
+                        assertEquals(rc ? "user2" : "user20", h.second().rows.get(0).getKey());
+                    }
+                    assertEquals(h.snapshot(), h.first().rows);
+                    assertEquals(rc ? h.afterInsert() : h.snapshot(), h.second().rows);
+                    assertEquals(changed ? List.of(plan.insert()) : List.of(), h.difference().get("added"));
+                    var displaced = rc && name.equals("shift") ? List.of(new Row("user30", 30))
+                            : rc && name.equals("start") ? List.of(new Row("user40", 40)) : List.of();
+                    assertEquals(displaced, h.difference().get("displaced"));
+                    assertEquals(changed ? REJECT : ACCEPT, check(h, false));
+                }
+            }
+            try (var rs = ddl.executeQuery("SELECT table_name FROM information_schema.tables WHERE table_schema='DBTEST'")) {
+                assertFalse(rs.next());
+            }
+        }
+    }
+}

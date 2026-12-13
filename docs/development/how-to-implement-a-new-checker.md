@@ -22,6 +22,18 @@ java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --list-checkers
 
 `range` is a distinct typed history. A checker must explicitly opt in through `supportsHistoryType`, `rangeLimitation` and `verifyRange`. The default refuses this format. [RangeSnapshot](../../src/main/java/checker/RangeSnapshot.java) shows the bounded reference rule. [Viper](../../src/main/java/checker/Viper/Viper.java) has an additional input guard and keeps its native files in the run archive. The runner checks the observation contract before entering either adapter. Mark a range-only entry with `registerComparison: false`. Register fixed histories with `model: sql-range-insert` as in the [phantom case](../../benchmarks/regression/range-phantom/case.yaml). See the [experiment](../guides/range-insert.md) for the assumptions behind the verdicts.
 
+### RUBiS bid inputs
+
+Use `model: rubis-bid` and `history.type=rubis-bid` with `supportsHistoryType`, `auctionLimitation` and `verifyAuction`. Distinguish an empty list from missing evidence and track summary and list versions separately. See [StoreBid](../guides/rubis-bid.md).
+
+### SmallBank Balance inputs
+
+Use `model: smallbank-balance` and `history.type=smallbank-balance` with `supportsHistoryType`, `balanceLimitation` and `verifyBalance`. Distinguish the two components of one Balance from repeated joins. Keep cents and row versions separate. See [Balance and Amalgamate](../guides/smallbank-balance.md).
+
+### YCSB Scan inputs
+
+Use `model: ycsb-scan` and `history.type=ycsb-scan`. Implement `supportsHistoryType`, `scanLimitation` and `verifyScan`. Preserve returned order and distinguish changes within the prefix from inserts beyond the limit. See [YCSB Scan](../guides/ycsb-scan.md) for the guard on conversion to window versions.
+
 ### Stock-Level inputs
 
 The [Stock-Level experiment](../guides/stock-level.md) uses `stock-level`. Use `CheckerRunner.runPredicate` with a typed history and opt in via `supportsHistoryType`, `stockLimitation` and `verifyStockLevel`. [StockSnapshot](../../src/main/java/checker/StockSnapshot.java) evaluates complete rows. [StockProjection](../../src/main/java/checker/PolySI/StockProjection.java) checks the additional assumptions needed to project versions into registers. Use `model: tpcc-stock-level` for fixed cases.

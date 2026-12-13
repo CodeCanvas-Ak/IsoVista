@@ -6,6 +6,9 @@ import exceptions.NotImplementedException;
 import history.History;
 import history.RangeHistory;
 import history.PredicateHistory;
+import history.AuctionHistory;
+import history.BalanceHistory;
+import history.ScanHistory;
 import history.StockLevelHistory;
 import lombok.extern.slf4j.Slf4j;
 import util.RuntimeInfoRecorder;
@@ -77,6 +80,33 @@ public final class CheckerRunner {
                                              PredicateHistory<?> history, String sha, long timeoutMs, Path archive) {
         if (history instanceof RangeHistory) {
             return runRange(checker, isolation, selection, (RangeHistory) history, sha, timeoutMs, archive);
+        }
+        if (history instanceof AuctionHistory) {
+            var auction = (AuctionHistory) history;
+            String reason = auction.incompleteReason();
+            if (reason == null) reason = checker.auctionLimitation(auction);
+            var result = execute(checker, isolation, selection, AuctionHistory.TYPE, sha, timeoutMs,
+                    reason, () -> checker.verifyAuction(auction, archive));
+            result.getAssumptions().add("Fixed auctions, two reads around one committed StoreBid");
+            return result;
+        }
+        if (history instanceof BalanceHistory) {
+            var balance = (BalanceHistory) history;
+            String reason = balance.incompleteReason();
+            if (reason == null) reason = checker.balanceLimitation(balance);
+            var result = execute(checker, isolation, selection, BalanceHistory.TYPE, sha, timeoutMs,
+                    reason, () -> checker.verifyBalance(balance, archive));
+            result.getAssumptions().add("Fixed named accounts, Balance reads around one committed Amalgamate");
+            return result;
+        }
+        if (history instanceof ScanHistory) {
+            var scan = (ScanHistory) history;
+            String reason = scan.incompleteReason();
+            if (reason == null) reason = checker.scanLimitation(scan);
+            var result = execute(checker, isolation, selection, ScanHistory.TYPE, sha, timeoutMs,
+                    reason, () -> checker.verifyScan(scan, archive));
+            result.getAssumptions().add("Two identical ascending YCSB scans around one committed fresh insert");
+            return result;
         }
         var stock = (StockLevelHistory) history;
         String reason = stock.incompleteReason();

@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -38,6 +39,29 @@ public abstract class PredicateCollector<P extends PredicatePlan, E> {
     protected abstract E read(Connection reader, P plan, String name) throws SQLException;
     protected abstract E write(Connection writer, P plan) throws SQLException;
     protected abstract E commit(String name);
+
+    /** Optional audit on the setup connection after both commits, before private tables are dropped. */
+    protected void auditFinal(Connection setup, P plan) throws SQLException {}
+
+    protected static PreparedStatement prepareSql(Connection db, String sql, Object... args) throws SQLException {
+        var s = db.prepareStatement(sql);
+        try {
+            s.setQueryTimeout(30);
+            for (int i = 0; i < args.length; i++) s.setObject(i + 1, args[i]);
+            return s;
+        } catch (SQLException failure) {
+            s.close();
+            throw failure;
+        }
+    }
+
+    protected static int changeOne(Connection db, String sql, Object... args) throws SQLException {
+        try (var s = prepareSql(db, sql, args)) {
+            int affected = s.executeUpdate();
+            if (affected != 1) throw new SQLException("Expected exactly one affected row");
+            return affected;
+        }
+    }
 
     /** Track only successfully created private tables, including partial setup failures. */
     protected static final class Tables implements AutoCloseable {
@@ -100,6 +124,7 @@ public abstract class PredicateCollector<P extends PredicatePlan, E> {
             try (var tables = new Tables(ddl)) {
                 record(trace, initialize(setup, plan, tables));
                 execute(config, plan, level.getConstant(), trace);
+                auditFinal(setup, plan);
             }
         } catch (Exception failure) {
             summary.put("error_type", failure.getClass().getSimpleName());

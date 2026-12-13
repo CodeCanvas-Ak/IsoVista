@@ -1,0 +1,18 @@
+schema_version: 1
+id: scan-shift
+kind: regression
+model: ycsb-scan
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/scan-shift/history.json
+  description: The inserted user15 displaces user30 while both scans return three rows.
+anomalies: [phantom]
+assumptions: [ascending-string-keys, inclusive-start, bounded-prefix, single-fresh-insert]
+checks:
+  - checker: ScanSnapshot
+    isolation: SCAN_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject

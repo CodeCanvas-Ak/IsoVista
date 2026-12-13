@@ -15,7 +15,7 @@ CLI、固定回归和实验脚本共用 [Checker 清单](../../src/main/resource
 | 未知预期 | `expected: unknown` 是输入标签。取得判定算检查完成，单列实际结果，不计入预期符合率 |
 | 同规格出现分歧 | 逐项比对文件哈希、解析指纹、来源映射、适配假设和实现版本。保存每个结果，禁止多数表决 |
 
-[范围查询](../guides/range-insert.md)走独立的 `range` 输入和 `CheckerRunner.runRange`，仅在兼容子集内对照 RangeSnapshot 和 Viper，不进入寄存器同预算矩阵。[Stock-Level](../guides/stock-level.md) 的 StockSnapshot 对照初始表，PolySI 仅在去重商品集合不变、读值和版本来源明确且聚合正确时检查版本投影。
+[范围查询](../guides/range-insert.md)走独立的 `range` 输入和 `CheckerRunner.runRange`，仅在兼容子集内对照 RangeSnapshot 和 Viper，不进入寄存器同预算矩阵。[Stock-Level](../guides/stock-level.md) 的 StockSnapshot 对照初始表，PolySI 仅在去重商品集合不变、读值和版本来源明确且聚合正确时检查版本投影。[YCSB Scan](../guides/ycsb-scan.md) 对照初始有序窗口，PolySI 仅在两次读都能映射到允许的窗口版本时核对依赖。[SmallBank Balance](../guides/smallbank-balance.md) 区分单次余额查询跨表混读和双客户重复查询，PolySI 仅接收可追溯的账户版本。[RUBiS](../guides/rubis-bid.md)按拍品分别映射摘要与记录列表的版本。同价时领先者不变，笔数和明细仍会变化。
 
 沿用 `CheckerRunner` 的结果字段。每项检查关联采集或导入来源、实现、实际规格、耗时、阶段、反例引用和错误。只将规格、模型与假设兼容的实现放在同一对照组。数据库的执行隔离和 checker 的验证规格分别配置。
 

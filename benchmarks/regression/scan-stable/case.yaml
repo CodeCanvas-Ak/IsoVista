@@ -1,0 +1,18 @@
+schema_version: 1
+id: scan-stable
+kind: regression
+model: ycsb-scan
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/scan-stable/history.json
+  description: The original prefix survives the committed insert.
+anomalies: []
+assumptions: [ascending-string-keys, inclusive-start, bounded-prefix, single-fresh-insert]
+checks:
+  - checker: ScanSnapshot
+    isolation: SCAN_SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept

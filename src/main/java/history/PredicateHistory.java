@@ -28,10 +28,15 @@ public abstract class PredicateHistory<E> {
     public abstract String diffFile();
 
     public static boolean handles(String type) {
-        return RangeHistory.TYPE.equalsIgnoreCase(type) || StockLevelHistory.TYPE.equalsIgnoreCase(type);
+        return AuctionHistory.TYPE.equalsIgnoreCase(type)
+                || BalanceHistory.TYPE.equalsIgnoreCase(type) || ScanHistory.TYPE.equalsIgnoreCase(type)
+                || RangeHistory.TYPE.equalsIgnoreCase(type) || StockLevelHistory.TYPE.equalsIgnoreCase(type);
     }
 
     public static PredicateHistory<?> load(String type, Path path) throws IOException {
+        if (AuctionHistory.TYPE.equals(type)) return AuctionHistory.load(path);
+        if (BalanceHistory.TYPE.equals(type)) return BalanceHistory.load(path);
+        if (ScanHistory.TYPE.equals(type)) return ScanHistory.load(path);
         if (RangeHistory.TYPE.equals(type)) return RangeHistory.load(path);
         if (StockLevelHistory.TYPE.equals(type)) return StockLevelHistory.load(path);
         throw new IOException("Unknown predicate history " + type);

@@ -1,0 +1,18 @@
+schema_version: 1
+id: balance-stable
+kind: regression
+model: smallbank-balance
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/balance-stable/history.json
+  description: Both components predate Amalgamate.
+anomalies: []
+assumptions: [fixed-accounts, complete-balance-versions, single-amalgamate]
+checks:
+  - checker: BalanceSnapshot
+    isolation: BALANCE_SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
