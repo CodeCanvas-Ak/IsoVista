@@ -178,6 +178,26 @@ python scripts/experiments/mongo_duty.py --report-only result/shift-mongo --outp
 3. Each [duty plan](../../scripts/experiments/mongo/capture.js) uses two independent sessions on the new primary with [snapshot reads and majority commits](https://www.mongodb.com/docs/manual/reference/read-concern-snapshot/). After each update, `$currentOp` counts active snapshot transactions. A count of two confirms overlap in the concurrent and staggered schedules. The runner records the actual sorted doctor IDs, business rollbacks and final majority read. Any unexpected error interrupts capture. No application retries are made in these five plans.
 4. Inspect each plan's `command.js`, `console.log`, `trace.json`, `capture.json` and `history.json`. The Python runner cross-checks these files before passing the v1 history to the Java checkers. The report compares committed versions with the same serial-order enumeration used for SQL. Use the original capture folder as the source for both offline modes.
 
+<a id="dgraph"></a>
+## Check Dgraph writes and transaction timestamps
+
+The [Dgraph runner](../../scripts/experiments/dgraph_duty.py) starts one Zero and three voting Alphas in a single replication group on an internal Docker network. It uses the IsoVista image for a Python HTTP bridge and for offline Java checks. Run from the repository root with fresh output directories.
+
+```sh
+docker build -t isovista:dgraph .
+docker pull dgraph/dgraph:v24.1.4
+python scripts/experiments/dgraph_duty.py --output result/shift-dg
+python scripts/experiments/dgraph_duty.py --recheck result/shift-dg --output result/shift-dg-check
+python scripts/experiments/dgraph_duty.py --report-only result/shift-dg --output result/shift-dg-report
+```
+
+- **Replica outage.** The runner creates a probe with value 0, stops a non-leader Alpha and commits 77 while it is down. After restart, all three HTTP endpoints must return the same UID and value at timestamps later than the commit. See `outage.json`. Endpoint reads do not prove which machine served a read internally.
+- **Conflict and recovery.** In `control/trace.json` both transactions read 0 and stage updates to the same UID and predicate. Their conflict keys must intersect. A commits 1. Only an explicit server abort of B at commit allows the single whole-transaction retry, which must read 1 and commit 3. A transport failure or missing commit timestamp stops the run.
+- **Duty histories.** Each doctor has one UID with integer `doctor` and Boolean `active` predicates. The [workload](../../scripts/experiments/dgraph_workload.py) updates different UIDs, reads back each change, then reads the complete fixed roster in each writer's transaction. An empty roster triggers a deliberate discard. The [HTTP client](../../scripts/experiments/dgraph_tx.py) follows the [DQL transaction protocol](https://docs.dgraph.io/clients/raw-http/) and submits the accumulated conflict keys and predicates. Only confirmed commits enter the checker projection.
+- **Offline audit.** Each case contains the plan, raw DQL requests and responses in `http.jsonl`, timestamped events in `trace.json`, a v1 history and SHA-256 digests. Both offline modes run the client against recorded responses, compare each request and check the transaction order. Use the original capture as input. Recheck runs the Java checkers again. Report-only verifies the archived verdicts without Docker.
+
+The repository's older imported Dgraph example is independent of this live experiment. These five plans cover fixed doctor nodes on one machine. They do not exercise arbitrary graph traversals, leader loss or multiple data groups.
+
 ## CLI and evidence
 
 Use JDK 11 with Maven and the native solver available.

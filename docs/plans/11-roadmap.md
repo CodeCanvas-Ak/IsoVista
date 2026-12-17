@@ -1,8 +1,8 @@
 # IsoVista 实施路线图
 
-> 2026-12-17 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读、TPC-C Stock-Level、YCSB Scan、SmallBank Balance、RUBiS StoreBid、Twitter 时间线子集及一个文献用例，M7 已用医生值班复核四种关系库、CockroachDB、TiDB、YugabyteDB、OceanBase 和 MongoDB。
+> 2026-12-17 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读、TPC-C Stock-Level、YCSB Scan、SmallBank Balance、RUBiS StoreBid、Twitter 时间线子集及一个文献用例，M7 已用医生值班复核四种关系库、CockroachDB、TiDB、YugabyteDB、OceanBase、MongoDB 和 Dgraph。
 
-**下一步按 [M7](#m7) 扩展数据库。** 下一种候选产品为 Dgraph，先核对事务边界和提交历史。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
+**下一步按 [M7](#m7) 扩展数据库。** 当前实测 10 种独立产品，距 C4 还差两种，其中至少一种应为云 NewSQL。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -100,7 +100,9 @@
 
 [MongoDB](../guides/doctor-duty.md#mongodb) 已实测同机三节点副本集的快照事务、同文档冲突重试、提交前主节点切换及恢复。原生脚本采集五组值班计划，Java 离线检查实际历史。分片和跨主机故障未验证。
 
-KV 依赖 M2 和 M5，SQL 另需 M6。对 Dgraph 先验证事务边界、失败映射和操作语义。云 NewSQL 需要已授权的隔离实例和预算。
+[Dgraph](../guides/doctor-duty.md#dgraph) 同机一个 Zero 和三个 Alpha 已验证五份值班计划、同一 UID 同一谓词上的提交冲突、整笔重试和单个跟随副本停机恢复。保留 DQL 请求、响应和事务时间戳供离线复查。多数据组及主副本失效未验证。
+
+KV 依赖 M2 和 M5，SQL 另需 M6。下一步优先补充可本地部署的独立产品。云 NewSQL 需要已授权的隔离实例和预算。
 
 **通过条件**　每个产品记录实测日期、版本、部署、驱动、隔离映射、模型、计划与历史、边界用例、故障恢复和清理结果。环境不足标记未验证及原因。达到 [C4](README.md#criteria) 的去重数量和类别要求后才算完成。
 
