@@ -93,8 +93,18 @@ def validate_versions(path, diff):
         raise ValueError("Unexpected projected versions or uncommitted transaction")
 
 
+MYSQL_LEVELS = {"rc": "READ-COMMITTED", "rr": "REPEATABLE-READ", "ser": "SERIALIZABLE"}
+
+
+def validate_oceanbase(capture, iso):
+    if ("OceanBase_CE" not in capture["database_version"] or capture["compatibility_mode"] != "MYSQL"
+            or capture["tenant_id"] <= 1
+            or any(capture[f"session_{k}_isolation"] != MYSQL_LEVELS[iso] for k in "AB")):
+        raise ValueError("Unconfirmed OceanBase tenant or isolation")
+
+
 def validate_innodb(capture, iso):
-    level = {"rc": "READ-COMMITTED", "rr": "REPEATABLE-READ", "ser": "SERIALIZABLE"}[iso]
+    level = MYSQL_LEVELS[iso]
     if (capture["storage_engine"] != "InnoDB" or not capture["server_version"]
             or any(capture[f"session_{k}_isolation"] != level
                    or capture[f"session_{k}_deadlock_detect"] is not True
@@ -121,6 +131,8 @@ def check(output, source, image, *, archived=None):
         if mode not in ("optimistic", "pessimistic"):
             raise ValueError("Invalid TiDB mode")
         product = "TIDB-" + mode.upper()
+    elif "oceanbase" in images:
+        product = "OCEANBASE"
     elif "mysql" in images or "maria" in images:
         product = "MYSQL" if "mysql" in images else "MARIA"
     else:
@@ -142,6 +154,8 @@ def check(output, source, image, *, archived=None):
                 capture[f"session_{k}_mode"].lower() != mode or capture[f"session_{k}_retry_limit"] != 0
                 or capture[f"session_{k}_isolation"].upper() != "REPEATABLE-READ" for k in "AB")):
             raise ValueError("Unconfirmed TiDB session settings")
+        if product == "OCEANBASE":
+            validate_oceanbase(capture, iso)
         victim = validate_innodb(capture, iso) if product in INNODB else None
         diff = expected(case, iso, product, victim)
         steps = ["initial", *STEPS[diff["input"]["schedule"]], "final"]

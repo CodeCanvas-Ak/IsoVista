@@ -129,6 +129,18 @@ class DutyTest {
     }
 
     @Test
+    void oceanBaseRestrictsSerializableToConcurrentDutyPlans() throws Exception {
+        assertTrue(DutyCollector.dutyOnly("OCEANBASE"));
+        var config = new Properties();
+        config.setProperty(Config.DB_TYPE, "OCEANBASE");
+        config.setProperty(Config.DB_ISOLATION, "TRANSACTION_SERIALIZATION");
+        var plan = (DutyPlan) ExecutionPlan.load(ROOT.resolve("staggered.json"), null);
+        assertThrows(IllegalArgumentException.class,
+                () -> new DutyCollector().collect(temp, config, plan, "plan.json"));
+        assertFalse(Files.exists(temp.resolve("captures")));
+    }
+
+    @Test
     void ysqlRejectsSerializableBeforeConnection() throws Exception {
         assertTrue(DutyCollector.dutyOnly("YUGABYTEDB"));
         var config = new Properties();

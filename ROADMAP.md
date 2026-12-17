@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-17 · 基于 `4f469a4` 和 M7 本地改动核对 CockroachDB 三节点重试、TiDB 双模式及 YugabyteDB 单节点 YSQL 医生值班采集、离线复查和 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-17 · 基于 `f9d7907` 和 M7 本地改动核对 CockroachDB 三节点重试、TiDB 双模式、YugabyteDB 及 OceanBase 单节点医生值班采集、离线复查和 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -67,6 +67,8 @@ CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后
 
 [TiDB 双模式](docs/guides/doctor-duty.md#tidb)仅支持显式医生值班计划和 JDBC 4。复用 Connector/J，建表前核对产品，在两会话设置并回读事务模式、隔离及重试上限 0。历史沿用 v1。独立同键冲突对照走 MySQL 客户端，不进入检查历史。FastAPI 与 Vue 输入保持不变。
 
+[OceanBase 值班](docs/guides/doctor-duty.md#oceanbase) 只接入 CLI，使用 MySQL Connector/J。建表前核对 CE 版本、MySQL 模式与用户租户，两条连接回读隔离级别。JDBC 2、4 支持五组计划，8 仅限并发计划。沿用 v1 历史，不做客户端重试。Web 输入保持不变。
+
 [YugabyteDB 值班](docs/guides/doctor-duty.md#yugabytedb) 仅支持显式 CLI 计划和 JDBC 2、4。复用 pgJDBC，核对 YSQL 版本并在每次更新后、计数前比较会话与实际隔离，拒绝 RC 回退至 RR。复用 v2 重试及提交日志，无优先级覆盖。Web 输入保持不变。
 
 ### 1.4 FastAPI 与 Vue 契约
@@ -93,7 +95,7 @@ CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |
 
-`COCKROACHDB`、`YUGABYTEDB`、`TIDB-OPTIMISTIC`、`TIDB-PESSIMISTIC` 仅用于 `--execute-plan` 的 doctor-duty 路径。通用 Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`。其中 `POSTGRES` 指向 `collector.postgresql_reproduce`，普通 `collector.postgresql` 使用 `POSTGRES-SAVE`，不要按目录名猜配置。
+`COCKROACHDB`、`YUGABYTEDB`、`OCEANBASE`、`TIDB-OPTIMISTIC`、`TIDB-PESSIMISTIC` 仅用于 `--execute-plan` 的 doctor-duty 路径。通用 Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`。其中 `POSTGRES` 指向 `collector.postgresql_reproduce`，普通 `collector.postgresql` 使用 `POSTGRES-SAVE`，不要按目录名猜配置。
 
 `db.isolation` 决定数据库如何执行事务。`checker.isolation` 决定用何种实现和规格检查观测历史。
 
@@ -150,6 +152,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 **医生值班**　按[值班指南](docs/guides/doctor-duty.md)准备镜像，运行[四库脚本](scripts/experiments/doctor_duty_matrix.py) `python scripts/experiments/doctor_duty_matrix.py --jobs 2 --output result/shift-matrix`。单库用 `doctor_duty.py`，默认 PostgreSQL，另可选 `--h2`、`--mysql`、`--maria`。支持 `--recheck` 和 `--report-only`。
 
+**OceanBase 单节点**　按[指南](docs/guides/doctor-duty.md#oceanbase)准备镜像，运行 `python scripts/experiments/oceanbase_duty.py --output result/shift-ob`。支持停库复查和离线重建。
+
 **YugabyteDB 单节点**　按[指南](docs/guides/doctor-duty.md#yugabytedb)准备镜像，运行 `python scripts/experiments/yugabyte_duty.py --output result/shift-yb`，支持停库复查和离线重建。
 
 **TiDB 双模式**　按[指南](docs/guides/doctor-duty.md#tidb)准备镜像，运行 `python scripts/experiments/tidb_duty.py --output result/shift-tidb`。支持停库复查和离线报告重建。
@@ -166,6 +170,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M7 OceanBase，2026-12-17 | Docker CE 4.4.2.1 单节点 MySQL 用户租户，Connector/J 8.0.33。五组 RC 和 RR 加 skew-ser，PolySI 接受 11 条，PolySER 拒绝 6 条。skew-ser 双提交、无人值班。同键写入在 RC 覆盖，在 RR 和 SERIALIZABLE 报 6235 / 25000，随后均能写入。重采、停库复查和报告重建结果一致。JDK 11 全量 149 项、固定历史 71 条、脚本 55 项通过。多节点、Oracle 模式未验证 |
 | M7 YugabyteDB，2026-12-17 | 单节点 Docker 2025.1.0.0-b168、pgJDBC 42.7.2。五组各跑 RC 和 RR。PolySI 接受 10 条，PolySER 拒绝 4 条。staggered-rr 中 B 计数失败，整笔重试后回滚。实测 RC 回退拒绝、同键 40001 和恢复，重采、复查与报告重建结果一致。JDK 11 局部 22 项、值班固定回归 16 条、脚本 53 项通过。多节点及 SERIALIZABLE 未验证 |
 | M7 TiDB，2026-12-17 | v8.5.3，单机 Docker 1 PD、3 TiKV、1 TiDB，Connector/J 8.0.33。乐观和悲观模式各 5 组 RR 历史，逐组相同。PolySI 接受 10 条，PolySER 拒绝 6 条。独立同键写入分别验证 9007 提交冲突和 1205 更新超时，核对最终值和恢复。其他隔离与多机部署未验证。JDK 11 全量 146 项、固定回归 69 条零跳过、脚本 51 项通过 |
 | M7 CockroachDB，2026-12-17 | v25.4.2、pgJDBC 42.7.2，单机 Docker 三节点。5 组 SERIALIZABLE，PolySI、PolySER 共 10 次接受。两组并发均在 A 提交时返回 40001，重试后双人组回滚、三人组提交。三轮历史哈希一致，断库复查及报告重建一致。注入 40001 实测耗尽、清理和恢复。40003、提交断连仅模拟，真实故障未验证。JDK 11 全量 143 项、固定回归 69 条零跳过、脚本 49 项通过 |
@@ -202,4 +207,4 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 4. 执行路线
 
-下一步按 [M7](docs/plans/11-roadmap.md#m7) 核对 OceanBase 的隔离映射和事务冲突。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步按 [M7](docs/plans/11-roadmap.md#m7) 核对 MongoDB 副本集的事务边界、失败映射与提交历史。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

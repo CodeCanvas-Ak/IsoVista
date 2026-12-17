@@ -7,12 +7,35 @@ from cockroach_duty import replay, verify_cleanup
 from predicate import cleanup_check
 from tidb_duty import validate_control
 from yugabyte_duty import validate_ysql
+from oceanbase_duty import validate_controls
+from doctor_duty import validate_oceanbase
 from doctor_duty import expected, serializable, validate_rows, validate_innodb
 from doctor_duty_matrix import PRODUCTS, CASES, summarize
 from predicate import read, write_json
 
 
 class DutyTest(unittest.TestCase):
+    def test_oceanbase_requires_user_tenant_and_both_session_levels(self):
+        capture = dict(database_version="5.7.25-OceanBase_CE-v4.4.2.1", tenant_id=1002, compatibility_mode="MYSQL",
+                       session_A_isolation="SERIALIZABLE", session_B_isolation="SERIALIZABLE")
+        validate_oceanbase(capture, "ser")
+        for changed in [dict(tenant_id=1), dict(compatibility_mode="ORACLE"), dict(database_version="5.7.25"),
+                        dict(session_A_isolation="REPEATABLE-READ"), dict(session_B_isolation="READ-COMMITTED")]:
+            with self.assertRaises(ValueError):
+                validate_oceanbase(dict(capture, **changed), "ser")
+        self.assertFalse(serializable(expected("skew", "ser", "OCEANBASE")))
+
+    def test_oceanbase_requires_stale_update_and_recovery_at_both_levels(self):
+        controls = [dict(level=level, code=6235, sql_state="25000", line=3, final=2, recovered=3)
+                    for level in ("REPEATABLE-READ", "SERIALIZABLE")]
+        controls.insert(0, dict(level="READ-COMMITTED", final=1, recovered=3))
+        validate_controls(controls)
+        with self.assertRaises(ValueError):
+            validate_controls(controls[1:])
+        for changed in [dict(line=4), dict(sql_state="40001"), dict(code=1205), dict(final=1), dict(recovered=2)]:
+            with self.assertRaises(ValueError):
+                validate_controls([*controls[:2], dict(controls[2], **changed)])
+
     def test_ysql_checks_both_effective_levels(self):
         capture = dict(database_version="PostgreSQL 15.12-YB-2025.1")
         for actor in "AB":

@@ -38,12 +38,13 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
             "TIDB-OPTIMISTIC", "optimistic", "TIDB-PESSIMISTIC", "pessimistic");
 
     public static boolean dutyOnly(String db) {
-        return "COCKROACHDB".equals(db) || "YUGABYTEDB".equals(db) || TIDB.containsKey(db);
+        return "COCKROACHDB".equals(db) || "YUGABYTEDB".equals(db)
+                || "OCEANBASE".equals(db) || TIDB.containsKey(db);
     }
 
     @Override
     protected String productName(String db) {
-        if (TIDB.containsKey(db)) return "MySQL";
+        if (TIDB.containsKey(db) || "OCEANBASE".equals(db)) return "MySQL";
         if ("COCKROACHDB".equals(db) || "YUGABYTEDB".equals(db)) return "PostgreSQL"; // pgJDBC
         if ("MYSQL".equals(db)) return "MySQL";
         if ("MARIA".equals(db)) return "MariaDB";
@@ -64,6 +65,10 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
 
     @Override
     protected void verifyServer(Connection setup) throws SQLException {
+        if ("OCEANBASE".equals(summary.get("db_type"))) {
+            verifyOceanBase(setup, null, null);
+            return;
+        }
         if (TIDB.containsKey(summary.get("db_type"))) {
             try (var q = prepareSql(setup, "SELECT VERSION()"); var r = q.executeQuery()) {
                 if (!r.next() || !r.getString(1).contains("TiDB")) throw new SQLException("Expected TiDB");
@@ -80,6 +85,27 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
             if (cockroach() || yugabyte()) {
                 summary.put("database_version", r.getString(1));
                 history.format = ATTEMPT_FORMAT;
+            }
+        }
+    }
+
+    private void verifyOceanBase(Connection db, String actor, String expected) throws SQLException {
+        try (var q = prepareSql(db, "SELECT VERSION(), @@ob_compatibility_mode, effective_tenant_id(), "
+                + "@@session.tx_isolation"); var r = q.executeQuery()) {
+            if (!r.next() || !r.getString(1).contains("OceanBase_CE") || !"MYSQL".equals(r.getString(2))
+                    || r.getLong(3) <= 1) {
+                throw new SQLException("Expected OceanBase CE MySQL user tenant");
+            }
+            if (actor == null) {
+                summary.put("database_version", r.getString(1));
+                summary.put("tenant_id", r.getLong(3));
+                summary.put("compatibility_mode", r.getString(2));
+            } else {
+                if (!summary.get("database_version").equals(r.getString(1))
+                        || !summary.get("tenant_id").equals(r.getLong(3)) || !expected.equals(r.getString(4))) {
+                    throw new SQLException("Unexpected OceanBase session");
+                }
+                summary.put("session_" + actor + "_isolation", r.getString(4));
             }
         }
     }
@@ -120,10 +146,12 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
                 summary.put("session_" + actor + "_node", r.getInt(3));
             }
         }
-        if (!innodb()) return;
+
         String variable = "MYSQL".equals(summary.get("db_type")) ? "transaction_isolation" : "tx_isolation";
         String expected = isolation == Connection.TRANSACTION_SERIALIZABLE ? "SERIALIZABLE"
                 : isolation == Connection.TRANSACTION_REPEATABLE_READ ? "REPEATABLE-READ" : "READ-COMMITTED";
+        if ("OCEANBASE".equals(summary.get("db_type"))) verifyOceanBase(db, actor, expected);
+        if (!innodb()) return;
         try (var q = db.createStatement()) {
             q.execute("SET SESSION innodb_lock_wait_timeout=5");
             try (var r = q.executeQuery("SELECT @@session." + variable + ", VERSION(), "

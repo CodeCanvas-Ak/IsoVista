@@ -142,6 +142,24 @@ For an existing dedicated YSQL deployment use a private copy of the duty configu
 2. With the flag enabled, the runner uses a separate same-key control. A reads 0 in RR, B commits 2, and A tries to overwrite the same key. The control requires SQLSTATE 40001, verifies that 2 survived and confirms a new write of 3. Only the five duty plans at both levels enter checker comparison.
 3. The [shared retry loop](../../src/main/java/collector/RetryingDuty.java) uses at most three attempts and the v2 commit journal without a priority override on YSQL. In the [staggered RR example](../../benchmarks/regression/duty-read-retry/history.json), B's first count failed with 40001. Only its retry returned an empty list and triggered a business rollback. A read restart can vary between runs. Check the failure steps and `schedule_complete` before comparing final reads.
 
+<a id="oceanbase"></a>
+## Compare isolation levels on OceanBase CE
+
+The [runner](../../scripts/experiments/oceanbase_duty.py) creates one disposable 4.4.2.1 node on an internal Docker network. Allow 6 GiB for the server plus headroom for Docker and Java. Stop other memory-intensive jobs before booting it. Use fresh output directories.
+
+```sh
+docker build -t isovista:ob .
+docker pull oceanbase/oceanbase-ce@sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54
+python scripts/experiments/oceanbase_duty.py --output result/shift-ob
+python scripts/experiments/oceanbase_duty.py --recheck result/shift-ob --output result/shift-ob-check
+python scripts/experiments/oceanbase_duty.py --report-only result/shift-ob --output result/shift-ob-report
+```
+
+For a dedicated MySQL user tenant set `db.type=OCEANBASE` with a MySQL JDBC URL and tenant credentials in a private configuration. Use an explicit duty plan. The collector checks the CE version, compatibility mode and tenant ID before DDL, then checks both connections against that identity and reads back the isolation level. It uses the v1 history without application retries. An unexpected SQL error stops collection.
+
+- In `controls.json`, A reads 0 and B commits 2 on the same key. A then tries to write 1. At RC the new value is 1. At RR and SERIALIZABLE the UPDATE fails with 6235 (SQLSTATE 25000) and the value remains 2. A new write of 3 must succeed in all three cases. The runner checks both schemas for leftover tables.
+- In `report.md`, each doctor updates a different row. Run all five plans at RC and RR and the two-doctor concurrent plan at SERIALIZABLE. In the last case both transactions committed and left the shift empty. PolySI accepted the projected history and PolySER rejected it. [OceanBase 4.4.2](https://docs.oceanbase.com/oceanbase-database/V4.4.2-transaction-isolation-level-mysql-compatible-mode) documents snapshot isolation for this setting. PolySER tests the stronger requirement that the observed history admit a serial order.
+
 ## CLI and evidence
 
 Use JDK 11 with Maven and the native solver available.
@@ -154,7 +172,7 @@ java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar benchmarks/doctor-duty/offline.p
 java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only duty-
 ```
 
-The [plan](../../src/main/java/generator/literature/DutyPlan.java) uses `doctor-duty/v1`, `input.doctors` of 2 or 3 and `input.schedule` of `concurrent`, `staggered` or `serial`. The project's `db.isolation=TRANSACTION_SERIALIZATION` maps to JDBC level 8. The [collector](../../src/main/java/collector/DutyCollector.java) supports H2, POSTGRES-SAVE, MYSQL, MARIA, COCKROACHDB, YUGABYTEDB and both TiDB strategies and requires tracing. Use `--collect-only` to defer checks. Point `history.path` in a copy of the [offline configuration](../../benchmarks/doctor-duty/offline.properties) at a captured `history.json`.
+The [plan](../../src/main/java/generator/literature/DutyPlan.java) uses `doctor-duty/v1`, `input.doctors` of 2 or 3 and `input.schedule` of `concurrent`, `staggered` or `serial`. The project's `db.isolation=TRANSACTION_SERIALIZATION` maps to JDBC level 8. The [collector](../../src/main/java/collector/DutyCollector.java) supports H2, POSTGRES-SAVE, MYSQL, MARIA, COCKROACHDB, YUGABYTEDB, OCEANBASE and both TiDB strategies and requires tracing. Use `--collect-only` to defer checks. Point `history.path` in a copy of the [offline configuration](../../benchmarks/doctor-duty/offline.properties) at a captured `history.json`.
 
 1. Inspect `capture.json` for SQL, actual isolation, outcomes and the final shift. The [history](../../src/main/java/history/DutyHistory.java) and `trace.jsonl` include both actors. A zero count triggers `rolled_back`. For v1 histories, a confirmed serialization error at commit with SQLSTATE 40001 under JDBC SERIALIZABLE is recorded as `serialization_failure`. InnoDB count deadlocks use the separate `deadlock` outcome described above. CockroachDB and YugabyteDB use v2 retries.
 2. `duty_diff.json` records the initial and final rosters, both reads, outcomes and `covered`. Incomplete observations, ambiguous outcomes or inconsistent rosters skip both checks.
