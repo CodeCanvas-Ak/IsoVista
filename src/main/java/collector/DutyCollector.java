@@ -1,0 +1,230 @@
+package collector;
+
+import generator.literature.DutyPlan;
+import history.DutyHistory;
+import history.DutyHistory.Event;
+
+import java.io.BufferedWriter;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.Executors;
+
+import static history.DutyHistory.*;
+
+public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
+    private final String table = "dbtest.duties_" + UUID.randomUUID().toString().replace("-", "");
+    private final String update = "UPDATE " + table + " SET status='reserve' WHERE doctor_id=?"
+            + " AND shift_id=1 AND status='on duty'";
+    // One statement retains the paper's COUNT DISTINCT and its members, including the empty case.
+    private final String count = "SELECT c.n,d.doctor_id FROM (SELECT COUNT(DISTINCT doctor_id) AS n FROM "
+            + table + " WHERE shift_id=1 AND status='on duty') c LEFT JOIN " + table
+            + " d ON d.shift_id=1 AND d.status='on duty' ORDER BY d.doctor_id";
+
+    public DutyCollector() {
+        super(new DutyHistory(), FORMAT);
+        summary.put("update_sql", update);
+        summary.put("count_sql", count);
+    }
+
+    @Override
+    protected String productName(String db) {
+        if ("MYSQL".equals(db)) return "MySQL";
+        if ("MARIA".equals(db)) return "MariaDB";
+        return super.productName(db);
+    }
+
+    private boolean innodb() {
+        return "MYSQL".equals(summary.get("db_type")) || "MARIA".equals(summary.get("db_type"));
+    }
+
+    @Override
+    protected void configureSession(Connection db, String actor, int isolation) throws SQLException {
+        if (!innodb()) return;
+        String variable = "MYSQL".equals(summary.get("db_type")) ? "transaction_isolation" : "tx_isolation";
+        String expected = isolation == Connection.TRANSACTION_SERIALIZABLE ? "SERIALIZABLE"
+                : isolation == Connection.TRANSACTION_REPEATABLE_READ ? "REPEATABLE-READ" : "READ-COMMITTED";
+        try (var q = db.createStatement()) {
+            q.execute("SET SESSION innodb_lock_wait_timeout=5");
+            try (var r = q.executeQuery("SELECT @@session." + variable + ", VERSION(), "
+                    + "@@global.innodb_deadlock_detect, @@session.innodb_lock_wait_timeout")) {
+                if (!r.next() || !expected.equalsIgnoreCase(r.getString(1))
+                        || r.getString(2).contains("MariaDB") != "MARIA".equals(summary.get("db_type"))) {
+                    throw new SQLException("Unexpected InnoDB server or session isolation");
+                }
+                summary.put("session_" + actor + "_isolation", r.getString(1));
+                summary.put("server_version", r.getString(2));
+                summary.put("session_" + actor + "_deadlock_detect", r.getBoolean(3));
+                summary.put("session_" + actor + "_lock_wait_seconds", r.getInt(4));
+            }
+        }
+    }
+
+    @Override protected boolean supportsSerializable(DutyPlan plan) {
+        return "concurrent".equals(plan.input().getSchedule());
+    }
+
+    private Event roster(Connection db, DutyPlan plan, String name) throws SQLException {
+        List<Integer> active = new ArrayList<>(), reserve = new ArrayList<>();
+        try (var q = prepareSql(db, "SELECT doctor_id,status FROM " + table + " WHERE shift_id=1 ORDER BY doctor_id");
+             var r = q.executeQuery()) {
+            while (r.next()) {
+                switch (r.getString(2)) {
+                    case "on duty": active.add(r.getInt(1)); break;
+                    case "reserve": reserve.add(r.getInt(1)); break;
+                    default: throw new SQLException("Unexpected duty status");
+                }
+            }
+        }
+        return Event.roster(name, plan.input(), active, reserve);
+    }
+
+    @Override
+    protected Event initialize(Connection setup, DutyPlan plan, Tables tables) throws SQLException {
+        tables.create(table, "doctor_id INT, shift_id INT, status VARCHAR(12) NOT NULL, PRIMARY KEY(doctor_id,shift_id)",
+                innodb() ? " ENGINE=InnoDB" : "");
+        if (innodb()) {
+            try (var q = prepareSql(setup, "SELECT ENGINE FROM information_schema.tables "
+                    + "WHERE table_schema='dbtest' AND table_name=?", table.substring("dbtest.".length()));
+                 var r = q.executeQuery()) {
+                if (!r.next() || !"InnoDB".equalsIgnoreCase(r.getString(1))) throw new SQLException("Expected InnoDB");
+                summary.put("storage_engine", r.getString(1));
+            }
+        }
+        for (int id : plan.input().roster()) changeOne(setup, "INSERT INTO " + table + " VALUES (?,1,'on duty')", id);
+        return roster(setup, plan, "initial");
+    }
+
+    private Event observe(Connection db, String name) throws SQLException {
+        List<Integer> ids = new ArrayList<>();
+        int n = -1;
+        try (var q = prepareSql(db, count); var r = q.executeQuery()) {
+            while (r.next()) {
+                n = r.getInt(1);
+                int id = r.getInt(2);
+                if (!r.wasNull()) ids.add(id);
+            }
+        }
+        if (ids.size() != n) throw new SQLException("COUNT DISTINCT did not match the returned roster");
+        return Event.count(name, n, ids);
+    }
+
+    private Event finish(Connection db, String name, int remaining) throws SQLException {
+        if (remaining == 0) {
+            db.rollback();
+            return Event.end(name, ROLLBACK, null);
+        }
+        try {
+            db.commit();
+            return Event.end(name, COMMIT, null);
+        } catch (SQLException failure) {
+            if (innodb() || !"40001".equals(failure.getSQLState()) || db.getTransactionIsolation() != Connection.TRANSACTION_SERIALIZABLE) {
+                throw failure;
+            }
+            db.rollback();
+            return Event.end(name, ABORT, failure.getSQLState());
+        }
+    }
+
+    private Event lockingCount(Connection db, String name, CyclicBarrier ready, long[] interval) throws Exception {
+        ready.await(10, TimeUnit.SECONDS);
+        interval[0] = System.nanoTime() - start;
+        try {
+            return observe(db, name);
+        } catch (SQLException failure) {
+            if (!"40001".equals(failure.getSQLState()) || failure.getErrorCode() != 1213) throw failure;
+            return Event.deadlock(name);
+        } finally {
+            interval[1] = System.nanoTime() - start;
+        }
+    }
+
+    // Both updates hold exclusive locks. Serializing these two locking reads in the client
+    // would prevent the second request from reaching the server until the first timed out.
+    private Map<String, String> lockingSchedule(Connection a, Connection b, BufferedWriter trace) throws Exception {
+        record(trace, Event.update("a_update", 1, changeOne(a, update, 1)));
+        record(trace, Event.update("b_update", 2, changeOne(b, update, 2)));
+        var pool = Executors.newFixedThreadPool(2);
+        var counts = new ExecutorCompletionService<Event>(pool);
+        Event[] observations = new Event[2];
+        SQLException error = null;
+        var ready = new CyclicBarrier(2);
+        long[] first = new long[2], second = new long[2];
+        try {
+            counts.submit(() -> lockingCount(a, "a_count", ready, first));
+            counts.submit(() -> lockingCount(b, "b_count", ready, second));
+            for (int n = 0; n < 2; n++) {
+                try {
+                    Event e = counts.take().get();
+                    observations["a_count".equals(e.event) ? 0 : 1] = e;
+                    record(trace, e);
+                } catch (ExecutionException failure) {
+                    if (!(failure.getCause() instanceof SQLException)) throw failure;
+                    if (error == null) error = (SQLException) failure.getCause();
+                    else error.addSuppressed(failure.getCause());
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        summary.put("count_intervals_ns", Map.of("A", first, "B", second));
+        if (error != null) throw error;
+        String[] outcomes = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String name = i == 0 ? "a_end" : "b_end";
+            Connection db = i == 0 ? a : b;
+            Event end;
+            if (DEADLOCK.equals(observations[i].outcome)) {
+                db.rollback();
+                end = Event.end(name, DEADLOCK, "40001");
+            } else {
+                end = finish(db, name, observations[i].count);
+            }
+            record(trace, end);
+            outcomes[i] = end.outcome;
+        }
+        return Map.of("A", outcomes[0], "B", outcomes[1]);
+    }
+
+    @Override
+    protected Map<String, String> schedule(Connection a, Connection b, DutyPlan plan, BufferedWriter trace)
+            throws Exception {
+        if (innodb() && a.getTransactionIsolation() == Connection.TRANSACTION_SERIALIZABLE) {
+            summary.put("parallel_counts", true);
+            return lockingSchedule(a, b, trace);
+        }
+        int[] remaining = new int[2];
+        String[] outcomes = new String[2];
+        for (String name : plan.input().steps()) {
+            int i = name.startsWith("a_") ? 0 : 1;
+            Connection db = i == 0 ? a : b;
+            Event e;
+            if (name.endsWith("_update")) {
+                e = Event.update(name, i + 1, changeOne(db, update, i + 1));
+            } else if (name.endsWith("_count")) {
+                e = observe(db, name);
+                remaining[i] = e.count;
+            } else {
+                e = finish(db, name, remaining[i]);
+                outcomes[i] = e.outcome;
+            }
+            record(trace, e);
+        }
+        return Map.of("A", outcomes[0], "B", outcomes[1]);
+    }
+
+    @Override
+    protected void auditFinal(Connection setup, DutyPlan plan, BufferedWriter trace) throws Exception {
+        var end = roster(setup, plan, "final");
+        summary.put("final_on_duty", end.onDuty);
+        summary.put("final_reserve", end.reserve);
+        record(trace, end);
+    }
+}

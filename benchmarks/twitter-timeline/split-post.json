@@ -1,0 +1,8 @@
+{
+  "template": "twitter-timeline/v1",
+  "input": {
+    "mode": "split",
+    "action": "post",
+    "author": 2
+  }
+}

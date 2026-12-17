@@ -1,0 +1,73 @@
+{
+  "format": "doctor-duty-history/v1",
+  "events": [
+    {
+      "event": "initial",
+      "input": {
+        "schedule": "serial",
+        "doctors": 3
+      },
+      "onDuty": [
+        1,
+        2,
+        3
+      ],
+      "reserve": [],
+      "complete": true
+    },
+    {
+      "event": "a_update",
+      "doctor": 1,
+      "affected": 1,
+      "complete": true
+    },
+    {
+      "event": "a_count",
+      "count": 2,
+      "onDuty": [
+        2,
+        3
+      ],
+      "complete": true
+    },
+    {
+      "event": "a_end",
+      "outcome": "committed",
+      "complete": true
+    },
+    {
+      "event": "b_update",
+      "doctor": 2,
+      "affected": 1,
+      "complete": true
+    },
+    {
+      "event": "b_count",
+      "count": 1,
+      "onDuty": [
+        3
+      ],
+      "complete": true
+    },
+    {
+      "event": "b_end",
+      "outcome": "committed",
+      "complete": true
+    },
+    {
+      "event": "final",
+      "input": {
+        "schedule": "serial",
+        "doctors": 3
+      },
+      "onDuty": [
+        3
+      ],
+      "reserve": [
+        1,
+        2
+      ],
+      "complete": true
+    }
+  ]
+}

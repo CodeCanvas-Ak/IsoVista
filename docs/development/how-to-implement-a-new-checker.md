@@ -8,7 +8,7 @@ Start with the [Checker interface](../../src/main/java/checker/Checker.java) and
 2. Add a row to the [catalog](../../src/main/resources/isovista-checkers.json). Set `config` to the external selection, `checker` to the implementation's `NAME`, `isolation` to the resolved Java enum, and `label` to the profiler label. List the accepted history formats and possible counterexample formats. The CLI and regression runner use [CheckerCatalog](../../src/main/java/checker/CheckerCatalog.java) to reject duplicate names or a missing implementation. Delay native library loading until verification so metadata and other adapters remain usable.
 3. To expose the checker in the UI, add the option in [Configuration.vue](../../frontend/src/features/configuration/Configuration.vue) and verify the value received by the Java parser.
 
-Use [PolySER](../../src/main/java/checker/PolySI/PolySER.java) as a compilable adapter template. It connects the existing [SERVerifier](../../src/main/java/checker/PolySI/verifier/SERVerifier.java) to the CLI. The adapter requires text register histories, with distinct write values per key. It delegates internal consistency and solver checks to the verifier. `POLYSI_SERIALIZABLE` selects PolySER while `SERIALIZABLE` continues to select SMT_SER. Both resolve to the same specification. Profile labels are for display only.
+Use [PolySER](../../src/main/java/checker/PolySI/PolySER.java) as a compilable adapter template. It connects the existing [SERVerifier](../../src/main/java/checker/PolySI/verifier/SERVerifier.java) to the CLI. The adapter accepts text register histories and the bounded doctor-duty projection, with distinct write values per key. It delegates internal consistency and solver checks to the verifier. `POLYSI_SERIALIZABLE` selects PolySER while `SERIALIZABLE` continues to select SMT_SER. Both resolve to the same specification. Profile labels are for display only.
 
 Only enable `registerComparison` for a single unambiguous text-register selection per implementation under snapshot isolation or serializability. The [experiment protocol](../../scripts/experiments/protocol.py) requires unique write values, one counterexample format and a common specification for all selected implementations. The catalog describes possible outputs. The adapter still reports the actual format at runtime, including Elle's optional SVG.
 
@@ -25,6 +25,14 @@ java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --list-checkers
 ### RUBiS bid inputs
 
 Use `model: rubis-bid` and `history.type=rubis-bid` with `supportsHistoryType`, `auctionLimitation` and `verifyAuction`. Distinguish an empty list from missing evidence and track summary and list versions separately. See [StoreBid](../guides/rubis-bid.md).
+
+### Twitter timeline inputs
+
+Use `model: twitter-timeline` and `history.type=twitter-timeline` with `supportsHistoryType`, `timelineLimitation` and `verifyTimeline`. A split query binds the first following list. Only the joined control reads membership twice. Preserve authors without posts and declare any dependence on observed statement order. See [Twitter timeline](../guides/twitter-timeline.md).
+
+### Doctor duty inputs
+
+Use `model: doctor-duty` and `history.type=doctor-duty` with `supportsHistoryType` and `verifyDuty`. Validate the schedule, update effects, individual counts, outcomes and final rows before projecting. [Doctor duty](../guides/doctor-duty.md) compares PolySI and PolySER on committed transactions only. An empty final roster is a separate business observation.
 
 ### SmallBank Balance inputs
 

@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-13 · 基于 `d1177ac` 和 M6 本地改动核对 YCSB Scan、SmallBank Balance、RUBiS StoreBid 和两种 SI 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-13 · 基于 `9fbf8e7` 和 M6、M7 本地改动核对 Twitter 时间线与医生值班四库采集、离线复查和 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -10,6 +10,8 @@
 计划    GeneralGenerator → TransactionPlan 或 SmallBankPlan 显式输入 → JDBC Collector → 实测历史 ─┐
 范围    RangePlan → 双连接 RangeCollector → RangeHistory → RangeSnapshot / Viper
 竞拍    AuctionPlan → AuctionCollector → AuctionHistory → AuctionSnapshot / PolySI
+时间线  TimelinePlan → TimelineCollector → TimelineHistory → TimelineSnapshot / PolySI
+值班    DutyPlan → DutyCollector → DutyHistory → PolySI / PolySER
 余额    BalancePlan → BalanceCollector → BalanceHistory → BalanceSnapshot / PolySI
 扫描    ScanPlan → ScanCollector → ScanHistory → ScanSnapshot / PolySI
 库存    StockLevelPlan → StockLevelCollector → StockLevelHistory → StockSnapshot / PolySI
@@ -55,6 +57,10 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 
 [RUBiS StoreBid 指南](docs/guides/rubis-bid.md)使用 [AuctionPlan](src/main/java/generator/rubis/AuctionPlan.java) 和 [AuctionCollector](src/main/java/collector/AuctionCollector.java)。A 分表读拍品摘要和出价明细，或重复两次 LEFT JOIN。B 在两条语句之间提交出价，同时更新笔数、最高价和领先者。提交后独立连接核对 `capture.json` 中的 `final_items`、`final_bids`。[AuctionHistory](src/main/java/history/AuctionHistory.java) 保留出价顺序，在 `auction_diff.json` 显示按明细重算的摘要。PolySI 在[可转换](src/main/java/checker/PolySI/AuctionProjection.java)时保存 `auction_versions.txt`。仅 CLI，FastAPI 和 Vue 仍只导入 text、Elle。
 
+[Twitter 时间线指南](docs/guides/twitter-timeline.md)使用 [TimelinePlan](src/main/java/generator/twitter/TimelinePlan.java) 和 [TimelineCollector](src/main/java/collector/TimelineCollector.java)。A 先读关注列表再按原参数查询帖子，或重复两次 LEFT JOIN。B 在中间提交关注变化、发帖或两者。独立连接核对 `final_following` 和 `final_tweets`。[TimelineHistory](src/main/java/history/TimelineHistory.java) 在 `timeline_diff.json` 标明提交前后均不可见的帖子。[PolySI](src/main/java/checker/PolySI/TimelineProjection.java) 可投影时保存 `timeline_versions.txt`。仅 CLI，FastAPI 和 Vue 仍只导入 text、Elle。
+
+[医生值班指南](docs/guides/doctor-duty.md)使用 [DutyPlan](src/main/java/generator/literature/DutyPlan.java) 和 [DutyCollector](src/main/java/collector/DutyCollector.java)。[ScheduledCollector](src/main/java/collector/ScheduledCollector.java) 共用连接、隔离校验、轨迹和归档。[PredicateCollector](src/main/java/collector/PredicateCollector.java) 保留已有单写者调度。值班实验记录两名写者更新后的计数、完整名单、事务终态和独立连接核对的最终状态。该谓词支持 H2、POSTGRES-SAVE、MYSQL 和 MARIA。仅并发调度额外支持 `db.isolation=TRANSACTION_SERIALIZATION`（JDBC 8）。两种 InnoDB 产品回读会话隔离和存储引擎，JDBC 8 并发计数记录 `count_intervals_ns`。死锁要求 `40001` 和 `1213`，锁等待超时 `1205` 保留不完整记录。[DutyHistory](src/main/java/history/DutyHistory.java) 生成 `duty_diff.json`，[版本投影](src/main/java/checker/PolySI/DutyProjection.java) 在 `duty_versions.txt` 中排除回滚及中止事务。仅 CLI，Web 导入仍限 text、Elle。
+
 ### 1.4 FastAPI 与 Vue 契约
 
 | 接口或边界 | 当前行为 |
@@ -75,7 +81,7 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | --- | --- |
 | 数据库 | `db.url`、`db.username`、`db.password`、`db.type`、`db.isolation` |
 | 负载 | `workload.type`（生成支持 general、ycsb，后者每事务一次操作，smallbank 仅重载）、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
-| 已有历史 | `history.path`、`history.type`（`text`、`elle` 或 CLI 专用的 `range`、`stock-level`、`ycsb-scan`、`smallbank-balance`、`rubis-bid`） |
+| 已有历史 | `history.path`、`history.type`（`text`、`elle` 或 CLI 专用的 `range`、`stock-level`、`ycsb-scan`、`smallbank-balance`、`rubis-bid`、`twitter-timeline`、`doctor-duty`） |
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |
 
@@ -86,13 +92,14 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 | 配置值 | 实现 |
 | --- | --- |
 | `READ_COMMITTED` / `REPEATABLE_READ` / `READ_ATOMICITY` / `TRANSACTIONAL_CAUSAL_CONSISTENCY` | `C4` |
-| `SNAPSHOT_ISOLATION` | `PolySI`，含受限 stock-level、ycsb-scan、smallbank-balance 和 rubis-bid 版本投影 |
+| `SNAPSHOT_ISOLATION` | `PolySI`，含受限 stock-level、ycsb-scan、smallbank-balance、rubis-bid、twitter-timeline 和 doctor-duty 版本投影 |
+| `TIMELINE_SNAPSHOT_ISOLATION` | [TimelineSnapshot](src/main/java/checker/TimelineSnapshot.java)，仅 twitter-timeline |
 | `AUCTION_SNAPSHOT_ISOLATION` | [AuctionSnapshot](src/main/java/checker/AuctionSnapshot.java)，仅 rubis-bid |
 | `BALANCE_SNAPSHOT_ISOLATION` | [BalanceSnapshot](src/main/java/checker/BalanceSnapshot.java)，仅 smallbank-balance |
 | `SCAN_SNAPSHOT_ISOLATION` | [ScanSnapshot](src/main/java/checker/ScanSnapshot.java)，仅 ycsb-scan |
 | `STOCK_SNAPSHOT_ISOLATION` | [StockSnapshot](src/main/java/checker/StockSnapshot.java)，仅 stock-level |
 | `SERIALIZABLE` | `SMT_SER` |
-| `POLYSI_SERIALIZABLE` | `PolySER`，仅 text。与 `SMT_SER` 一样解析到 `SERIALIZABLE` |
+| `POLYSI_SERIALIZABLE` | `PolySER`，支持 text 和 doctor-duty 版本投影。与 `SMT_SER` 一样解析到 `SERIALIZABLE` |
 | `VIPER_SNAPSHOT_ISOLATION` | `Viper`，支持 text 和受限 range |
 | `RANGE_SNAPSHOT_ISOLATION` | [RangeSnapshot](src/main/java/checker/RangeSnapshot.java)，仅受控双读 range |
 | `POLYSI+_SNAPSHOT_ISOLATION` | `SMT_SI` |
@@ -105,7 +112,7 @@ Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`�
 **局部快测**　按改动选择一项或一组。Maven 可直接替换测试类名。
 
 ```bash
-mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest,RangeTest,StockLevelTest,ScanTest,BalanceTest,AuctionTest test
+mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest,RangeTest,StockLevelTest,ScanTest,BalanceTest,AuctionTest,TimelineTest,DutyTest test
 python -m unittest backend.test_main backend.test_graph_view
 python -B -m unittest discover -s scripts/experiments
 node --test frontend/src/features/bugs/graphPresentation.test.js
@@ -131,6 +138,10 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 **库存谓词**　按[Stock-Level 指南](docs/guides/stock-level.md)准备镜像，运行 `python scripts/experiments/stock_level.py --output result/stock`。支持与范围双读相同的离线复查和重建参数。
 
+**时间线**　按[时间线指南](docs/guides/twitter-timeline.md)准备镜像，运行 `python scripts/experiments/twitter_timeline.py --output result/feed-pg`，H2 使用 `--h2` 和独立输出目录。支持 `--recheck` 和 `--report-only`。
+
+**医生值班**　按[值班指南](docs/guides/doctor-duty.md)准备镜像，运行[四库脚本](scripts/experiments/doctor_duty_matrix.py) `python scripts/experiments/doctor_duty_matrix.py --jobs 2 --output result/shift-matrix`。单库用 `doctor_duty.py`，默认 PostgreSQL，另可选 `--h2`、`--mysql`、`--maria`。支持 `--recheck` 和 `--report-only`。
+
 **范围双读**　按[范围查询指南](docs/guides/range-insert.md)准备镜像后，运行 `python scripts/experiments/range_insert.py --output result/range`。脚本使用独立的 PostgreSQL 临时容器，采集完成后停库再检查，支持 `--recheck` 和不依赖 Docker 的 `--report-only`。
 
 **负载与对照**　[默认实例](docs/guides/workload-defaults.md)支持寄存器、list-append、blind-write、YCSB 点读写和 SmallBank。v1 导入 text 做 [SI](benchmarks/experiments/si-comparison.yaml) 或 [SER](benchmarks/experiments/ser-comparison.yaml) 对照，[v2](benchmarks/experiments/si-captured.yaml)通过 `capture.connection_ref` 读取本地环境变量，逐项执行 `cases` 中的计划和可选调度。用 `python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml` 离线预览多维组合和串行预算，指定 `--output` 后生成计划并执行。按[运行指南](docs/guides/run-si-experiment.md)构建镜像并设置连接。生成清单后，`--resume` 复用冻结历史，无需数据库。离线分析只读归档，不依赖 Docker。实验 YAML 由 Python 独立解析。FastAPI 原样传递 `checker.isolation`，Vue 增加 PolySER 选项并限制输入为 text。实验脚本版本变更后需切回原版续跑旧实验。
@@ -141,6 +152,9 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M7 医生值班四库，2026-12-13 | H2 2.2.222、PostgreSQL 16.16、MySQL 9.3.0、MariaDB 11.4.14 各 11 组。PolySI 接受 44 条，PolySER 拒绝 19 条。仅 staggered-rr 和 skew-ser 出现跨库差异。本次重采历史逐字节一致，复查与报告重建一致。两个 InnoDB 实例均实测 1205 不完整采集、清理和恢复。JDK 11 全量 138 项、固定回归 67 条零跳过、实验脚本 48 项通过 |
+| M6 医生值班，2026-12-13 | JDK 11 全量 136 项、固定回归 65 条零跳过、实验脚本 45 项通过。H2 2.2.222 和 PostgreSQL 16.16 共 22 条历史，重采、离线复查与重建报告一致。PolySI 接受 22 条，PolySER 接受 11 条、拒绝 11 条。仅 skew-ser 两库历史不同 |
+| M6 Twitter 时间线，2026-12-13 | JDK 11 全量 132 项、固定回归 55 条零跳过、脚本 42 项通过。H2 2.2.222 和 PostgreSQL 16.16 各跑 8 个计划 × RC、RR。32 条历史重采一致，离线复查与重建报告一致。两种 SI 检查共 61 次判定、3 次按预期跳过。仅 mixed-rr 和 split-post-rr 两库历史不同 |
 | M6 RUBiS StoreBid，2026-12-13 | JDK 11 全量 126 项，固定回归 47 条零跳过，脚本 38 项通过。H2 2.2.222 和 PostgreSQL 16.16 各跑 6 个计划 × RC、RR。只有加价和同价的分表读在 RR 下两库结果不同。两种 SI 检查共 48 次判定符合预期 |
 | M6 SmallBank Balance，2026-12-13 | JDK 11 全量 121 项、固定回归 37 条零跳过，脚本 35 项通过。H2 2.2.222 和 PostgreSQL 16.16 各跑 4 个计划 × RC、RR，32 次 SI 判定符合实测基线。仅 split-rr 历史不同，H2 混读 1000 分，PostgreSQL 读到 1200 分。两库各自重采历史一致，离线复查与重新生成的报告及 JSON 一致 |
 | M6 YCSB Scan，2026-12-13 | JDK 11 全量 117 项、固定回归 31 条零跳过，脚本 32 项通过。H2 2.2.222 和 PostgreSQL 16.16 各跑 5 个计划 × RC、RR，逐组历史字节一致。窗口内插入、起点插入和未满窗增长仅在 RC 下被两种 SI 检查拒绝。重新采集、停库复查和纯 Python 重建的报告及 JSON 一致 |
@@ -155,6 +169,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 | M2，2026-12-12 | JDK 11 全量 94 项零跳过，固定历史 14 条检查符合预期。H2 2.2.222 和 PostgreSQL 16.16 的受控双读均在 RC 得到 (0,1)，RR 得到 (0,0)。PostgreSQL 两份归档由三个 SI 实现分别离线重查。其他外部数据库未验证 |
 | M1，2026-12-12 | 合并公共测试重构后，Linux JDK 11 完整测试 88 项零跳过，固定历史 14 条检查全部符合预期。打包 CLI 验证离线重载、哈希不符拒绝、H2 采集与归档、三种分布各两份计划及旧 text 导入。外部数据库未验证 |
 | 本地回归，2026-12-12 | 在 `001b10c` 基础上整理测试后，用 Linux JDK 11 容器跑完 77 项，零跳过。9 份回归清单含 6 个实现、14 条检查，全部符合预期。另通过后端 29 项、实验脚本 11 项和图逻辑 2 项 |
+| 已推送 `9fbf8e7` | [CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/49051565231) 和 [Docker Image CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/49051565137) 通过，覆盖此前的 YCSB Scan、SmallBank Balance 和 RUBiS StoreBid 改动 |
 | 已发布基线 `001b10c` | [CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48913621899) 和 [Docker Image CI](https://github.com/CodeCanvas-Ak/IsoVista/actions/runs/48913621903) 通过。前者使用固定 API 响应，后者按 digest 启动发布镜像，验证真实上传、队列、判定、归档和 DOT 下载 |
 | 既有 SI 实验 | 18 条测量核对过预期、输入和限额，7 个分析文件离线重建一致。该归档的 `image_revision` 未知，无法归到当前版本 |
 | 数据库 | 2026-12-09 曾验证 MySQL 9.3 并发采集与清理、PostgreSQL 16.16 两个策略、MariaDB 11.4.14。此次 H2 隔离测试已运行，外部数据库未重新验证 |
@@ -164,10 +179,10 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 - **计划边界。** v1 计划记录寄存器操作，跨会话读返回和提交确认由单独的调度文件约束。相同计划可能产生不同的数据库交错和读值。`TpccGenerator` 只生成 Stock-Level 子集的初始行，需显式重载计划。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集边界。** 逐事务尝试刷新 trace，硬中断可能丢失未刷新尾部。带 `incomplete` 标记的采集不能用于检查。采集失败时保留 `current/` 供诊断。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。
 - **比较范围有限。** 同预算比较限于 text 寄存器历史，三个 SI 实现和两个 SER 实现各自成组。寄存器实验采集和扫描仍限 PostgreSQL RC、RR 与 SI 检查。范围实验只对照正确性。按实际判定汇总未知预期，另列已知预期且符合的耗时。多维扫描由 Python 展开，每个组合单独调用 Java 生成计划。小规模样例用于验证流程，耗时含启动成本，无法据此判断算法扩展性。
-- **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。范围双读限单表、一个写者、一次新键插入和相同主键区间的两次完整读取。两次都遗漏同一初始行时，RangeSnapshot 拒绝，Viper 跳过。Stock-Level 固定地区和订单，只更新库存。YCSB Scan 限单表字符串主键、一个字段和一次新键插入。SmallBank Balance 仅覆盖固定客户和一个转账事务。RUBiS 只含一次公开出价，不含代理竞价或结拍。未覆盖一般 SQL、订单并发变动和删除。
+- **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。范围双读限单表、一个写者、一次新键插入和相同主键区间的两次完整读取。两次都遗漏同一初始行时，RangeSnapshot 拒绝，Viper 跳过。Stock-Level 固定地区和订单，只更新库存。YCSB Scan 限单表字符串主键、一个字段和一次新键插入。SmallBank Balance 仅覆盖固定客户和一个转账事务。RUBiS 只含一次公开出价，不含代理竞价或结拍。Twitter 限固定关注图和一个写者，关注变化与发帖可在同一事务提交。医生值班限固定班次、两至三名初始在岗医生和两笔不同目标的更新。未覆盖一般 SQL、订单并发变动和任意删除。
 - **外部工具限制。** SMT 原生输入压紧稀疏事务号，保留零起始和会话内递增校验。回归与对照每项独立 JVM，避免原生库重载。PolySI 与 SMT 可输出 DOT，Elle 绘制 SVG 依赖 Graphviz，Viper 无反例图。
 - **资源共享。** Web 并发仍竞争数据库和机器资源。实验使用串行调度并核验 cgroup，CPU 配额不保证独占核心。前端图与图表保留独立懒加载单元，修改分包时同时验证 Run 和 Bug 路由。
 
 ## 4. 执行路线
 
-下一步是 [M6 的业务谓词扩展](docs/plans/11-roadmap.md#m6)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步是 [M7 的分布式 SQL 扩展](docs/plans/11-roadmap.md#m7)。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

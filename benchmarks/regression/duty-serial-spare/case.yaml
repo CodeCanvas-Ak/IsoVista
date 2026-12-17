@@ -1,0 +1,18 @@
+schema_version: 1
+id: duty-serial-spare
+kind: regression
+model: doctor-duty
+history: history.json
+source:
+  type: captured
+  reference: benchmarks/doctor-duty/serial-spare.json
+  description: The second doctor saw only the third doctor after the first commit.
+anomalies: []
+assumptions: [fixed-shift, complete-roster, disjoint-updates, committed-only]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: accept

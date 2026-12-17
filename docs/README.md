@@ -7,6 +7,8 @@
 | Task | Guide |
 | --- | --- |
 | Compare an auction leader, count and public bids | [RUBiS StoreBid](guides/rubis-bid.md) |
+| Check followed authors and timeline posts across a commit | [Twitter timeline](guides/twitter-timeline.md) |
+| Reproduce write skew and compare SI and serializability across four databases | [Doctor duty](guides/doctor-duty.md) |
 | Check cross-table balances before and after a transfer | [SmallBank Balance](guides/smallbank-balance.md) |
 | Inspect a bounded scan after a concurrent insert | [YCSB Scan](guides/ycsb-scan.md) |
 | Compare Stock-Level items and stock versions across a commit | [TPC-C Stock-Level subset](guides/stock-level.md) |

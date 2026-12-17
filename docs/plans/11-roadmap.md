@@ -1,8 +1,8 @@
 # IsoVista 实施路线图
 
-> 2026-12-13 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读、TPC-C Stock-Level、YCSB Scan、SmallBank Balance 和 RUBiS StoreBid 子集，其他谓词和 M7 待推进。
+> 2026-12-13 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读、TPC-C Stock-Level、YCSB Scan、SmallBank Balance、RUBiS StoreBid、Twitter 时间线子集及一个文献用例，M7 已用医生值班复核四种关系库。
 
-**下一步按 [M6](#m6) 补原始业务谓词。** 已在 SmallBank 和 RUBiS 复现跨表读取在两库 RR 下的差异。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
+**下一步按 [M7](#m7) 扩展数据库。** 优先核对 CockroachDB 对医生值班的事务边界、实际隔离和重试语义，形成分布式 SQL 对照。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -77,14 +77,20 @@
 
 [RUBiS StoreBid 子集](../guides/rubis-bid.md)用同一笔出价对比分表读和重复联合读。H2 和 PostgreSQL 在 RR 下的分表结果不同。加价、同价、低价、首次出价和其他拍品对照均已实测，核对最高价、领先者、笔数和明细。
 
-**剩余范围**　继续补 Twitter 和文献用例的业务谓词。当前未覆盖完整 TPC-C、订单窗口并发变动、删除和多写者。
+[Twitter 时间线子集](../guides/twitter-timeline.md)以 BenchBase 的先读关注列表、再查帖子为基础，对照重复联合读。用一次受控事务取消关注并发帖，能识别提交前后时间线都没有的帖子。另有新增关注、无帖作者、单独发帖、未关注作者和复用旧参数对照。
+
+[医生值班写偏斜](../guides/doctor-duty.md)复现 Cahill 等人 SIGMOD 2008 Example 1 和图 1 的条件更新与去重计数。两个事务各改一行，同时检查在岗人数，交给 PolySI 和 PolySER 分别判定。H2 2.2.222 与 PostgreSQL 16.16 各跑 11 组，SERIALIZABLE 下前者两笔均提交，后者在第二笔提交时返回 40001。三人对照展示了业务约束满足时仍可能无法串行解释。
+
+**剩余范围**　当前文献用例仅覆盖固定班次和两名写者。未覆盖完整 TPC-C、订单窗口并发变动、一般删除和任意多写者。
 
 **通过条件**　至少一条真实链路能区分受控正反例、回看行集差异，观测不足时明确跳过。随后按原始语义逐项补 TPC-C、YCSB、SmallBank、RUBiS、Twitter 和文献用例。分别列明来源、覆盖表、默认实例和回归预期，具备第二个兼容产品后交叉验证。
 
 <a id="m7"></a>
 ## M7 · 按实测扩展数据库
 
-KV 依赖 M2 和 M5，SQL 另需 M6。先复核 PostgreSQL、MySQL、MariaDB 和 H2，再按可用环境接入分布式 SQL（优先 CockroachDB、TiDB，再看 YugabyteDB、OceanBase）和其他关系库。对 MongoDB 或 Dgraph 先验证事务边界、失败映射和操作语义。云 NewSQL 需要已授权的隔离实例和预算。
+[医生值班四库对照](../guides/doctor-duty.md)已覆盖 H2、PostgreSQL、MySQL、MariaDB。每库 11 组，核对计划摘要、实际隔离、计数、事务终态和最终名单。InnoDB 的 SERIALIZABLE 用并发计数记录死锁，另验证锁等待超时、清理和同实例恢复。新增两库仅开放该 SQL 谓词，其他工作负载仍需逐一验证。
+
+KV 依赖 M2 和 M5，SQL 另需 M6。接下来按可用环境接入分布式 SQL（优先 CockroachDB、TiDB，再看 YugabyteDB、OceanBase）和其他关系库。对 MongoDB 或 Dgraph 先验证事务边界、失败映射和操作语义。云 NewSQL 需要已授权的隔离实例和预算。
 
 **通过条件**　每个产品记录实测日期、版本、部署、驱动、隔离映射、模型、计划与历史、边界用例、故障恢复和清理结果。环境不足标记未验证及原因。达到 [C4](README.md#criteria) 的去重数量和类别要求后才算完成。
 

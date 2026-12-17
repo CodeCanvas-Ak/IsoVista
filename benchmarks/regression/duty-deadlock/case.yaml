@@ -1,0 +1,18 @@
+schema_version: 1
+id: duty-deadlock
+kind: regression
+model: doctor-duty
+history: history.json
+source:
+  type: captured
+  reference: benchmarks/doctor-duty/skew.json
+  description: MySQL aborted B during the locking count with error 1213 and SQLSTATE 40001.
+anomalies: []
+assumptions: [fixed-shift, complete-roster, disjoint-updates, committed-only]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: accept

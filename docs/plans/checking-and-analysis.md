@@ -17,6 +17,10 @@ CLI、固定回归和实验脚本共用 [Checker 清单](../../src/main/resource
 
 [范围查询](../guides/range-insert.md)走独立的 `range` 输入和 `CheckerRunner.runRange`，仅在兼容子集内对照 RangeSnapshot 和 Viper，不进入寄存器同预算矩阵。[Stock-Level](../guides/stock-level.md) 的 StockSnapshot 对照初始表，PolySI 仅在去重商品集合不变、读值和版本来源明确且聚合正确时检查版本投影。[YCSB Scan](../guides/ycsb-scan.md) 对照初始有序窗口，PolySI 仅在两次读都能映射到允许的窗口版本时核对依赖。[SmallBank Balance](../guides/smallbank-balance.md) 区分单次余额查询跨表混读和双客户重复查询，PolySI 仅接收可追溯的账户版本。[RUBiS](../guides/rubis-bid.md)按拍品分别映射摘要与记录列表的版本。同价时领先者不变，笔数和明细仍会变化。
 
+[Twitter 时间线](../guides/twitter-timeline.md)由 TimelineSnapshot 按实际交错核对关注集合和完整帖子。PolySI 分别映射关注集合与每位作者的帖子版本。分步查询只读一次关注集合，第二条 SQL 复用参数。若写者只发帖而读者看见了新帖，版本图缺少第一次读与写者之间的依赖，PolySI 跳过。
+
+[医生值班](../guides/doctor-duty.md)固定班次与名单，两个事务各自有条件地更新一名不同的医生。仅将已提交事务投影到医生状态版本，分别运行 PolySI 与 PolySER。脚本枚举提交事务的串行顺序，独立核对两次计数对应的完整名单。因死锁中止的事务不进入版本图，锁等待超时保留不完整标记。是否仍有人值班单列，第三名医生能保住值班人数，不能消除前两者互读旧版本形成的环。
+
 沿用 `CheckerRunner` 的结果字段。每项检查关联采集或导入来源、实现、实际规格、耗时、阶段、反例引用和错误。只将规格、模型与假设兼容的实现放在同一对照组。数据库的执行隔离和 checker 的验证规格分别配置。
 
 <a id="experiment"></a>

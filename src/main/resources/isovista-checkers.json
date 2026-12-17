@@ -3,15 +3,16 @@
   {"config": "REPEATABLE_READ", "checker": "C4", "isolation": "REPEATABLE_READ", "label": "RR", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": false},
   {"config": "READ_ATOMICITY", "checker": "C4", "isolation": "READ_ATOMICITY", "label": "RA", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": false},
   {"config": "TRANSACTIONAL_CAUSAL_CONSISTENCY", "checker": "C4", "isolation": "CAUSAL_CONSISTENCY", "label": "TCC", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": false},
-  {"config": "SNAPSHOT_ISOLATION", "checker": "PolySI", "isolation": "SNAPSHOT_ISOLATION", "label": "PolySI", "formats": ["text", "elle", "stock-level", "ycsb-scan", "smallbank-balance", "rubis-bid"], "counterexamples": ["dot"], "registerComparison": true},
+  {"config": "SNAPSHOT_ISOLATION", "checker": "PolySI", "isolation": "SNAPSHOT_ISOLATION", "label": "PolySI", "formats": ["text", "elle", "stock-level", "ycsb-scan", "smallbank-balance", "rubis-bid", "twitter-timeline", "doctor-duty"], "counterexamples": ["dot"], "registerComparison": true},
   {"config": "SERIALIZABLE", "checker": "SMT_SER", "isolation": "SERIALIZABLE", "label": "SER", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": true},
   {"config": "POLYSI+_SNAPSHOT_ISOLATION", "checker": "SMT_SI", "isolation": "SNAPSHOT_ISOLATION", "label": "PolySI+", "formats": ["text", "elle"], "counterexamples": ["dot"], "registerComparison": true},
   {"config": "VIPER_SNAPSHOT_ISOLATION", "checker": "Viper", "isolation": "SNAPSHOT_ISOLATION", "label": "Viper", "formats": ["text", "range"], "counterexamples": ["none"], "registerComparison": true},
+  {"config": "TIMELINE_SNAPSHOT_ISOLATION", "checker": "TimelineSnapshot", "isolation": "SNAPSHOT_ISOLATION", "label": "TimelineSI", "formats": ["twitter-timeline"], "counterexamples": ["none"], "registerComparison": false},
   {"config": "AUCTION_SNAPSHOT_ISOLATION", "checker": "AuctionSnapshot", "isolation": "SNAPSHOT_ISOLATION", "label": "AuctionSI", "formats": ["rubis-bid"], "counterexamples": ["none"], "registerComparison": false},
   {"config": "BALANCE_SNAPSHOT_ISOLATION", "checker": "BalanceSnapshot", "isolation": "SNAPSHOT_ISOLATION", "label": "BalanceSI", "formats": ["smallbank-balance"], "counterexamples": ["none"], "registerComparison": false},
   {"config": "SCAN_SNAPSHOT_ISOLATION", "checker": "ScanSnapshot", "isolation": "SNAPSHOT_ISOLATION", "label": "ScanSI", "formats": ["ycsb-scan"], "counterexamples": ["none"], "registerComparison": false},
   {"config": "STOCK_SNAPSHOT_ISOLATION", "checker": "StockSnapshot", "isolation": "SNAPSHOT_ISOLATION", "label": "StockSI", "formats": ["stock-level"], "counterexamples": ["none"], "registerComparison": false},
   {"config": "RANGE_SNAPSHOT_ISOLATION", "checker": "RangeSnapshot", "isolation": "SNAPSHOT_ISOLATION", "label": "RangeSI", "formats": ["range"], "counterexamples": ["none"], "registerComparison": false},
   {"config": "ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY", "checker": "ELLE_TCC", "isolation": "CAUSAL_CONSISTENCY", "label": "ELLE_TCC", "formats": ["elle"], "counterexamples": ["none", "svg"], "registerComparison": false},
-  {"config": "POLYSI_SERIALIZABLE", "checker": "PolySER", "isolation": "SERIALIZABLE", "label": "PolySER", "formats": ["text"], "counterexamples": ["dot"], "registerComparison": true}
+  {"config": "POLYSI_SERIALIZABLE", "checker": "PolySER", "isolation": "SERIALIZABLE", "label": "PolySER", "formats": ["text", "doctor-duty"], "counterexamples": ["dot"], "registerComparison": true}
 ]

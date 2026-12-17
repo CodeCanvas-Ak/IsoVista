@@ -1,0 +1,18 @@
+schema_version: 1
+id: timeline-silent
+kind: regression
+model: twitter-timeline
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/timeline-silent/history.json
+  description: The joined tweet list is unchanged but the silent author disappears.
+anomalies: [non-repeatable-read]
+assumptions: [complete-following, complete-author-feeds, single-atomic-change]
+checks:
+  - checker: TimelineSnapshot
+    isolation: TIMELINE_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject

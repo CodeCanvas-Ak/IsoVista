@@ -3,6 +3,8 @@ package checker;
 import history.History;
 import history.RangeHistory;
 import history.PredicateHistory;
+import history.TimelineHistory;
+import history.DutyHistory;
 import history.AuctionHistory;
 import history.BalanceHistory;
 import history.ScanHistory;
@@ -20,6 +22,18 @@ public interface Checker<KeyType, ValType> {
      * @return true if the history is valid, false otherwise
      */
     boolean verify(History<KeyType, ValType> history);
+
+    default boolean verifyDuty(DutyHistory history, Path archive) {
+        throw new UnsupportedOperationException("No doctor duty adapter");
+    }
+
+    default String timelineLimitation(TimelineHistory history) {
+        return "checker does not support Twitter timelines";
+    }
+
+    default boolean verifyTimeline(TimelineHistory history, Path archive) {
+        throw new UnsupportedOperationException("No Twitter timeline adapter");
+    }
 
     default String auctionLimitation(AuctionHistory history) {
         return "checker does not support RUBiS bids";

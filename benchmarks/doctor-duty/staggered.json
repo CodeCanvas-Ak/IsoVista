@@ -1,0 +1,7 @@
+{
+  "template": "doctor-duty/v1",
+  "input": {
+    "schedule": "staggered",
+    "doctors": 2
+  }
+}

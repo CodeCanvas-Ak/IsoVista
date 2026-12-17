@@ -7,6 +7,8 @@ import config.Config;
 import history.History;
 import history.RangeHistory;
 import history.PredicateHistory;
+import history.TimelineHistory;
+import history.DutyHistory;
 import history.AuctionHistory;
 import history.BalanceHistory;
 import history.ScanHistory;
@@ -298,6 +300,12 @@ public final class RegressionSuite {
             if ("sql-range-insert".equals(regressionCase.getModel())) {
                 historyType = RangeHistory.TYPE;
                 predicate = RangeHistory.load(historyPath);
+            } else if (DutyHistory.TYPE.equals(regressionCase.getModel())) {
+                historyType = DutyHistory.TYPE;
+                predicate = DutyHistory.load(historyPath);
+            } else if ("twitter-timeline".equals(regressionCase.getModel())) {
+                historyType = TimelineHistory.TYPE;
+                predicate = TimelineHistory.load(historyPath);
             } else if ("rubis-bid".equals(regressionCase.getModel())) {
                 historyType = AuctionHistory.TYPE;
                 predicate = AuctionHistory.load(historyPath);

@@ -1,0 +1,140 @@
+{
+  "format": "twitter-timeline-history/v1",
+  "events": [
+    {
+      "event": "initial",
+      "input": {
+        "mode": "split",
+        "action": "unfollow_post",
+        "author": 3
+      },
+      "complete": true,
+      "following": [
+        2,
+        3,
+        5
+      ],
+      "followCount": 3,
+      "tweets": [
+        {
+          "id": 104,
+          "author": 4,
+          "body": "outside"
+        },
+        {
+          "id": 103,
+          "author": 2,
+          "body": "second"
+        },
+        {
+          "id": 102,
+          "author": 3,
+          "body": "update"
+        },
+        {
+          "id": 101,
+          "author": 2,
+          "body": "first"
+        }
+      ],
+      "tweetCount": 4
+    },
+    {
+      "event": "a_read_1",
+      "input": {
+        "mode": "split",
+        "action": "unfollow_post",
+        "author": 3
+      },
+      "complete": true,
+      "following": [
+        2,
+        3,
+        5
+      ],
+      "followCount": 3
+    },
+    {
+      "event": "b_change",
+      "input": {
+        "mode": "split",
+        "action": "unfollow_post",
+        "author": 3
+      },
+      "complete": true,
+      "following": [
+        2,
+        5
+      ],
+      "followCount": 2,
+      "tweets": [
+        {
+          "id": 105,
+          "author": 3,
+          "body": "new"
+        },
+        {
+          "id": 104,
+          "author": 4,
+          "body": "outside"
+        },
+        {
+          "id": 103,
+          "author": 2,
+          "body": "second"
+        },
+        {
+          "id": 102,
+          "author": 3,
+          "body": "update"
+        },
+        {
+          "id": 101,
+          "author": 2,
+          "body": "first"
+        }
+      ],
+      "tweetCount": 5,
+      "edgeChanges": 1,
+      "posts": 1
+    },
+    {
+      "event": "b_commit"
+    },
+    {
+      "event": "a_read_2",
+      "input": {
+        "mode": "split",
+        "action": "unfollow_post",
+        "author": 3
+      },
+      "complete": true,
+      "tweets": [
+        {
+          "id": 103,
+          "author": 2,
+          "body": "second"
+        },
+        {
+          "id": 102,
+          "author": 3,
+          "body": "update"
+        },
+        {
+          "id": 101,
+          "author": 2,
+          "body": "first"
+        }
+      ],
+      "tweetCount": 3,
+      "bound": [
+        2,
+        3,
+        5
+      ]
+    },
+    {
+      "event": "a_commit"
+    }
+  ]
+}

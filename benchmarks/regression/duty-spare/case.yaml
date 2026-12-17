@@ -1,0 +1,18 @@
+schema_version: 1
+id: duty-spare
+kind: regression
+model: doctor-duty
+history: history.json
+source:
+  type: captured
+  reference: benchmarks/doctor-duty/spare.json
+  description: Both doctors saw each other despite a third doctor remaining on duty.
+anomalies: [write-skew]
+assumptions: [fixed-shift, complete-roster, disjoint-updates, committed-only]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: reject

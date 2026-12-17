@@ -7,6 +7,8 @@ import collector.Collector;
 import collector.Capture;
 import collector.RangeCollector;
 import collector.AuctionCollector;
+import collector.TimelineCollector;
+import collector.DutyCollector;
 import collector.BalanceCollector;
 import collector.ScanCollector;
 import collector.StockLevelCollector;
@@ -19,6 +21,8 @@ import generator.ycsb.ScanPlan;
 import generator.general.GeneralGenerator;
 import generator.general.PlanBatch;
 import generator.rubis.AuctionPlan;
+import generator.twitter.TimelinePlan;
+import generator.literature.DutyPlan;
 import generator.smallbank.BalancePlan;
 import generator.smallbank.SmallBankPlan;
 import history.History;
@@ -283,7 +287,11 @@ public class Main implements Callable<Integer> {
                         PlanBatch.save(currentDirectory.resolve("plans"), point, replay);
                         String file = "plans/" + PlanBatch.filename(point, replay);
                         Map<String, Object> record;
-                        if (replay instanceof AuctionPlan) {
+                        if (replay instanceof DutyPlan) {
+                            record = new DutyCollector().collect(currentDirectory, pointConfig, (DutyPlan) replay, file);
+                        } else if (replay instanceof TimelinePlan) {
+                            record = new TimelineCollector().collect(currentDirectory, pointConfig, (TimelinePlan) replay, file);
+                        } else if (replay instanceof AuctionPlan) {
                             record = new AuctionCollector().collect(currentDirectory, pointConfig, (AuctionPlan) replay, file);
                         } else if (replay instanceof BalancePlan) {
                             record = new BalanceCollector().collect(currentDirectory, pointConfig, (BalancePlan) replay, file);
@@ -545,6 +553,8 @@ public class Main implements Callable<Integer> {
             case "elle":
                 return "edn";
             case "range":
+            case "doctor-duty":
+            case "twitter-timeline":
             case "rubis-bid":
             case "smallbank-balance":
             case "ycsb-scan":

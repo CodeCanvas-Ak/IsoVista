@@ -11,7 +11,8 @@ from pathlib import Path
 from analyze import sha256
 from run import JAR, ROOT, docker_json, write_json
 
-LEVELS = {"rc": "TRANSACTION_READ_COMMITTED", "rr": "TRANSACTION_REPEATABLE_READ"}
+LEVELS = {"rc": "TRANSACTION_READ_COMMITTED", "rr": "TRANSACTION_REPEATABLE_READ",
+          "ser": "TRANSACTION_SERIALIZATION"}
 
 
 def read(path):
@@ -59,12 +60,55 @@ def java(image, directory, properties, flags=(), network="none", *, plan=None, h
     return read(directory / "run/run.json")
 
 
-def collect(output, image, pg_image, cases, history_type):
-    with (postgres(pg_image) if pg_image else nullcontext()) as container:
+@contextmanager
+def innodb(image, db_type):
+    # Disposable tmpfs with no host ports. Only the CLI shares the server's loopback.
+    mysql = db_type == "MYSQL"
+    client = "mysql" if mysql else "mariadb"
+    prefix = "MYSQL" if mysql else "MARIADB"
+    empty = "MYSQL_ALLOW_EMPTY_PASSWORD" if mysql else "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD"
+    container = subprocess.check_output([
+        "docker", "run", "--rm", "-d", "--network", "none", "--tmpfs", "/var/lib/mysql",
+        "-e", empty + "=1", "-e", prefix + "_DATABASE=dbtest", image],
+        text=True).strip()
+    command = ["docker", "exec", container, client, "--protocol=tcp", "-h127.0.0.1", "-uroot", "-N", "dbtest", "-e"]
+    try:
+        for _ in range(90):
+            if subprocess.run(command + ["SELECT 1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=10).returncode == 0:
+                break
+            if subprocess.run(["docker", "inspect", container], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10).returncode:
+                raise RuntimeError(f"{db_type} stopped during startup")
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"{db_type} did not become ready")
+        try:
+            yield container
+        finally:
+            tables = subprocess.check_output(command + ["SHOW TABLES"], text=True, timeout=15)
+            if tables.strip():
+                raise ValueError(f"{db_type} predicate tables were not cleaned up")
+    finally:
+        stopped = subprocess.run(["docker", "stop", container], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE, text=True, timeout=35)
+        if stopped.returncode and "No such container" not in stopped.stderr:
+            raise RuntimeError(stopped.stderr)
+
+
+def collect(output, image, pg_image, cases, history_type, *, db_type=None):
+    if db_type in ("MYSQL", "MARIA"):
+        server = innodb(pg_image, db_type)
+    else:
+        server = postgres(pg_image) if pg_image else nullcontext()
+    with server as container:
         for position, isolation in cases:
             directory = output / "captures" / f"{position}-{isolation}"
             plan = output / f"{position}.json"
-            if container:
+            if db_type in ("MYSQL", "MARIA"):
+                protocol = "mysql" if db_type == "MYSQL" else "mariadb"
+                config = ["db.type=" + db_type, f"db.url=jdbc:{protocol}://127.0.0.1:3306/dbtest", "db.username=root"]
+            elif container:
                 config = ["db.type=POSTGRES-SAVE", "db.url=jdbc:postgresql://127.0.0.1:5432/postgres",
                           "db.username=postgres"]
             else:
@@ -76,6 +120,11 @@ def collect(output, image, pg_image, cases, history_type):
 
 
 def validate_capture(directory, plan, isolation, change, *, db_type="POSTGRES-SAVE"):
+    steps = ["initial", "a_read_1", change, "b_commit", "a_read_2", "a_commit"]
+    return validate_schedule(directory, plan, isolation, db_type, steps, {"A": "committed", "B": "committed"})
+
+
+def validate_schedule(directory, plan, isolation, db_type, steps, outcomes):
     run = read(directory / "run.json")
     folder = directory / "captures/capture-1"
     capture = read(folder / "capture.json")
@@ -86,19 +135,19 @@ def validate_capture(directory, plan, isolation, change, *, db_type="POSTGRES-SA
     if ((folder / "incomplete").exists() or run["status"] != "collected" or run["checker_results"]
             or len(run["captures"]) != 1 or capture["status"] != "complete"
             or capture["schedule_complete"] is not True or capture["db_type"] != db_type
-            or capture["outcomes"] != {"A": "committed", "B": "committed"}
-            or capture["committed"] != 2 or capture["planned"] != 2
+            or capture["outcomes"] != outcomes
+            or capture["committed"] != list(outcomes.values()).count("committed") or capture["planned"] != len(outcomes)
             or capture["trace_sha256"] != sha256(folder / "trace.jsonl")
             or capture["requested_isolation"] != LEVELS[isolation]
-            or capture["jdbc_isolation"] != {"rc": 2, "rr": 4}[isolation]
+            or capture["jdbc_isolation"] != {"rc": 2, "rr": 4, "ser": 8}[isolation]
             or not (sha256(plan) == capture["plan_sha256"] == run["captures"][0]["plan_sha256"]
                     == sha256(directory / "plans/point-1-history-1.json"))
             or not (digest == capture["history_sha256"] == run["history_sha256"]
                     == run["captures"][0]["history_sha256"])
-            or [t["sequence"] for t in trace] != list(range(1, 7))
+            or [t["sequence"] for t in trace] != list(range(1, len(steps) + 1))
             or [t["observation"] for t in trace] != events
             or any(a["returned_ns"] > b["returned_ns"] for a, b in zip(trace, trace[1:]))
-            or [e["event"] for e in events] != ["initial", "a_read_1", change, "b_commit", "a_read_2", "a_commit"]):
+            or [e["event"] for e in events] != steps):
         raise ValueError(f"Incomplete or mismatched capture {directory}")
     return history, capture["database_version"], events
 
@@ -113,21 +162,25 @@ def run_checks(directory, history, image, history_type, checkers, archived):
     if (run["status"] != "completed" or run["history_source_sha256"] != digest
             or run["history_sha256"] != digest or sha256(directory / "run/history_source.json") != digest
             or len(checks) != len(checkers) or {c["checker"]: c["isolation"] for c in checks} != checkers
-            or any(c["history_sha256"] != digest or c["resolved_isolation"] != "SNAPSHOT_ISOLATION"
+            or any(c["history_sha256"] != digest or c["resolved_isolation"] != (
+                "SERIALIZABLE" if c["isolation"] == "POLYSI_SERIALIZABLE" else "SNAPSHOT_ISOLATION")
                    for c in checks)):
         raise ValueError(f"Checker or history mismatch for {name}")
     return {c["checker"]: c["status"] for c in checks}
 
 
-def experiment(description, history_type, default_image, cases, check, *, allow_h2=False):
+def experiment(description, history_type, default_image, cases, check, *, allow_h2=False, allow_innodb=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--image", default=default_image)
     parser.add_argument("--output", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--recheck", type=Path, help="Use existing captures without starting PostgreSQL")
+    mode.add_argument("--recheck", type=Path, help="Use existing captures without starting a database")
     mode.add_argument("--report-only", type=Path, help="Rebuild from a full capture and check archive without Docker")
     if allow_h2:
         mode.add_argument("--h2", action="store_true", help="Capture in embedded H2 instead of PostgreSQL")
+    if allow_innodb:
+        mode.add_argument("--mysql", dest="engine", action="store_const", const="MYSQL")
+        mode.add_argument("--maria", dest="engine", action="store_const", const="MARIA")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True)
@@ -137,11 +190,13 @@ def experiment(description, history_type, default_image, cases, check, *, allow_
     image = docker_json("image", "inspect", args.image)[0]["Id"]
     source = args.recheck.resolve() if args.recheck else output
     if not args.recheck:
-        pg = None if allow_h2 and args.h2 else docker_json("image", "inspect", "postgres:16-alpine")[0]["Id"]
+        engine = args.engine if allow_innodb else None
+        tag = {"MYSQL": "mysql:9.3", "MARIA": "mariadb:11.4", None: "postgres:16-alpine"}[engine]
+        server = None if allow_h2 and args.h2 else docker_json("image", "inspect", tag)[0]["Id"]
         for position in sorted({case[0] for case in cases}):
             shutil.copyfile(ROOT / "benchmarks" / history_type / f"{position}.json", output / f"{position}.json")
-        write_json(output / "images.json", {"cli": image, "postgres": pg})
-        collect(output, image, pg, cases, history_type)
+        write_json(output / "images.json", {"cli": image, (engine or "postgres").lower(): server})
+        collect(output, image, server, cases, history_type, db_type=engine)
     else:
         write_json(output / "images.json", {"cli": image, "recheck": True})
     return 0 if check(output, source, image) else 1

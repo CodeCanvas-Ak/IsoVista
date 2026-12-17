@@ -1,0 +1,18 @@
+schema_version: 1
+id: duty-abort
+kind: regression
+model: doctor-duty
+history: history.json
+source:
+  type: captured
+  reference: benchmarks/doctor-duty/skew.json
+  description: PostgreSQL aborted B at commit with SQLSTATE 40001.
+anomalies: []
+assumptions: [fixed-shift, complete-roster, disjoint-updates, committed-only]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: accept

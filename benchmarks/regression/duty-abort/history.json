@@ -1,0 +1,71 @@
+{
+  "format": "doctor-duty-history/v1",
+  "events": [
+    {
+      "event": "initial",
+      "input": {
+        "schedule": "concurrent",
+        "doctors": 2
+      },
+      "onDuty": [
+        1,
+        2
+      ],
+      "reserve": [],
+      "complete": true
+    },
+    {
+      "event": "a_update",
+      "doctor": 1,
+      "affected": 1,
+      "complete": true
+    },
+    {
+      "event": "b_update",
+      "doctor": 2,
+      "affected": 1,
+      "complete": true
+    },
+    {
+      "event": "a_count",
+      "count": 1,
+      "onDuty": [
+        2
+      ],
+      "complete": true
+    },
+    {
+      "event": "b_count",
+      "count": 1,
+      "onDuty": [
+        1
+      ],
+      "complete": true
+    },
+    {
+      "event": "a_end",
+      "outcome": "committed",
+      "complete": true
+    },
+    {
+      "event": "b_end",
+      "outcome": "serialization_failure",
+      "sqlState": "40001",
+      "complete": true
+    },
+    {
+      "event": "final",
+      "input": {
+        "schedule": "concurrent",
+        "doctors": 2
+      },
+      "onDuty": [
+        2
+      ],
+      "reserve": [
+        1
+      ],
+      "complete": true
+    }
+  ]
+}

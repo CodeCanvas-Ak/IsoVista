@@ -1,0 +1,18 @@
+schema_version: 1
+id: duty-skew
+kind: regression
+model: doctor-duty
+history: history.json
+source:
+  type: captured
+  reference: benchmarks/doctor-duty/skew.json
+  description: Both doctors saw the other on duty and both committed.
+anomalies: [write-skew]
+assumptions: [fixed-shift, complete-roster, disjoint-updates, committed-only]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: reject

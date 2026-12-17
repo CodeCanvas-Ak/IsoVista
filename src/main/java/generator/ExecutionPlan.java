@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonToken;
 import generator.general.TransactionPlan;
 import generator.rubis.AuctionPlan;
+import generator.twitter.TimelinePlan;
+import generator.literature.DutyPlan;
 import generator.smallbank.BalancePlan;
 import generator.smallbank.SmallBankPlan;
 import generator.tpcc.StockLevelPlan;
@@ -47,6 +49,8 @@ public interface ExecutionPlan {
                 parser.nextToken();
                 if ("template".equals(name)) {
                     if (StockLevelPlan.TEMPLATE.equals(parser.getValueAsString())) return StockLevelPlan.parse(bytes);
+                    if (DutyPlan.TEMPLATE.equals(parser.getValueAsString())) return DutyPlan.parse(bytes);
+                    if (TimelinePlan.TEMPLATE.equals(parser.getValueAsString())) return TimelinePlan.parse(bytes);
                     if (AuctionPlan.TEMPLATE.equals(parser.getValueAsString())) return AuctionPlan.parse(bytes);
                     if (BalancePlan.TEMPLATE.equals(parser.getValueAsString())) return BalancePlan.parse(bytes);
                     if (ScanPlan.TEMPLATE.equals(parser.getValueAsString())) return ScanPlan.parse(bytes);

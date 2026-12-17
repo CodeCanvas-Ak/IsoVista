@@ -1,0 +1,7 @@
+{
+  "template": "doctor-duty/v1",
+  "input": {
+    "schedule": "serial",
+    "doctors": 2
+  }
+}

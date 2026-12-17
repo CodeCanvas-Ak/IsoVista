@@ -6,6 +6,8 @@ import exceptions.NotImplementedException;
 import history.History;
 import history.RangeHistory;
 import history.PredicateHistory;
+import history.TimelineHistory;
+import history.DutyHistory;
 import history.AuctionHistory;
 import history.BalanceHistory;
 import history.ScanHistory;
@@ -80,6 +82,22 @@ public final class CheckerRunner {
                                              PredicateHistory<?> history, String sha, long timeoutMs, Path archive) {
         if (history instanceof RangeHistory) {
             return runRange(checker, isolation, selection, (RangeHistory) history, sha, timeoutMs, archive);
+        }
+        if (history instanceof DutyHistory) {
+            var duty = (DutyHistory) history;
+            var result = execute(checker, isolation, selection, DutyHistory.TYPE, sha, timeoutMs,
+                    duty.incompleteReason(), () -> checker.verifyDuty(duty, archive));
+            result.getAssumptions().add("Fixed shift, distinct conditional updates, complete counts and committed transactions only");
+            return result;
+        }
+        if (history instanceof TimelineHistory) {
+            var timeline = (TimelineHistory) history;
+            String reason = timeline.incompleteReason();
+            if (reason == null) reason = checker.timelineLimitation(timeline);
+            var result = execute(checker, isolation, selection, TimelineHistory.TYPE, sha, timeoutMs,
+                    reason, () -> checker.verifyTimeline(timeline, archive));
+            result.getAssumptions().add("Complete following and tweet lists, two reads around one committed change");
+            return result;
         }
         if (history instanceof AuctionHistory) {
             var auction = (AuctionHistory) history;

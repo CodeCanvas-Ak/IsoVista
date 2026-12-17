@@ -1,0 +1,18 @@
+schema_version: 1
+id: timeline-stable
+kind: regression
+model: twitter-timeline
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/timeline-stable/history.json
+  description: Both parts of the query use the original snapshot.
+anomalies: []
+assumptions: [complete-following, complete-author-feeds, single-atomic-change]
+checks:
+  - checker: TimelineSnapshot
+    isolation: TIMELINE_SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
