@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-17 · 基于 `4f469a4` 和 M7 本地改动核对 CockroachDB 三节点重试与 TiDB 双模式医生值班采集、离线复查和 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-17 · 基于 `4f469a4` 和 M7 本地改动核对 CockroachDB 三节点重试、TiDB 双模式及 YugabyteDB 单节点 YSQL 医生值班采集、离线复查和 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -61,11 +61,13 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 
 [医生值班指南](docs/guides/doctor-duty.md)使用 [DutyPlan](src/main/java/generator/literature/DutyPlan.java) 和 [DutyCollector](src/main/java/collector/DutyCollector.java)。[ScheduledCollector](src/main/java/collector/ScheduledCollector.java) 共用连接、隔离校验、轨迹和归档。[PredicateCollector](src/main/java/collector/PredicateCollector.java) 保留已有单写者调度。值班实验记录两名写者更新后的计数、完整名单、事务终态和独立连接核对的最终状态。H2、POSTGRES-SAVE、MYSQL 和 MARIA 的值班谓词仅在并发调度额外支持 `db.isolation=TRANSACTION_SERIALIZATION`（JDBC 8）。两种 InnoDB 产品回读会话隔离和存储引擎，JDBC 8 并发计数记录 `count_intervals_ns`。死锁要求 `40001` 和 `1213`，锁等待超时 `1205` 保留不完整记录。[DutyHistory](src/main/java/history/DutyHistory.java) 生成 `duty_diff.json`，[版本投影](src/main/java/checker/PolySI/DutyProjection.java) 在 `duty_versions.txt` 中排除回滚及中止事务。仅 CLI，Web 导入仍限 text、Elle。
 
-[CockroachDB 值班](docs/guides/doctor-duty.md#cockroachdb)仅开放 CLI 显式计划，五份计划均限 JDBC 8。pgJDBC 连接后先核对服务端版本，两会话分别回读隔离和 SQL 节点。并发组在 A 更新后才启动 B，B 首次使用 HIGH 优先级。[CockroachDuty](src/main/java/collector/CockroachDuty.java) 记录客户端可见尝试，每笔最多三次。遇到 40001 整笔回滚，首轮结束后重做更新、计数与业务决定。发生重试时 `schedule_complete=false`，不能当作原始交错。若最终可对账，仍可检查实际历史。[DutyAttempts](src/main/java/history/DutyAttempts.java) 按顺序验证 v2 所有尝试，投影只用最后确认提交的版本。40003、连接失败、取消和重试耗尽保留不完整标记。FastAPI 与 Vue 未增加数据库选项或新历史输入。
+[CockroachDB 值班](docs/guides/doctor-duty.md#cockroachdb)仅开放 CLI 显式计划，五份计划均限 JDBC 8。pgJDBC 连接后先核对服务端版本，两会话分别回读隔离和 SQL 节点。并发组在 A 更新后才启动 B，B 首次使用 HIGH 优先级。[RetryingDuty](src/main/java/collector/RetryingDuty.java) 记录客户端可见尝试，每笔最多三次。遇到 40001 整笔回滚，首轮结束后重做更新、计数与业务决定。发生重试时 `schedule_complete=false`，不能当作原始交错。若最终可对账，仍可检查实际历史。[DutyAttempts](src/main/java/history/DutyAttempts.java) 按顺序验证 v2 所有尝试，投影只用最后确认提交的版本。40003、连接失败、取消和重试耗尽保留不完整标记。FastAPI 与 Vue 未增加数据库选项或新历史输入。
 
 CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后再写结果。孤立意图只能说明结果待核实。轨迹写失败时停止采集，保留原始异常和诊断。数据库与文件系统之间仍有崩溃窗口。
 
 [TiDB 双模式](docs/guides/doctor-duty.md#tidb)仅支持显式医生值班计划和 JDBC 4。复用 Connector/J，建表前核对产品，在两会话设置并回读事务模式、隔离及重试上限 0。历史沿用 v1。独立同键冲突对照走 MySQL 客户端，不进入检查历史。FastAPI 与 Vue 输入保持不变。
+
+[YugabyteDB 值班](docs/guides/doctor-duty.md#yugabytedb) 仅支持显式 CLI 计划和 JDBC 2、4。复用 pgJDBC，核对 YSQL 版本并在每次更新后、计数前比较会话与实际隔离，拒绝 RC 回退至 RR。复用 v2 重试及提交日志，无优先级覆盖。Web 输入保持不变。
 
 ### 1.4 FastAPI 与 Vue 契约
 
@@ -91,7 +93,7 @@ CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |
 
-`COCKROACHDB`、`TIDB-OPTIMISTIC`、`TIDB-PESSIMISTIC` 仅用于 `--execute-plan` 的 doctor-duty 路径。通用 Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`。其中 `POSTGRES` 指向 `collector.postgresql_reproduce`，普通 `collector.postgresql` 使用 `POSTGRES-SAVE`，不要按目录名猜配置。
+`COCKROACHDB`、`YUGABYTEDB`、`TIDB-OPTIMISTIC`、`TIDB-PESSIMISTIC` 仅用于 `--execute-plan` 的 doctor-duty 路径。通用 Collector 注册名为 `MYSQL`、`POSTGRES`、`POSTGRES-SAVE`、`H2`、`MARIA`。其中 `POSTGRES` 指向 `collector.postgresql_reproduce`，普通 `collector.postgresql` 使用 `POSTGRES-SAVE`，不要按目录名猜配置。
 
 `db.isolation` 决定数据库如何执行事务。`checker.isolation` 决定用何种实现和规格检查观测历史。
 
@@ -118,7 +120,7 @@ CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后
 **局部快测**　按改动选择一项或一组。Maven 可直接替换测试类名。
 
 ```bash
-mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest,RangeTest,StockLevelTest,ScanTest,BalanceTest,AuctionTest,TimelineTest,DutyTest,CockroachDutyTest test
+mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest,RangeTest,StockLevelTest,ScanTest,BalanceTest,AuctionTest,TimelineTest,DutyTest,RetryingDutyTest test
 python -m unittest backend.test_main backend.test_graph_view
 python -B -m unittest discover -s scripts/experiments
 node --test frontend/src/features/bugs/graphPresentation.test.js
@@ -148,6 +150,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 **医生值班**　按[值班指南](docs/guides/doctor-duty.md)准备镜像，运行[四库脚本](scripts/experiments/doctor_duty_matrix.py) `python scripts/experiments/doctor_duty_matrix.py --jobs 2 --output result/shift-matrix`。单库用 `doctor_duty.py`，默认 PostgreSQL，另可选 `--h2`、`--mysql`、`--maria`。支持 `--recheck` 和 `--report-only`。
 
+**YugabyteDB 单节点**　按[指南](docs/guides/doctor-duty.md#yugabytedb)准备镜像，运行 `python scripts/experiments/yugabyte_duty.py --output result/shift-yb`，支持停库复查和离线重建。
+
 **TiDB 双模式**　按[指南](docs/guides/doctor-duty.md#tidb)准备镜像，运行 `python scripts/experiments/tidb_duty.py --output result/shift-tidb`。支持停库复查和离线报告重建。
 
 **CockroachDB 三节点**　按[指南](docs/guides/doctor-duty.md#cockroachdb)准备镜像，运行 `python scripts/experiments/cockroach_duty.py --output result/shift-crdb`。脚本单独注入重试错误，核对清理后在同一集群运行串行对照。支持 `--recheck` 和 `--report-only`。
@@ -162,6 +166,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M7 YugabyteDB，2026-12-17 | 单节点 Docker 2025.1.0.0-b168、pgJDBC 42.7.2。五组各跑 RC 和 RR。PolySI 接受 10 条，PolySER 拒绝 4 条。staggered-rr 中 B 计数失败，整笔重试后回滚。实测 RC 回退拒绝、同键 40001 和恢复，重采、复查与报告重建结果一致。JDK 11 局部 22 项、值班固定回归 16 条、脚本 53 项通过。多节点及 SERIALIZABLE 未验证 |
 | M7 TiDB，2026-12-17 | v8.5.3，单机 Docker 1 PD、3 TiKV、1 TiDB，Connector/J 8.0.33。乐观和悲观模式各 5 组 RR 历史，逐组相同。PolySI 接受 10 条，PolySER 拒绝 6 条。独立同键写入分别验证 9007 提交冲突和 1205 更新超时，核对最终值和恢复。其他隔离与多机部署未验证。JDK 11 全量 146 项、固定回归 69 条零跳过、脚本 51 项通过 |
 | M7 CockroachDB，2026-12-17 | v25.4.2、pgJDBC 42.7.2，单机 Docker 三节点。5 组 SERIALIZABLE，PolySI、PolySER 共 10 次接受。两组并发均在 A 提交时返回 40001，重试后双人组回滚、三人组提交。三轮历史哈希一致，断库复查及报告重建一致。注入 40001 实测耗尽、清理和恢复。40003、提交断连仅模拟，真实故障未验证。JDK 11 全量 143 项、固定回归 69 条零跳过、脚本 49 项通过 |
 | M7 医生值班四库，2026-12-13 | H2 2.2.222、PostgreSQL 16.16、MySQL 9.3.0、MariaDB 11.4.14 各 11 组。PolySI 接受 44 条，PolySER 拒绝 19 条。仅 staggered-rr 和 skew-ser 出现跨库差异。本次重采历史逐字节一致，复查与报告重建一致。两个 InnoDB 实例均实测 1205 不完整采集、清理和恢复。JDK 11 全量 138 项、固定回归 67 条零跳过、实验脚本 48 项通过 |
@@ -197,4 +202,4 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 4. 执行路线
 
-下一步按 [M7](docs/plans/11-roadmap.md#m7) 核对 YugabyteDB 的隔离映射和事务冲突。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步按 [M7](docs/plans/11-roadmap.md#m7) 核对 OceanBase 的隔离映射和事务冲突。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

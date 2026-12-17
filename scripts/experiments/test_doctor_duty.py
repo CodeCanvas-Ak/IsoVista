@@ -6,12 +6,35 @@ from unittest.mock import patch
 from cockroach_duty import replay, verify_cleanup
 from predicate import cleanup_check
 from tidb_duty import validate_control
+from yugabyte_duty import validate_ysql
 from doctor_duty import expected, serializable, validate_rows, validate_innodb
 from doctor_duty_matrix import PRODUCTS, CASES, summarize
 from predicate import read, write_json
 
 
 class DutyTest(unittest.TestCase):
+    def test_ysql_checks_both_effective_levels(self):
+        capture = dict(database_version="PostgreSQL 15.12-YB-2025.1")
+        for actor in "AB":
+            capture[f"session_{actor}_isolation"] = "read committed"
+            capture[f"session_{actor}_effective"] = "read committed"
+        validate_ysql(capture, "rc")
+        for actor in "AB":
+            with self.assertRaises(ValueError):
+                validate_ysql({**capture, f"session_{actor}_effective": "repeatable read"}, "rc")
+        with self.assertRaises(ValueError):
+            validate_ysql(dict(capture, database_version="PostgreSQL 15.12"), "rc")
+
+    def test_ysql_read_restart_projects_only_the_final_attempt(self):
+        events = read(Path("benchmarks/regression/duty-read-retry/history.json"))["events"]
+        capture = dict(attempts={"A": 1, "B": 2}, max_attempts=3, final_on_duty=[2], final_reserve=[1])
+        _, diff, failures = replay("staggered", events, capture)
+        self.assertEqual(failures, [dict(step="b_count", attempt=1)])
+        self.assertEqual(diff["seen_by_b"], [])
+        events[5]["count"] = 0
+        with self.assertRaises(ValueError):
+            replay("staggered", events, capture)
+
     def test_tidb_conflict_requires_the_right_statement_and_winner(self):
         for mode, actor, line, code, value in [("optimistic", "A", 4, 9007, 2), ("pessimistic", "B", 2, 1205, 1)]:
             control = dict(mode=mode, failed=actor, line=line, code=code, sql_state="HY000", final=value, recovered=3)

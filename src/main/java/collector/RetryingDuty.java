@@ -16,7 +16,7 @@ import java.util.Map;
 import static history.DutyHistory.*;
 
 /** Finish the planned interleaving before retrying a rejected transaction from its UPDATE. */
-final class CockroachDuty {
+final class RetryingDuty {
     interface Update { int execute(Connection db, int doctor) throws SQLException; }
     interface Count { Event execute(Connection db, String name) throws SQLException; }
     interface Trace { void record(Event event) throws IOException; }
@@ -28,7 +28,7 @@ final class CockroachDuty {
     private final Path journal;
     private final Actor a, b;
 
-    CockroachDuty(Connection a, Connection b, Map<String, Object> summary, Update update, Count count, Trace trace,
+    RetryingDuty(Connection a, Connection b, Map<String, Object> summary, Update update, Count count, Trace trace,
                   Path journal) {
         this.journal = journal;
         this.summary = summary;
@@ -50,7 +50,7 @@ final class CockroachDuty {
             while (ABORT.equals(actor.outcome)) {
                 if (actor.attempt >= MAX_ATTEMPTS) {
                     summary.put("retry_exhausted", actor.id);
-                    throw new SQLException("CockroachDB retry budget exhausted", "40001");
+                    throw new SQLException("Duty retry budget exhausted", "40001");
                 }
                 Thread.sleep(10L << (actor.attempt - 1));
                 actor.attempt++;

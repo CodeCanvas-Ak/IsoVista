@@ -38,13 +38,13 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
             "TIDB-OPTIMISTIC", "optimistic", "TIDB-PESSIMISTIC", "pessimistic");
 
     public static boolean dutyOnly(String db) {
-        return "COCKROACHDB".equals(db) || TIDB.containsKey(db);
+        return "COCKROACHDB".equals(db) || "YUGABYTEDB".equals(db) || TIDB.containsKey(db);
     }
 
     @Override
     protected String productName(String db) {
         if (TIDB.containsKey(db)) return "MySQL";
-        if ("COCKROACHDB".equals(db)) return "PostgreSQL"; // pgJDBC reports its wire protocol.
+        if ("COCKROACHDB".equals(db) || "YUGABYTEDB".equals(db)) return "PostgreSQL"; // pgJDBC
         if ("MYSQL".equals(db)) return "MySQL";
         if ("MARIA".equals(db)) return "MariaDB";
         return super.productName(db);
@@ -52,12 +52,15 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
 
     @Override
     protected boolean supportsIsolation(String db, IsolationLevel level, DutyPlan plan) {
+        if ("YUGABYTEDB".equals(db)) return level == IsolationLevel.TRANSACTION_READ_COMMITTED
+                || level == IsolationLevel.TRANSACTION_REPEATABLE_READ;
         if (TIDB.containsKey(db)) return level == IsolationLevel.TRANSACTION_REPEATABLE_READ;
         if ("COCKROACHDB".equals(db)) return level == IsolationLevel.TRANSACTION_SERIALIZATION;
         return super.supportsIsolation(db, level, plan);
     }
 
     private boolean cockroach() { return "COCKROACHDB".equals(summary.get("db_type")); }
+    private boolean yugabyte() { return "YUGABYTEDB".equals(summary.get("db_type")); }
 
     @Override
     protected void verifyServer(Connection setup) throws SQLException {
@@ -68,12 +71,13 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
             }
             return;
         }
-        if (!cockroach() && !"POSTGRES-SAVE".equals(summary.get("db_type"))) return;
+        if (!cockroach() && !yugabyte() && !"POSTGRES-SAVE".equals(summary.get("db_type"))) return;
         try (var q = prepareSql(setup, "SELECT version()"); var r = q.executeQuery()) {
-            if (!r.next() || !r.getString(1).startsWith(cockroach() ? "CockroachDB " : "PostgreSQL ")) {
+            if (!r.next() || !r.getString(1).startsWith(cockroach() ? "CockroachDB " : "PostgreSQL ")
+                    || yugabyte() != r.getString(1).contains("-YB-")) {
                 throw new SQLException("Unexpected server behind pgJDBC");
             }
-            if (cockroach()) {
+            if (cockroach() || yugabyte()) {
                 summary.put("database_version", r.getString(1));
                 history.format = ATTEMPT_FORMAT;
             }
@@ -138,6 +142,23 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
 
     @Override protected boolean supportsSerializable(DutyPlan plan) {
         return "concurrent".equals(plan.input().getSchedule());
+    }
+
+    // Query inside each writer after its UPDATE. SHOW alone can hide the RC-to-snapshot fallback.
+    private void verifyYsql(Connection db, String actor) throws SQLException {
+        String expected = Integer.valueOf(Connection.TRANSACTION_READ_COMMITTED).equals(summary.get("jdbc_isolation"))
+                ? "read committed" : "repeatable read";
+        try (var q = prepareSql(db, "SELECT version(), current_setting('transaction_isolation'), "
+                + "yb_get_effective_transaction_isolation_level()"); var r = q.executeQuery()) {
+            if (!r.next() || !summary.get("database_version").equals(r.getString(1))) {
+                throw new SQLException("Unexpected YSQL server");
+            }
+            summary.put("session_" + actor + "_isolation", r.getString(2));
+            summary.put("session_" + actor + "_effective", r.getString(3));
+            if (!expected.equalsIgnoreCase(r.getString(2)) || !expected.equalsIgnoreCase(r.getString(3))) {
+                throw new SQLException("YSQL effective isolation mismatch");
+            }
+        }
     }
 
     private Event roster(Connection db, DutyPlan plan, String name) throws SQLException {
@@ -265,11 +286,11 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
     @Override
     protected Map<String, String> schedule(Connection a, Connection b, DutyPlan plan, BufferedWriter trace)
             throws Exception {
-        if (cockroach()) {
-            return new CockroachDuty(a, b, summary, (db, id) -> {
+        if (cockroach() || yugabyte()) {
+            return new RetryingDuty(a, b, summary, (db, id) -> {
                 // Start B only after A's UPDATE. Its first count must resolve A's write
                 // intent while the concurrent schedule withholds both commits.
-                if (id == 2 && "concurrent".equals(plan.input().getSchedule())
+                if (cockroach() && id == 2 && "concurrent".equals(plan.input().getSchedule())
                         && !summary.containsKey("first_priority_B")) {
                     try (var q = prepareSql(db, "SET TRANSACTION PRIORITY HIGH")) {
                         q.execute();
@@ -277,7 +298,10 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
                     }
                 }
                 return changeOne(db, update, id);
-            }, this::observe, e -> record(trace, e), captureDirectory.resolve("commits.jsonl")).run(plan.input());
+            }, (db, name) -> {
+                if (yugabyte()) verifyYsql(db, db == a ? "A" : "B");
+                return observe(db, name);
+            }, e -> record(trace, e), captureDirectory.resolve("commits.jsonl")).run(plan.input());
         }
         if (innodb() && a.getTransactionIsolation() == Connection.TRANSACTION_SERIALIZABLE) {
             summary.put("parallel_counts", true);

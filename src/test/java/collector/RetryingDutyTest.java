@@ -16,7 +16,7 @@ import java.util.Map;
 import static history.DutyHistory.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-class CockroachDutyTest {
+class RetryingDutyTest {
     @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp;
     private final Map<String, Object> summary = new HashMap<>();
     private final List<Event> events = new ArrayList<>();
@@ -39,7 +39,7 @@ class CockroachDutyTest {
     void rollbackFailureKeepsTheOriginalConflictAndStopsRetries() {
         var broken = (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Connection.class},
                 (proxy, method, args) -> { throw new SQLException("rollback failed", "08006"); });
-        var duty = new CockroachDuty(broken, session("B", null), summary,
+        var duty = new RetryingDuty(broken, session("B", null), summary,
                 (db, id) -> { throw new SQLException("conflict", "40001"); },
                 (db, name) -> fail("must not count"), events::add, temp.resolve("commits.jsonl"));
         var error = assertThrows(SQLException.class, () -> duty.run(new Input("serial", 2)));
@@ -55,7 +55,7 @@ class CockroachDutyTest {
         for (String state : List.of("40001", "ok")) {
             calls.clear();
             var journal = temp.resolve(state);
-            var duty = new CockroachDuty(session("A", state.equals("ok") ? null : state), session("B", null),
+            var duty = new RetryingDuty(session("A", state.equals("ok") ? null : state), session("B", null),
                     summary, (db, id) -> 1, (db, name) -> Event.count(name, 1, List.of(2)),
                     event -> { if (event.outcome != null) throw new java.io.IOException("disk full"); }, journal);
             assertThrows(java.io.IOException.class, () -> duty.run(new Input("serial", 2)));
@@ -72,7 +72,7 @@ class CockroachDutyTest {
     void commitConflictStartsOverAndCanReverseTheWinner() throws Exception {
         var input = new Input("concurrent", 2);
         events.add(Event.roster("initial", input, List.of(1, 2), List.of()));
-        var duty = new CockroachDuty(session("A", "40001"), session("B", null), summary,
+        var duty = new RetryingDuty(session("A", "40001"), session("B", null), summary,
                 (db, id) -> 1, (db, name) -> {
                     if (calls.contains("B.commit")) return Event.count(name, 0, List.of());
                     return Event.count(name, 1, List.of(name.startsWith("a") ? 2 : 1));
@@ -95,7 +95,7 @@ class CockroachDutyTest {
     void unknownCommitIsNeverReplayed() {
         for (String state : List.of("40003", "08006", "57014")) {
             calls.clear();
-            var duty = new CockroachDuty(session("A", state), session("B", null), summary,
+            var duty = new RetryingDuty(session("A", state), session("B", null), summary,
                     (db, id) -> 1, (db, name) -> Event.count(name, 1, List.of(2)), events::add, temp.resolve("commits.jsonl"));
             assertEquals(state, assertThrows(SQLException.class, () -> duty.run(new Input("serial", 2))).getSQLState());
             assertEquals(1, summary.get("outcome_unknown"));
@@ -109,7 +109,7 @@ class CockroachDutyTest {
         for (boolean atUpdate : List.of(true, false)) {
             events.clear();
             calls.clear();
-            var duty = new CockroachDuty(session("A", null), session("B", null), summary,
+            var duty = new RetryingDuty(session("A", null), session("B", null), summary,
                     (db, id) -> {
                         if (atUpdate && id == 2) throw new SQLException("restart", "40001");
                         return 1;

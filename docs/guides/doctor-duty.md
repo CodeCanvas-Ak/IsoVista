@@ -123,6 +123,25 @@ The separate same-row control uses the MySQL command-line client. A updates one 
 
 On TiDB v8.5.3 with Connector/J 8.0.33 the five duty histories matched across modes. PolySI accepted all ten. PolySER rejected skew, spare and staggered in each mode. In staggered, B updates before A commits and still sees doctor 1 on duty on its first count afterwards. The two writers touch distinct rows, unlike the same-row control.
 
+<a id="yugabytedb"></a>
+## Verify YSQL isolation on YugabyteDB
+
+The [runner](../../scripts/experiments/yugabyte_duty.py) starts disposable single-node YSQL instances in succession with no external network. Use fresh output paths.
+
+```sh
+docker build -t isovista:yb .
+docker pull yugabytedb/yugabyte:2025.1.0.0-b168
+python scripts/experiments/yugabyte_duty.py --output result/shift-yb
+python scripts/experiments/yugabyte_duty.py --recheck result/shift-yb --output result/shift-yb-check
+python scripts/experiments/yugabyte_duty.py --report-only result/shift-yb --output result/shift-yb-report
+```
+
+For an existing dedicated YSQL deployment use a private copy of the duty configuration with `db.type=YUGABYTEDB`, a pgJDBC URL, credentials and either `TRANSACTION_READ_COMMITTED` or `TRANSACTION_REPEATABLE_READ`. This strategy requires an explicit doctor-duty plan.
+
+1. With `yb_enable_read_committed_isolation=false`, the [RC fallback to snapshot isolation](https://docs.yugabyte.com/stable/architecture/transactions/isolation-levels/) can leave the session reporting read committed. The collector compares that setting to `yb_get_effective_transaction_isolation_level()` inside each writer after UPDATE. A mismatch stops capture and leaves an incomplete diagnostic under `fallback/`.
+2. With the flag enabled, the runner uses a separate same-key control. A reads 0 in RR, B commits 2, and A tries to overwrite the same key. The control requires SQLSTATE 40001, verifies that 2 survived and confirms a new write of 3. Only the five duty plans at both levels enter checker comparison.
+3. The [shared retry loop](../../src/main/java/collector/RetryingDuty.java) uses at most three attempts and the v2 commit journal without a priority override on YSQL. In the [staggered RR example](../../benchmarks/regression/duty-read-retry/history.json), B's first count failed with 40001. Only its retry returned an empty list and triggered a business rollback. A read restart can vary between runs. Check the failure steps and `schedule_complete` before comparing final reads.
+
 ## CLI and evidence
 
 Use JDK 11 with Maven and the native solver available.
@@ -135,9 +154,9 @@ java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar benchmarks/doctor-duty/offline.p
 java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only duty-
 ```
 
-The [plan](../../src/main/java/generator/literature/DutyPlan.java) uses `doctor-duty/v1`, `input.doctors` of 2 or 3 and `input.schedule` of `concurrent`, `staggered` or `serial`. The project's `db.isolation=TRANSACTION_SERIALIZATION` maps to JDBC level 8. The [collector](../../src/main/java/collector/DutyCollector.java) supports H2, POSTGRES-SAVE, MYSQL, MARIA, COCKROACHDB and both TiDB strategies and requires tracing. Use `--collect-only` to defer checks. Point `history.path` in a copy of the [offline configuration](../../benchmarks/doctor-duty/offline.properties) at a captured `history.json`.
+The [plan](../../src/main/java/generator/literature/DutyPlan.java) uses `doctor-duty/v1`, `input.doctors` of 2 or 3 and `input.schedule` of `concurrent`, `staggered` or `serial`. The project's `db.isolation=TRANSACTION_SERIALIZATION` maps to JDBC level 8. The [collector](../../src/main/java/collector/DutyCollector.java) supports H2, POSTGRES-SAVE, MYSQL, MARIA, COCKROACHDB, YUGABYTEDB and both TiDB strategies and requires tracing. Use `--collect-only` to defer checks. Point `history.path` in a copy of the [offline configuration](../../benchmarks/doctor-duty/offline.properties) at a captured `history.json`.
 
-1. Inspect `capture.json` for SQL, actual isolation, outcomes and the final shift. The [history](../../src/main/java/history/DutyHistory.java) and `trace.jsonl` include both actors. A zero count triggers `rolled_back`. For v1 histories, a confirmed serialization error at commit with SQLSTATE 40001 under JDBC SERIALIZABLE is recorded as `serialization_failure`. InnoDB count deadlocks use the separate `deadlock` outcome described above. Only the CockroachDB v2 path retries.
+1. Inspect `capture.json` for SQL, actual isolation, outcomes and the final shift. The [history](../../src/main/java/history/DutyHistory.java) and `trace.jsonl` include both actors. A zero count triggers `rolled_back`. For v1 histories, a confirmed serialization error at commit with SQLSTATE 40001 under JDBC SERIALIZABLE is recorded as `serialization_failure`. InnoDB count deadlocks use the separate `deadlock` outcome described above. CockroachDB and YugabyteDB use v2 retries.
 2. `duty_diff.json` records the initial and final rosters, both reads, outcomes and `covered`. Incomplete observations, ambiguous outcomes or inconsistent rosters skip both checks.
 3. The [projection](../../src/main/java/checker/PolySI/DutyProjection.java) uses one register per doctor. A successful conditional update reads version 0 and writes 1. The count determines the other doctors' versions because the roster is closed, every doctor starts on duty and only these two updates can occur. Only committed transactions enter `duty_versions.txt`. On rejection inspect `bug_0/conflict.dot` for RW edges on doctors 1 and 2.
 

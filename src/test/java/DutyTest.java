@@ -114,6 +114,33 @@ class DutyTest {
     }
 
     @Test
+    void failedYsqlCountIsDistinctFromZeroOnRetry() throws Exception {
+        var h = fixture("read-retry");
+        assertNull(h.incompleteReason());
+        var failed = h.events.get(5);
+        assertEquals("b_count", failed.event);
+        assertNull(failed.count);
+        assertNull(failed.onDuty);
+        assertEquals(2, h.step("b_count").attempt);
+        assertEquals(0, h.step("b_count").count);
+        assertEquals(DutyHistory.ROLLBACK, h.step("b_end").outcome);
+        failed.count = 0;
+        skipped(h);
+    }
+
+    @Test
+    void ysqlRejectsSerializableBeforeConnection() throws Exception {
+        assertTrue(DutyCollector.dutyOnly("YUGABYTEDB"));
+        var config = new Properties();
+        config.setProperty(Config.DB_TYPE, "YUGABYTEDB");
+        config.setProperty(Config.DB_ISOLATION, "TRANSACTION_SERIALIZATION");
+        var plan = (DutyPlan) ExecutionPlan.load(ROOT.resolve("skew.json"), null);
+        assertThrows(IllegalArgumentException.class,
+                () -> new DutyCollector().collect(temp, config, plan, "plan.json"));
+        assertFalse(Files.exists(temp.resolve("captures")));
+    }
+
+    @Test
     void tidbStrategiesRequireRepeatableRead() throws Exception {
         var plan = (DutyPlan) ExecutionPlan.load(ROOT.resolve("skew.json"), null);
         for (String product : List.of("TIDB-OPTIMISTIC", "TIDB-PESSIMISTIC")) {

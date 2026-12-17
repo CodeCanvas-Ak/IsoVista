@@ -157,6 +157,16 @@ def replay(case, events, capture):
     return steps, diff, failures
 
 
+def validate_journal(folder, history):
+    journal = folder / "commits.jsonl"
+    if journal.exists():  # Earlier v2 archives predate commit journaling.
+        expected = [dict(doctor=1 if e["event"] == "a_end" else 2, attempt=e["attempt"], phase=phase)
+                    for e in history["events"] if e["event"].endswith("_end") and e["outcome"] != "rolled_back"
+                    for phase in ("intent", e["outcome"])]
+        if [json.loads(line) for line in journal.read_bytes().splitlines()] != expected:
+            raise ValueError("Commit journal disagrees with terminal attempts")
+
+
 def check(output, source, image, archived=None):
     validate_exhaustion(source / "exhausted")
     nodes = read(source / "images.json")["nodes"]
@@ -184,13 +194,7 @@ def check(output, source, image, archived=None):
                        or capture[f"session_{actor}_node"] not in nodes for actor in "AB")):
             raise ValueError("Unconfirmed server, isolation, plan or format")
         steps, diff, failures = replay(case, history["events"], capture)
-        journal = folder / "commits.jsonl"
-        if journal.exists():  # Earlier v2 archives predate commit journaling.
-            expected = [dict(doctor=1 if e["event"] == "a_end" else 2, attempt=e["attempt"], phase=phase)
-                        for e in history["events"] if e["event"].endswith("_end") and e["outcome"] != "rolled_back"
-                        for phase in ("intent", e["outcome"])]
-            if [json.loads(line) for line in journal.read_bytes().splitlines()] != expected:
-                raise ValueError("Commit journal disagrees with terminal attempts")
+        validate_journal(folder, history)
         h, version, _ = validate_schedule(root, plan, "ser", "COCKROACHDB", steps, diff["outcomes"],
                                           schedule_complete=not failures)
         directory = (archived or output) / "checks" / case
