@@ -160,6 +160,24 @@ For a dedicated MySQL user tenant set `db.type=OCEANBASE` with a MySQL JDBC URL 
 - In `controls.json`, A reads 0 and B commits 2 on the same key. A then tries to write 1. At RC the new value is 1. At RR and SERIALIZABLE the UPDATE fails with 6235 (SQLSTATE 25000) and the value remains 2. A new write of 3 must succeed in all three cases. The runner checks both schemas for leftover tables.
 - In `report.md`, each doctor updates a different row. Run all five plans at RC and RR and the two-doctor concurrent plan at SERIALIZABLE. In the last case both transactions committed and left the shift empty. PolySI accepted the projected history and PolySER rejected it. [OceanBase 4.4.2](https://docs.oceanbase.com/oceanbase-database/V4.4.2-transaction-isolation-level-mysql-compatible-mode) documents snapshot isolation for this setting. PolySER tests the stronger requirement that the observed history admit a serial order.
 
+<a id="mongodb"></a>
+## Run native MongoDB transactions through a primary election
+
+The [runner](../../scripts/experiments/mongo_duty.py) starts three MongoDB 8.0.12 members on one internal Docker network with a 1 GiB limit per member. It uses the image's mongosh for collection and the IsoVista image for offline checking. Use fresh output directories. The runner accepts no external database address and triggers stepdown only in its disposable replica set.
+
+```sh
+docker build -t isovista:mongo .
+docker pull mongo:8.0.12
+python scripts/experiments/mongo_duty.py --output result/shift-mongo
+python scripts/experiments/mongo_duty.py --recheck result/shift-mongo --output result/shift-mongo-check
+python scripts/experiments/mongo_duty.py --report-only result/shift-mongo --output result/shift-mongo-report
+```
+
+1. The [election probe](../../scripts/experiments/mongo/replica.js) writes 1 inside a transaction and requests primary stepdown before commit. The next update should fail with code 251. The new primary must still show 0 and accept 3. This tests interruption before commit. It leaves uncertain commit results untested.
+2. The [same-document probe](../../scripts/experiments/mongo/conflict.js) reads 0 in A, commits 2 outside A and attempts a stale update in A. It expects write conflict 112 and a transient transaction label. A fresh transaction must read 2 and commit 3. Inspect both probes in `controls/results.json`. Neither probe enters the duty history.
+3. Each [duty plan](../../scripts/experiments/mongo/capture.js) uses two independent sessions on the new primary with [snapshot reads and majority commits](https://www.mongodb.com/docs/manual/reference/read-concern-snapshot/). After each update, `$currentOp` counts active snapshot transactions. A count of two confirms overlap in the concurrent and staggered schedules. The runner records the actual sorted doctor IDs, business rollbacks and final majority read. Any unexpected error interrupts capture. No application retries are made in these five plans.
+4. Inspect each plan's `command.js`, `console.log`, `trace.json`, `capture.json` and `history.json`. The Python runner cross-checks these files before passing the v1 history to the Java checkers. The report compares committed versions with the same serial-order enumeration used for SQL. Use the original capture folder as the source for both offline modes.
+
 ## CLI and evidence
 
 Use JDK 11 with Maven and the native solver available.

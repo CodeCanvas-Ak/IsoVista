@@ -124,6 +124,23 @@ def validate_innodb(capture, iso):
         return victims[0]
 
 
+def check_history(output, archived, name, image, h, diff):
+    directory = (archived or output) / "checks" / name
+    actual = run_checks(directory, h, image, "doctor-duty", CHECKERS, archived)
+    run = directory / "run"
+    path = run / "duty_diff.json"
+    if read(path) != diff:
+        raise ValueError(f"Unexpected roster difference for {name}")
+    validate_versions(run / "duty_versions.txt", diff)
+    if archived:
+        target = output / "checks" / name / "run"
+        target.mkdir(parents=True)
+        shutil.copyfile(path, target / path.name)
+    # All validated schedules admit a snapshot per committed transaction, with disjoint writes.
+    verdicts = {"PolySI": "accept", "PolySER": "accept" if serializable(diff) else "reject"}
+    return actual, verdicts
+
+
 def check(output, source, image, *, archived=None):
     images = read(source / "images.json")
     if "tidb" in images:
@@ -166,19 +183,7 @@ def check(output, source, image, *, archived=None):
                 or read(h)["format"] != "doctor-duty-history/v1"):
             raise ValueError(f"Unexpected plan or history format for {name}")
         validate_rows(diff, events, capture)
-        directory = (archived or output) / "checks" / name
-        actual = run_checks(directory, h, image, "doctor-duty", CHECKERS, archived)
-        run = directory / "run"
-        path = run / "duty_diff.json"
-        if read(path) != diff:
-            raise ValueError(f"Unexpected roster difference for {name}")
-        validate_versions(run / "duty_versions.txt", diff)
-        if archived:
-            target = output / "checks" / name / "run"
-            target.mkdir(parents=True)
-            shutil.copyfile(path, target / path.name)
-        # All validated schedules admit a snapshot per committed transaction, with disjoint writes.
-        verdicts = {"PolySI": "accept", "PolySER": "accept" if serializable(diff) else "reject"}
+        actual, verdicts = check_history(output, archived, name, image, h, diff)
         matched = actual == verdicts
         results.append(dict(case=name, database=product, version=version, driver=capture["driver_version"],
                             jdbc_isolation=capture["jdbc_isolation"], plan_sha256=sha256(plan),

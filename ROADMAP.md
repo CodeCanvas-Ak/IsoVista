@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-17 · 基于 `f9d7907` 和 M7 本地改动核对 CockroachDB 三节点重试、TiDB 双模式、YugabyteDB 及 OceanBase 单节点医生值班采集、离线复查和 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-17 · 基于 `2d0b4c5` 和 M7 本地改动核对 MongoDB 三节点副本集医生值班采集、冲突重试、主节点切换、离线复查和 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -66,6 +66,8 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后再写结果。孤立意图只能说明结果待核实。轨迹写失败时停止采集，保留原始异常和诊断。数据库与文件系统之间仍有崩溃窗口。
 
 [TiDB 双模式](docs/guides/doctor-duty.md#tidb)仅支持显式医生值班计划和 JDBC 4。复用 Connector/J，建表前核对产品，在两会话设置并回读事务模式、隔离及重试上限 0。历史沿用 v1。独立同键冲突对照走 MySQL 客户端，不进入检查历史。FastAPI 与 Vue 输入保持不变。
+
+[MongoDB 值班](docs/guides/doctor-duty.md#mongodb) 由 Python 调用原生 mongosh 采集，复用五份计划与 v1 历史，Java 离线检查。事务使用 snapshot 读、majority 提交，分别校验会话重叠、读集、提交结果与最终名单。故障对照独立保存。没有新增 JDBC 注册名或 Web 入口。
 
 [OceanBase 值班](docs/guides/doctor-duty.md#oceanbase) 只接入 CLI，使用 MySQL Connector/J。建表前核对 CE 版本、MySQL 模式与用户租户，两条连接回读隔离级别。JDBC 2、4 支持五组计划，8 仅限并发计划。沿用 v1 历史，不做客户端重试。Web 输入保持不变。
 
@@ -152,6 +154,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 **医生值班**　按[值班指南](docs/guides/doctor-duty.md)准备镜像，运行[四库脚本](scripts/experiments/doctor_duty_matrix.py) `python scripts/experiments/doctor_duty_matrix.py --jobs 2 --output result/shift-matrix`。单库用 `doctor_duty.py`，默认 PostgreSQL，另可选 `--h2`、`--mysql`、`--maria`。支持 `--recheck` 和 `--report-only`。
 
+**MongoDB 三节点**　按[指南](docs/guides/doctor-duty.md#mongodb)准备镜像，运行 `python scripts/experiments/mongo_duty.py --output result/shift-mongo`。支持停库复查和离线重建。
+
 **OceanBase 单节点**　按[指南](docs/guides/doctor-duty.md#oceanbase)准备镜像，运行 `python scripts/experiments/oceanbase_duty.py --output result/shift-ob`。支持停库复查和离线重建。
 
 **YugabyteDB 单节点**　按[指南](docs/guides/doctor-duty.md#yugabytedb)准备镜像，运行 `python scripts/experiments/yugabyte_duty.py --output result/shift-yb`，支持停库复查和离线重建。
@@ -170,6 +174,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M7 MongoDB，2026-12-17 | Docker 8.0.12 同机三节点，mongosh 2.5.6。五条 snapshot 值班历史，PolySI 全接受，PolySER 拒绝三条，其中两次无人值班。实测主节点退位后未提交事务报 251，同文档冲突 112 后重读、提交并清理。重采、停库复查及离线重建结果一致，脚本 57 项通过。分片、跨主机故障和真实提交断连未验证 |
 | M7 OceanBase，2026-12-17 | Docker CE 4.4.2.1 单节点 MySQL 用户租户，Connector/J 8.0.33。五组 RC 和 RR 加 skew-ser，PolySI 接受 11 条，PolySER 拒绝 6 条。skew-ser 双提交、无人值班。同键写入在 RC 覆盖，在 RR 和 SERIALIZABLE 报 6235 / 25000，随后均能写入。重采、停库复查和报告重建结果一致。JDK 11 全量 149 项、固定历史 71 条、脚本 55 项通过。多节点、Oracle 模式未验证 |
 | M7 YugabyteDB，2026-12-17 | 单节点 Docker 2025.1.0.0-b168、pgJDBC 42.7.2。五组各跑 RC 和 RR。PolySI 接受 10 条，PolySER 拒绝 4 条。staggered-rr 中 B 计数失败，整笔重试后回滚。实测 RC 回退拒绝、同键 40001 和恢复，重采、复查与报告重建结果一致。JDK 11 局部 22 项、值班固定回归 16 条、脚本 53 项通过。多节点及 SERIALIZABLE 未验证 |
 | M7 TiDB，2026-12-17 | v8.5.3，单机 Docker 1 PD、3 TiKV、1 TiDB，Connector/J 8.0.33。乐观和悲观模式各 5 组 RR 历史，逐组相同。PolySI 接受 10 条，PolySER 拒绝 6 条。独立同键写入分别验证 9007 提交冲突和 1205 更新超时，核对最终值和恢复。其他隔离与多机部署未验证。JDK 11 全量 146 项、固定回归 69 条零跳过、脚本 51 项通过 |
@@ -207,4 +212,4 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 4. 执行路线
 
-下一步按 [M7](docs/plans/11-roadmap.md#m7) 核对 MongoDB 副本集的事务边界、失败映射与提交历史。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+下一步按 [M7](docs/plans/11-roadmap.md#m7) 核对 Dgraph 的事务边界、失败映射与提交历史。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
