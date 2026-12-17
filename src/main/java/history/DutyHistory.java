@@ -20,6 +20,8 @@ import java.util.stream.Collectors;
 public final class DutyHistory extends PredicateHistory<DutyHistory.Event> {
     public static final String TYPE = "doctor-duty";
     public static final String FORMAT = "doctor-duty-history/v1";
+    public static final String ATTEMPT_FORMAT = "doctor-duty-history/v2";
+    public static final int MAX_ATTEMPTS = 3;
     public static final String COMMIT = "committed";
     public static final String ROLLBACK = "rolled_back";
     public static final String DEADLOCK = "deadlock";
@@ -55,7 +57,7 @@ public final class DutyHistory extends PredicateHistory<DutyHistory.Event> {
     public static class Event {
         public String event, outcome, sqlState;
         public Input input;
-        public Integer doctor, affected, count, errorCode;
+        public Integer doctor, affected, count, errorCode, attempt;
         public List<Integer> onDuty, reserve;
         public Boolean complete;
 
@@ -104,17 +106,21 @@ public final class DutyHistory extends PredicateHistory<DutyHistory.Event> {
 
     public static DutyHistory load(Path path) throws IOException {
         var h = JSON.readValue(path.toFile(), DutyHistory.class);
-        if (h == null || !FORMAT.equals(h.format)) throw new IOException("Unsupported doctor duty history");
+        if (h == null || !(FORMAT.equals(h.format) || ATTEMPT_FORMAT.equals(h.format))) {
+            throw new IOException("Unsupported doctor duty history");
+        }
         return h;
     }
 
     public Input input() { return events.get(0).input; }
     public Event step(String name) {
-        return events.stream().filter(e -> name.equals(e.event)).findFirst().orElseThrow();
+        // A validated v2 history always ends each actor with one complete, non-aborted attempt.
+        return events.stream().filter(e -> name.equals(e.event)).reduce((first, last) -> last).orElseThrow();
     }
 
     @Override
     public String incompleteReason() {
+        if (ATTEMPT_FORMAT.equals(format)) return DutyAttempts.validate(this);
         if (events == null || events.size() != 8 || events.stream().anyMatch(java.util.Objects::isNull) || input() == null || !input().valid()) {
             return "Missing or invalid duty observations";
         }
@@ -174,8 +180,11 @@ public final class DutyHistory extends PredicateHistory<DutyHistory.Event> {
         diff.put("seen_by_a", step("a_count").onDuty);
         diff.put("seen_by_b", step("b_count").onDuty);
         diff.put("outcomes", Map.of("A", step("a_end").outcome, "B", step("b_end").outcome));
-        diff.put("final_on_duty", events.get(7).onDuty);
-        diff.put("covered", !events.get(7).onDuty.isEmpty());
+        if (ATTEMPT_FORMAT.equals(format)) {
+            diff.put("attempts", Map.of("A", step("a_end").attempt, "B", step("b_end").attempt));
+        }
+        diff.put("final_on_duty", step("final").onDuty);
+        diff.put("covered", !step("final").onDuty.isEmpty());
         return diff;
     }
 }

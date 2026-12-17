@@ -76,6 +76,53 @@ Either transaction can be the deadlock victim. A failed count has no returned ro
 
 For an existing dedicated deployment, set `db.type=MYSQL` with `jdbc:mysql://127.0.0.1:3306/dbtest` or `db.type=MARIA` with `jdbc:mariadb://127.0.0.1:3306/dbtest` in a private copy of the [configuration](../../benchmarks/doctor-duty/h2.properties). Use credentials with access to create and drop private tables in `dbtest`. The collector verifies InnoDB and reads back each session's isolation before the transactions begin. The runner expects deadlock detection enabled and a session lock wait limit of five seconds. These two products currently support the doctor-duty SQL predicate only.
 
+<a id="cockroachdb"></a>
+## Trace CockroachDB retries
+
+The [runner](../../scripts/experiments/cockroach_duty.py) starts three disposable in-memory nodes on one internal Docker network without published ports. It uses the same five plans at SERIALIZABLE. Run from the project root with fresh output paths.
+
+```sh
+docker build -t isovista:crdb .
+docker pull cockroachdb/cockroach:v25.4.2
+python scripts/experiments/cockroach_duty.py --output result/shift-crdb
+python scripts/experiments/cockroach_duty.py --recheck result/shift-crdb --output result/shift-crdb-recheck
+python scripts/experiments/cockroach_duty.py --report-only result/shift-crdb --output result/shift-crdb-report
+```
+
+For an existing dedicated cluster use a private copy of the [configuration](../../benchmarks/doctor-duty/h2.properties) with `db.type=COCKROACHDB`, `db.isolation=TRANSACTION_SERIALIZATION`, a pgJDBC URL and credentials. Use `--execute-plan` with a doctor-duty plan. The collector verifies the product before DDL and reads each session's server version, isolation and SQL gateway node ID. The runner enables pgJDBC host balancing. Both sessions may use the same node. Gateway IDs do not identify replica placement.
+
+For concurrent plans only, A updates first. B then starts its first transaction with `SET TRANSACTION PRIORITY HIGH` so its count can resolve A's outstanding write while the plan holds both commits. This is a controlled conflict. Priority can affect which transaction aborts. Default-priority trials also produced query cancellations while waiting for locks. See [CockroachDB transactions and priorities](https://www.cockroachlabs.com/docs/v25.4/transactions).
+
+* Each observed `40001` terminates that attempt. The client rolls it back, finishes the other actor's planned steps and retries the entire transaction, including the UPDATE and a fresh count. Each actor gets at most three attempts with 10 and 20 ms backoff. A zero count triggers a business rollback. The driver cannot count transparent server retries.
+* In `doctor-duty-history/v2`, a failed event has an attempt number, outcome and SQLSTATE. It has no fabricated return value. `schedule_complete=false` identifies changed interleavings. A complete capture can still be checked after validating every attempt and the independent final roster. The [validator](../../src/main/java/history/DutyAttempts.java) rejects stale reads, missing updates and replay after a confirmed commit. Only the last confirmed commits enter `duty_versions.txt`.
+* The runner [injects retry errors](https://www.cockroachlabs.com/docs/v25.4/transaction-retry-error-example) in separate sessions before the serial control. Inspect `exhausted/work/current/captures/capture-1/`. Exhaustion, query cancellation, ambiguous `40003` and connection failure leave the capture incomplete without checker input. The runner checks cleanup and then executes the serial control on the same cluster.
+
+On v25.4.2 with pgJDBC 42.7.2, A's commit returned `40001` in both concurrent cases. In the two-doctor case A retried, saw an empty roster and rolled back. In the [three-doctor capture](../../benchmarks/regression/duty-retry/history.json) A first saw doctors 2 and 3, then saw only doctor 3 after B committed. Its second attempt committed. The serial and staggered controls completed on the first attempt. Inspect `results.json` for each pair of gateways, attempt counts, failure locations, hashes and verdicts.
+
+The CLI also forces an intent record to `commits.jsonl` before calling JDBC commit and records the returned result before writing the corresponding trace event. During recovery, treat any unmatched intent as unresolved. This file is diagnostic evidence. It cannot make a database commit atomic with a filesystem write. An incomplete run is never replayed automatically. Older v2 archives lack this journal.
+
+<a id="tidb"></a>
+## Compare TiDB transaction modes
+
+The [TiDB runner](../../scripts/experiments/tidb_duty.py) starts one PD, three TiKV stores and one TiDB server on an isolated Docker network. It checks that three stores are up before running the five plans in each mode. Run from the repository root in a fresh output directory.
+
+```sh
+docker build -t isovista:tidb .
+docker pull pingcap/pd:v8.5.3
+docker pull pingcap/tikv:v8.5.3
+docker pull pingcap/tidb:v8.5.3
+docker pull mysql:9.3
+python scripts/experiments/tidb_duty.py --output result/shift-tidb
+python scripts/experiments/tidb_duty.py --recheck result/shift-tidb --output result/shift-tidb-check
+python scripts/experiments/tidb_duty.py --report-only result/shift-tidb --output result/shift-tidb-report
+```
+
+For a dedicated deployment use the doctor-duty configuration with a MySQL JDBC URL, `db.type=TIDB-OPTIMISTIC` or `TIDB-PESSIMISTIC` and `db.isolation=TRANSACTION_REPEATABLE_READ`. Both strategies require an explicit duty plan. The collector verifies the TiDB version before creating tables, sets [the transaction mode](https://docs.pingcap.com/tidb/stable/pessimistic-transaction/) and disables transaction retries with `tidb_retry_limit=0`. It reads back both sessions' mode, retry limit and isolation. No application retries are performed.
+
+The separate same-row control uses the MySQL command-line client. A updates one row and verifies its own write before B tries to change it. In optimistic mode B commits and A receives 9007 on COMMIT. In pessimistic mode B receives 1205 on UPDATE after a two-second lock wait and A commits. The script checks the failed session, statement line, SQLSTATE, final value and a subsequent successful update. The controls are excluded from the checker inputs.
+
+On TiDB v8.5.3 with Connector/J 8.0.33 the five duty histories matched across modes. PolySI accepted all ten. PolySER rejected skew, spare and staggered in each mode. In staggered, B updates before A commits and still sees doctor 1 on duty on its first count afterwards. The two writers touch distinct rows, unlike the same-row control.
+
 ## CLI and evidence
 
 Use JDK 11 with Maven and the native solver available.
@@ -88,9 +135,9 @@ java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar benchmarks/doctor-duty/offline.p
 java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only duty-
 ```
 
-The [plan](../../src/main/java/generator/literature/DutyPlan.java) uses `doctor-duty/v1`, `input.doctors` of 2 or 3 and `input.schedule` of `concurrent`, `staggered` or `serial`. For the concurrent schedule, the project's `db.isolation=TRANSACTION_SERIALIZATION` maps to JDBC level 8. The [collector](../../src/main/java/collector/DutyCollector.java) supports H2, POSTGRES-SAVE, MYSQL and MARIA and requires tracing. Use `--collect-only` to defer checks. Point `history.path` in a copy of the [offline configuration](../../benchmarks/doctor-duty/offline.properties) at a captured `history.json`.
+The [plan](../../src/main/java/generator/literature/DutyPlan.java) uses `doctor-duty/v1`, `input.doctors` of 2 or 3 and `input.schedule` of `concurrent`, `staggered` or `serial`. The project's `db.isolation=TRANSACTION_SERIALIZATION` maps to JDBC level 8. The [collector](../../src/main/java/collector/DutyCollector.java) supports H2, POSTGRES-SAVE, MYSQL, MARIA, COCKROACHDB and both TiDB strategies and requires tracing. Use `--collect-only` to defer checks. Point `history.path` in a copy of the [offline configuration](../../benchmarks/doctor-duty/offline.properties) at a captured `history.json`.
 
-1. Inspect `capture.json` for SQL, actual isolation, outcomes and the final shift. The [history](../../src/main/java/history/DutyHistory.java) and `trace.jsonl` include both attempts. A zero count triggers `rolled_back`. Only a confirmed serialization error at commit with SQLSTATE 40001 under JDBC SERIALIZABLE is recorded as `serialization_failure`. InnoDB count deadlocks use the separate `deadlock` outcome described above. Other SQL failures stop capture. There is no retry.
+1. Inspect `capture.json` for SQL, actual isolation, outcomes and the final shift. The [history](../../src/main/java/history/DutyHistory.java) and `trace.jsonl` include both actors. A zero count triggers `rolled_back`. For v1 histories, a confirmed serialization error at commit with SQLSTATE 40001 under JDBC SERIALIZABLE is recorded as `serialization_failure`. InnoDB count deadlocks use the separate `deadlock` outcome described above. Only the CockroachDB v2 path retries.
 2. `duty_diff.json` records the initial and final rosters, both reads, outcomes and `covered`. Incomplete observations, ambiguous outcomes or inconsistent rosters skip both checks.
 3. The [projection](../../src/main/java/checker/PolySI/DutyProjection.java) uses one register per doctor. A successful conditional update reads version 0 and writes 1. The count determines the other doctors' versions because the roster is closed, every doctor starts on duty and only these two updates can occur. Only committed transactions enter `duty_versions.txt`. On rejection inspect `bug_0/conflict.dot` for RW edges on doctors 1 and 2.
 

@@ -2,12 +2,49 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from unittest.mock import patch
+from cockroach_duty import replay, verify_cleanup
+from predicate import cleanup_check
+from tidb_duty import validate_control
 from doctor_duty import expected, serializable, validate_rows, validate_innodb
 from doctor_duty_matrix import PRODUCTS, CASES, summarize
 from predicate import read, write_json
 
 
 class DutyTest(unittest.TestCase):
+    def test_tidb_conflict_requires_the_right_statement_and_winner(self):
+        for mode, actor, line, code, value in [("optimistic", "A", 4, 9007, 2), ("pessimistic", "B", 2, 1205, 1)]:
+            control = dict(mode=mode, failed=actor, line=line, code=code, sql_state="HY000", final=value, recovered=3)
+            validate_control(mode, control)
+            for changed in [dict(line=3), dict(code=1213), dict(final=0), dict(recovered=0), dict(sql_state="40001")]:
+                with self.assertRaises(ValueError):
+                    validate_control(mode, dict(control, **changed))
+
+    def test_cleanup_preserves_first_failure(self):
+        with patch("cockroach_duty.sql", return_value="1"):
+            with self.assertRaisesRegex(RuntimeError, "original"):
+                with cleanup_check(verify_cleanup, "node"):
+                    raise RuntimeError("original")
+            with self.assertRaisesRegex(ValueError, "not cleaned up"):
+                with cleanup_check(verify_cleanup, "node"):
+                    pass
+
+    def test_retry_uses_only_the_new_count(self):
+        events = read(Path("benchmarks/regression/duty-retry/history.json"))["events"]
+        capture = dict(attempts={"A": 2, "B": 1}, max_attempts=3, final_on_duty=[3], final_reserve=[1, 2])
+        steps, diff, failures = replay("spare", events, capture)
+        self.assertEqual(steps.count("a_update"), 2)
+        self.assertEqual(failures, [{"step": "a_end", "attempt": 1}])
+        self.assertEqual(diff["seen_by_a"], [3])
+        self.assertTrue(serializable(diff))
+        for pos, field, invalid in [(5, "sqlState", "40003"), (8, "attempt", 1), (8, "onDuty", [2, 3])]:
+            altered = [dict(event) for event in events]
+            altered[pos][field] = invalid
+            with self.assertRaises(ValueError):
+                replay("spare", altered, capture)
+        with self.assertRaises(ValueError):
+            replay("spare", events, dict(capture, attempts={"A": 1, "B": 1}))
+
     def test_coverage_does_not_imply_serializability(self):
         parallel = expected("spare", "rr", "H2")
         serial = expected("serial-spare", "rr", "H2")

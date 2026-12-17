@@ -24,7 +24,8 @@ import static history.PredicateHistory.JSON;
 
 /** Two scheduled JDBC transactions. Return from each blocking call is the next synchronization point. */
 public abstract class ScheduledCollector<P extends PredicatePlan, E> {
-    private final PredicateHistory<E> history;
+    protected final PredicateHistory<E> history;
+    protected Path captureDirectory;
     protected final long start = System.nanoTime();
     protected final Map<String, Object> summary = new LinkedHashMap<>();
 
@@ -49,6 +50,14 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
     protected void configureSession(Connection db, String actor, int isolation) throws SQLException {}
 
     protected boolean supportsSerializable(P plan) { return false; }
+
+    protected boolean supportsIsolation(String db, IsolationLevel level, P plan) {
+        return level == IsolationLevel.TRANSACTION_READ_COMMITTED
+                || level == IsolationLevel.TRANSACTION_REPEATABLE_READ
+                || (level == IsolationLevel.TRANSACTION_SERIALIZATION && supportsSerializable(plan));
+    }
+
+    protected void verifyServer(Connection setup) throws SQLException {}
 
     /** Optional audit on the setup connection after both transactions finish, before private tables are dropped. */
     protected void auditFinal(Connection setup, P plan, BufferedWriter trace) throws Exception {}
@@ -108,14 +117,12 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
         String db = config.getProperty(Config.DB_TYPE);
         var level = IsolationLevel.valueOf(config.getProperty(Config.DB_ISOLATION));
         if (!history.events.isEmpty()) throw new IllegalStateException("Predicate collector already used");
-        if (productName(db) == null
-                || !(level == IsolationLevel.TRANSACTION_READ_COMMITTED
-                    || level == IsolationLevel.TRANSACTION_REPEATABLE_READ
-                    || (level == IsolationLevel.TRANSACTION_SERIALIZATION && supportsSerializable(plan)))) {
+        if (productName(db) == null || !supportsIsolation(db, level, plan)) {
             throw new IllegalArgumentException("Unsupported database or isolation for " + plan.historyType() + ": " + db + " " + level);
         }
         Path dir = Files.createDirectories(root.resolve("captures")).resolve("capture-1");
         Files.createDirectory(dir);
+        captureDirectory = dir;
         Path marker = Files.createFile(dir.resolve("incomplete"));
         Path capture = dir.resolve("capture.json");
         summary.put("schema_version", 1);
@@ -135,12 +142,15 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
             if (!productName(db).equals(meta.getDatabaseProductName())) {
                 throw new SQLException("Database product does not match the selected predicate strategy");
             }
+            verifyServer(setup);
             ddl.executeUpdate("CREATE SCHEMA IF NOT EXISTS dbtest");
             try (var tables = new Tables(ddl)) {
                 record(trace, initialize(setup, plan, tables));
                 execute(config, plan, level.getConstant(), trace);
                 auditFinal(setup, plan, trace);
             }
+            String reason = history.incompleteReason();
+            if (reason != null) throw new IOException(reason);
         } catch (Exception failure) {
             summary.put("error_type", failure.getClass().getSimpleName());
             if (failure instanceof SQLException) {
@@ -148,16 +158,18 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
                 summary.put("sql_state", sql.getSQLState());
                 summary.put("vendor_code", sql.getErrorCode());
             }
-            JSON.writeValue(capture.toFile(), summary);
+            try {
+                JSON.writeValue(capture.toFile(), summary);
+            } catch (IOException diagnostic) {
+                failure.addSuppressed(diagnostic);
+            }
             throw failure;
         }
-        String reason = history.incompleteReason();
-        if (reason != null) throw new IOException(reason);
         Path source = dir.resolve("history.json");
         JSON.writerWithDefaultPrettyPrinter().writeValue(source.toFile(), history);
         String hash = HistoryFingerprint.sha256(source);
         summary.put("history_sha256", hash);
-        summary.put("schedule_complete", true);
+        summary.putIfAbsent("schedule_complete", true);
         summary.put("trace_enabled", true);
         summary.put("trace_sha256", HistoryFingerprint.sha256(dir.resolve("trace.jsonl")));
         summary.put("planned", 2);

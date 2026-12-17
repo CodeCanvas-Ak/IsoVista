@@ -116,7 +116,12 @@ def validate_innodb(capture, iso):
 
 def check(output, source, image, *, archived=None):
     images = read(source / "images.json")
-    if "mysql" in images or "maria" in images:
+    if "tidb" in images:
+        mode = images["mode"]
+        if mode not in ("optimistic", "pessimistic"):
+            raise ValueError("Invalid TiDB mode")
+        product = "TIDB-" + mode.upper()
+    elif "mysql" in images or "maria" in images:
         product = "MYSQL" if "mysql" in images else "MARIA"
     else:
         product = "H2" if images["postgres"] is None else "POSTGRES-SAVE"
@@ -126,11 +131,17 @@ def check(output, source, image, *, archived=None):
              "| Case | A sees | B sees | A outcome | B outcome | Final | Covered | PolySI | PolySER | Matched |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for case, iso in CASES:
+        if "tidb" in images and iso != "rr":
+            continue
         name = f"{case}-{iso}"
         plan = source / f"{case}.json"
         root = source / "captures" / name / "run"
         folder = root / "captures/capture-1"
         capture = read(folder / "capture.json")
+        if "tidb" in images and ("TiDB" not in capture["database_version"] or any(
+                capture[f"session_{k}_mode"].lower() != mode or capture[f"session_{k}_retry_limit"] != 0
+                or capture[f"session_{k}_isolation"].upper() != "REPEATABLE-READ" for k in "AB")):
+            raise ValueError("Unconfirmed TiDB session settings")
         victim = validate_innodb(capture, iso) if product in INNODB else None
         diff = expected(case, iso, product, victim)
         steps = ["initial", *STEPS[diff["input"]["schedule"]], "final"]

@@ -1,0 +1,18 @@
+schema_version: 1
+id: duty-retry
+kind: regression
+model: doctor-duty
+history: history.json
+source:
+  type: captured
+  reference: benchmarks/doctor-duty/spare.json
+  description: CockroachDB v25.4.2 aborted A at commit. A retried after B committed and saw only doctor 3.
+anomalies: []
+assumptions: [fixed-shift, complete-roster, disjoint-updates, committed-only]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: accept

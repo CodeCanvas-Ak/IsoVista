@@ -90,6 +90,57 @@ class DutyTest {
     }
 
     @Test
+    void retriesRequireACompleteFreshAttemptAndConfirmedAbort() throws Exception {
+        var h = fixture("retry");
+        assertNull(h.incompleteReason());
+        assertEquals(List.of(3), h.step("a_count").onDuty);
+        assertEquals(2, h.step("a_end").attempt);
+        h.events.get(5).sqlState = "40003";
+        skipped(h);
+        h = fixture("retry");
+        h.step("a_count").attempt = 1;
+        skipped(h);
+        h = fixture("retry");
+        h.step("a_count").count = 2;
+        h.step("a_count").onDuty = List.of(2, 3);
+        skipped(h);
+        h = fixture("retry");
+        h.events.remove(7);
+        skipped(h);
+        h = fixture("retry");
+        h.events.get(5).outcome = DutyHistory.COMMIT;
+        h.events.get(5).sqlState = null;
+        skipped(h);
+    }
+
+    @Test
+    void tidbStrategiesRequireRepeatableRead() throws Exception {
+        var plan = (DutyPlan) ExecutionPlan.load(ROOT.resolve("skew.json"), null);
+        for (String product : List.of("TIDB-OPTIMISTIC", "TIDB-PESSIMISTIC")) {
+            var config = new Properties();
+            config.setProperty(Config.DB_TYPE, product);
+            for (String level : List.of("TRANSACTION_READ_COMMITTED", "TRANSACTION_SERIALIZATION")) {
+                config.setProperty(Config.DB_ISOLATION, level);
+                assertThrows(IllegalArgumentException.class,
+                        () -> new DutyCollector().collect(temp, config, plan, "plan.json"));
+            }
+        }
+    }
+
+    @Test
+    void cockroachRejectsUnverifiedIsolationBeforeOpeningAConnection() throws Exception {
+        var config = new Properties();
+        config.setProperty(Config.DB_TYPE, "COCKROACHDB");
+        var plan = (DutyPlan) ExecutionPlan.load(ROOT.resolve("skew.json"), null);
+        for (var level : List.of("TRANSACTION_READ_COMMITTED", "TRANSACTION_REPEATABLE_READ")) {
+            config.setProperty(Config.DB_ISOLATION, level);
+            assertThrows(IllegalArgumentException.class,
+                    () -> new DutyCollector().collect(temp, config, plan, "plan.json"));
+        }
+        assertFalse(Files.exists(temp.resolve("captures")));
+    }
+
+    @Test
     void deadlockNeedsVendorEvidenceAndNoFabricatedCount() throws Exception {
         var h = fixture("deadlock");
         assertNull(h.incompleteReason());

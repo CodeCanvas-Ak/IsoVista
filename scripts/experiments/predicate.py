@@ -4,6 +4,7 @@ import argparse
 import json
 import shutil
 import subprocess
+import sys
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -17,6 +18,24 @@ LEVELS = {"rc": "TRANSACTION_READ_COMMITTED", "rr": "TRANSACTION_REPEATABLE_READ
 
 def read(path):
     return json.loads(path.read_bytes())
+
+
+@contextmanager
+def cleanup_check(cleanup, *args):
+    try:
+        yield
+    except BaseException as original:
+        try:
+            cleanup(*args)
+        except Exception as cleanup:
+            message = f"Additional cleanup failure: {cleanup!r}"
+            if hasattr(original, "add_note"):
+                original.add_note(message)
+            else:
+                print(message, file=sys.stderr)
+        raise
+    else:
+        cleanup(*args)
 
 
 @contextmanager
@@ -124,7 +143,7 @@ def validate_capture(directory, plan, isolation, change, *, db_type="POSTGRES-SA
     return validate_schedule(directory, plan, isolation, db_type, steps, {"A": "committed", "B": "committed"})
 
 
-def validate_schedule(directory, plan, isolation, db_type, steps, outcomes):
+def validate_schedule(directory, plan, isolation, db_type, steps, outcomes, *, schedule_complete=True):
     run = read(directory / "run.json")
     folder = directory / "captures/capture-1"
     capture = read(folder / "capture.json")
@@ -134,7 +153,7 @@ def validate_schedule(directory, plan, isolation, db_type, steps, outcomes):
     trace = [json.loads(line) for line in (folder / "trace.jsonl").read_bytes().splitlines()]
     if ((folder / "incomplete").exists() or run["status"] != "collected" or run["checker_results"]
             or len(run["captures"]) != 1 or capture["status"] != "complete"
-            or capture["schedule_complete"] is not True or capture["db_type"] != db_type
+            or capture["schedule_complete"] is not schedule_complete or capture["db_type"] != db_type
             or capture["outcomes"] != outcomes
             or capture["committed"] != list(outcomes.values()).count("committed") or capture["planned"] != len(outcomes)
             or capture["trace_sha256"] != sha256(folder / "trace.jsonl")

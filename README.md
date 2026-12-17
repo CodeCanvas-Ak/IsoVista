@@ -34,7 +34,7 @@ JDBC collectors create one private table per collection in the `dbtest` database
 - Compare [SmallBank balance reads across a transfer](docs/guides/smallbank-balance.md) on H2 and PostgreSQL.
 - Check whether the [RUBiS auction summary and bid history](docs/guides/rubis-bid.md) agree across a new bid.
 - Find a [timeline post invisible in both committed states](docs/guides/twitter-timeline.md) after a concurrent unfollow and post.
-- Compare [hospital shift write skew](docs/guides/doctor-duty.md) across H2, PostgreSQL, MySQL and MariaDB.
+- Compare [hospital shift write skew](docs/guides/doctor-duty.md) across H2, PostgreSQL, MySQL and MariaDB. Trace [transaction retries on CockroachDB](docs/guides/doctor-duty.md#cockroachdb) and compare [TiDB transaction modes](docs/guides/doctor-duty.md#tidb).
 - Select supported combinations of C4, PolySI, VeriStrong, Viper and Elle. Each implementation has [specific models, isolation levels and runtime requirements](ROADMAP.md#21-配置键).
 - Inspect counterexamples and performance profiles, download original artifacts, compare SI checkers under Docker limits, or reduce PolySI counterexamples offline.
 

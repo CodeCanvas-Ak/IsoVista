@@ -1,8 +1,8 @@
 # IsoVista 实施路线图
 
-> 2026-12-13 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读、TPC-C Stock-Level、YCSB Scan、SmallBank Balance、RUBiS StoreBid、Twitter 时间线子集及一个文献用例，M7 已用医生值班复核四种关系库。
+> 2026-12-17 · [M1 事务计划](../guides/transaction-plans.md)已接入 CLI，实测范围见[代码地图](../../ROADMAP.md#23-已记录验证状态)。M2 至 M4 已在 PostgreSQL 16 实测。M5 的两种新负载已在 H2 和 PostgreSQL 实测，M6 已验证单表范围双读、TPC-C Stock-Level、YCSB Scan、SmallBank Balance、RUBiS StoreBid、Twitter 时间线子集及一个文献用例，M7 已用医生值班复核四种关系库、CockroachDB 和 TiDB。
 
-**下一步按 [M7](#m7) 扩展数据库。** 优先核对 CockroachDB 对医生值班的事务边界、实际隔离和重试语义，形成分布式 SQL 对照。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
+**下一步按 [M7](#m7) 扩展数据库。** 下一种候选产品为 YugabyteDB，先核对实际隔离、冲突处理和提交历史。M5 已接入第二种 SER 实现和[五种可运行默认实例](../guides/workload-defaults.md)。
 
 | 交付节点 | 用户能完成的操作 | 顺序 |
 | --- | --- | --- |
@@ -90,7 +90,11 @@
 
 [医生值班四库对照](../guides/doctor-duty.md)已覆盖 H2、PostgreSQL、MySQL、MariaDB。每库 11 组，核对计划摘要、实际隔离、计数、事务终态和最终名单。InnoDB 的 SERIALIZABLE 用并发计数记录死锁，另验证锁等待超时、清理和同实例恢复。新增两库仅开放该 SQL 谓词，其他工作负载仍需逐一验证。
 
-KV 依赖 M2 和 M5，SQL 另需 M6。接下来按可用环境接入分布式 SQL（优先 CockroachDB、TiDB，再看 YugabyteDB、OceanBase）和其他关系库。对 MongoDB 或 Dgraph 先验证事务边界、失败映射和操作语义。云 NewSQL 需要已授权的隔离实例和预算。
+[CockroachDB 三节点](../guides/doctor-duty.md#cockroachdb)已验证五份医生值班计划的 SERIALIZABLE 采集。保留 40001 中止及重试的各次读值，排除失败尝试后复核提交历史。依靠优先级控制并发冲突，不能据此推断默认优先级下的中止比例。实际提交结果不明及节点失效恢复未验证。
+
+[TiDB](../guides/doctor-duty.md#tidb) 已验证两种事务模式的 RR 值班采集。五组异行写入在两种模式下历史一致。同一行的独立对照分别复现乐观提交冲突与悲观锁等待超时，并核对故障后的写入和清理。
+
+KV 依赖 M2 和 M5，SQL 另需 M6。接下来按可用环境接入分布式 SQL（优先 YugabyteDB，再看 OceanBase）和其他关系库。对 MongoDB 或 Dgraph 先验证事务边界、失败映射和操作语义。云 NewSQL 需要已授权的隔离实例和预算。
 
 **通过条件**　每个产品记录实测日期、版本、部署、驱动、隔离映射、模型、计划与历史、边界用例、故障恢复和清理结果。环境不足标记未验证及原因。达到 [C4](README.md#criteria) 的去重数量和类别要求后才算完成。
 

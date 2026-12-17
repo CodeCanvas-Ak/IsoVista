@@ -180,7 +180,8 @@ public class Main implements Callable<Integer> {
             throw new IllegalArgumentException("Missing required configuration: " + Config.DB_TYPE);
         }
         var collector = collectors.get(databaseType.toLowerCase(Locale.ROOT));
-        if (collector == null && !("NONE".equalsIgnoreCase(databaseType)
+        boolean dutyOnly = replay instanceof DutyPlan && DutyCollector.dutyOnly(databaseType);
+        if (collector == null && !dutyOnly && !("NONE".equalsIgnoreCase(databaseType)
                 && Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION)))) {
             throw new IllegalArgumentException("Unknown database type: " + databaseType);
         }

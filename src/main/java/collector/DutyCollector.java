@@ -34,11 +34,50 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
         summary.put("count_sql", count);
     }
 
+    private static final Map<String, String> TIDB = Map.of(
+            "TIDB-OPTIMISTIC", "optimistic", "TIDB-PESSIMISTIC", "pessimistic");
+
+    public static boolean dutyOnly(String db) {
+        return "COCKROACHDB".equals(db) || TIDB.containsKey(db);
+    }
+
     @Override
     protected String productName(String db) {
+        if (TIDB.containsKey(db)) return "MySQL";
+        if ("COCKROACHDB".equals(db)) return "PostgreSQL"; // pgJDBC reports its wire protocol.
         if ("MYSQL".equals(db)) return "MySQL";
         if ("MARIA".equals(db)) return "MariaDB";
         return super.productName(db);
+    }
+
+    @Override
+    protected boolean supportsIsolation(String db, IsolationLevel level, DutyPlan plan) {
+        if (TIDB.containsKey(db)) return level == IsolationLevel.TRANSACTION_REPEATABLE_READ;
+        if ("COCKROACHDB".equals(db)) return level == IsolationLevel.TRANSACTION_SERIALIZATION;
+        return super.supportsIsolation(db, level, plan);
+    }
+
+    private boolean cockroach() { return "COCKROACHDB".equals(summary.get("db_type")); }
+
+    @Override
+    protected void verifyServer(Connection setup) throws SQLException {
+        if (TIDB.containsKey(summary.get("db_type"))) {
+            try (var q = prepareSql(setup, "SELECT VERSION()"); var r = q.executeQuery()) {
+                if (!r.next() || !r.getString(1).contains("TiDB")) throw new SQLException("Expected TiDB");
+                summary.put("database_version", r.getString(1));
+            }
+            return;
+        }
+        if (!cockroach() && !"POSTGRES-SAVE".equals(summary.get("db_type"))) return;
+        try (var q = prepareSql(setup, "SELECT version()"); var r = q.executeQuery()) {
+            if (!r.next() || !r.getString(1).startsWith(cockroach() ? "CockroachDB " : "PostgreSQL ")) {
+                throw new SQLException("Unexpected server behind pgJDBC");
+            }
+            if (cockroach()) {
+                summary.put("database_version", r.getString(1));
+                history.format = ATTEMPT_FORMAT;
+            }
+        }
     }
 
     private boolean innodb() {
@@ -47,6 +86,36 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
 
     @Override
     protected void configureSession(Connection db, String actor, int isolation) throws SQLException {
+        String mode = TIDB.get(summary.get("db_type"));
+        if (mode != null) {
+            try (var q = db.createStatement()) {
+                q.execute("SET SESSION tidb_txn_mode='" + mode + "'");
+                q.execute("SET SESSION tidb_retry_limit=0");
+                try (var r = q.executeQuery("SELECT VERSION(), @@session.tx_isolation, "
+                        + "@@session.tidb_txn_mode, @@session.tidb_retry_limit")) {
+                    if (!r.next() || !summary.get("database_version").equals(r.getString(1))
+                            || !"REPEATABLE-READ".equalsIgnoreCase(r.getString(2))
+                            || !mode.equalsIgnoreCase(r.getString(3)) || r.getInt(4) != 0 || r.wasNull()) {
+                        throw new SQLException("Unexpected TiDB session");
+                    }
+                    summary.put("session_" + actor + "_isolation", r.getString(2));
+                    summary.put("session_" + actor + "_mode", r.getString(3));
+                    summary.put("session_" + actor + "_retry_limit", r.getInt(4));
+                }
+            }
+            return;
+        }
+        if (cockroach()) {
+            try (var q = prepareSql(db, "SELECT version(), current_setting('transaction_isolation'), crdb_internal.node_id()");
+                 var r = q.executeQuery()) {
+                if (!r.next() || !summary.get("database_version").equals(r.getString(1))
+                        || !"serializable".equalsIgnoreCase(r.getString(2))) {
+                    throw new SQLException("Unexpected CockroachDB session");
+                }
+                summary.put("session_" + actor + "_isolation", r.getString(2));
+                summary.put("session_" + actor + "_node", r.getInt(3));
+            }
+        }
         if (!innodb()) return;
         String variable = "MYSQL".equals(summary.get("db_type")) ? "transaction_isolation" : "tx_isolation";
         String expected = isolation == Connection.TRANSACTION_SERIALIZABLE ? "SERIALIZABLE"
@@ -196,6 +265,20 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
     @Override
     protected Map<String, String> schedule(Connection a, Connection b, DutyPlan plan, BufferedWriter trace)
             throws Exception {
+        if (cockroach()) {
+            return new CockroachDuty(a, b, summary, (db, id) -> {
+                // Start B only after A's UPDATE. Its first count must resolve A's write
+                // intent while the concurrent schedule withholds both commits.
+                if (id == 2 && "concurrent".equals(plan.input().getSchedule())
+                        && !summary.containsKey("first_priority_B")) {
+                    try (var q = prepareSql(db, "SET TRANSACTION PRIORITY HIGH")) {
+                        q.execute();
+                        summary.put("first_priority_B", "HIGH");
+                    }
+                }
+                return changeOne(db, update, id);
+            }, this::observe, e -> record(trace, e), captureDirectory.resolve("commits.jsonl")).run(plan.input());
+        }
         if (innodb() && a.getTransactionIsolation() == Connection.TRANSACTION_SERIALIZABLE) {
             summary.put("parallel_counts", true);
             return lockingSchedule(a, b, trace);
