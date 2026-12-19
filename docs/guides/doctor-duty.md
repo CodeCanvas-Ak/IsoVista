@@ -196,7 +196,25 @@ python scripts/experiments/dgraph_duty.py --report-only result/shift-dg --output
 - **Duty histories.** Each doctor has one UID with integer `doctor` and Boolean `active` predicates. The [workload](../../scripts/experiments/dgraph_workload.py) updates different UIDs, reads back each change, then reads the complete fixed roster in each writer's transaction. An empty roster triggers a deliberate discard. The [HTTP client](../../scripts/experiments/dgraph_tx.py) follows the [DQL transaction protocol](https://docs.dgraph.io/clients/raw-http/) and submits the accumulated conflict keys and predicates. Only confirmed commits enter the checker projection.
 - **Offline audit.** Each case contains the plan, raw DQL requests and responses in `http.jsonl`, timestamped events in `trace.json`, a v1 history and SHA-256 digests. Both offline modes run the client against recorded responses, compare each request and check the transaction order. Use the original capture as input. Recheck runs the Java checkers again. Report-only verifies the archived verdicts without Docker.
 
-The repository's older imported Dgraph example is independent of this live experiment. These five plans cover fixed doctor nodes on one machine. They do not exercise arbitrary graph traversals, leader loss or multiple data groups.
+### Test a leader crash and a lost commit response
+
+Use the same images and a fresh directory. The two offline modes detect the group count from the capture. Older single-group captures remain readable.
+
+```sh
+python scripts/experiments/dgraph_duty.py --multi-group --output result/shift-dg2
+python scripts/experiments/dgraph_duty.py --recheck result/shift-dg2 --output result/shift-dg2-check
+python scripts/experiments/dgraph_duty.py --report-only result/shift-dg2 --output result/shift-dg2-report
+```
+
+The [cluster](../../scripts/experiments/dgraph_cluster.py) runs one Zero and six voting Alphas on one host. The runner checks [Zero's membership and tablet assignments](https://docs.dgraph.io/v24.1/admin/dgraph-zero/) and moves the doctor tablet if necessary. Each group has three voters. Each plan seeds both groups in one transaction, reads both predicates, and updates only the active flag in each doctor's transaction.
+
+The [fault experiment](../../scripts/experiments/dgraph_faults.py) runs before the five plans, on a separate UID. Inspect `outage.json` and the original `faults.jsonl` journal.
+
+1. The runner kills the elected leader of the group outside the bridge's network namespace. It confirms the exit, waits for a different leader, and reads the seed through that leader. It commits **77 and false** across both groups while the old leader is still down. All six endpoints must return both values after restart. The membership and assignments must be unchanged.
+2. A one-shot TCP relay forwards a commit of **88 and true**. After receiving the upstream response, the relay closes the client's connection without returning an HTTP status. The client observes `RemoteDisconnected` and records `unknown`. It never retries or discards that attempt. The audit checks the relay's independent receipt, a fresh read through the elected node, a subsequent write of **99 and false**, and cleanup. Both fault controls stay outside the checker histories.
+3. Offline replay reconstructs the expected requests and checks the observed election, health, voting identities, predicate groups, receipt, timestamps and endpoint values. It never sends archived requests to the cluster.
+
+These experiments cover one host and a deliberate loss of the reply after the server commits. Cross-host partitions, Zero failure, cuts before commit and arbitrary graph traversals remain unverified. The older imported Dgraph example is separate.
 
 ## CLI and evidence
 

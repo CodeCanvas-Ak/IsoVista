@@ -3,95 +3,23 @@ import argparse
 import json
 import platform
 import shutil
-import subprocess
-import time
-import uuid
-from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from dgraph_cluster import ALPHAS, LOCAL, SERVER, VERSION, cluster, create_schema, docker, membership, topology
+from dgraph_faults import collect_faults, replay_faults
 from dgraph_tx import ABORT_MESSAGE, Tx
 from dgraph_workload import capture, control
 from doctor_duty import PLANS, STEPS, check_history, expected, validate_rows
 from predicate import ROOT, docker_json, read, sha256, write_json
 
-VERSION = "v24.1.4"
-SERVER = "dgraph/dgraph:" + VERSION
-ALPHAS = ["a0", "a1", "a2"]
-LOCAL = "127.0.0.1:8080"
-
-
-def docker(*args):
-    return subprocess.check_output(["docker", *args], timeout=60, text=True).strip()
-
-
-@contextmanager
-def cluster(server, client):
-    with ExitStack() as cleanup:
-        net = "shift-" + uuid.uuid4().hex
-        docker("network", "create", "--internal", net)
-        cleanup.callback(docker, "network", "rm", net)
-
-        def start(name, *args):
-            node = docker("run", "-d", "--network", net, "--network-alias", name,
-                          server, "dgraph", *args)
-            cleanup.callback(docker, "rm", "-fv", node)
-            return node
-
-        start("zero", "zero", "--my=zero:5080", "--replicas=3")
-        nodes = {a: start(a, "alpha", f"--my={a}:7080", "--zero=zero:5080",
-                          "--cache", "size-mb=256") for a in ALPHAS}
-        bridge = Path(__file__).with_name("dgraph_http.py").resolve()
-        cmd = ["docker", "run", "--rm", "-i", "--network", "container:" + nodes["a0"],
-               "-v", f"{bridge}:/bridge.py:ro", "--entrypoint", "python3", client, "/bridge.py"]
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
-            def request(host, path, body=None, kind="application/json"):
-                child.stdin.write(json.dumps([host, path, body, kind]) + "\n")
-                child.stdin.flush()
-                reply = json.loads(child.stdout.readline())
-                if "error" in reply:
-                    raise RuntimeError(reply["error"])
-                return reply["response"]
-
-            yield nodes, request
-
-
-def topology(request):
-    error = None
-    for _ in range(60):
-        try:
-            state = request("zero:6080", "/state")
-            members = list(state["groups"]["1"]["members"].values())
-            live = request(LOCAL, "/health?all")
-            ready = {row["address"] for row in live if row["instance"] == "alpha"
-                     and row["version"] == VERSION and row["status"] == "healthy"}
-            leaders = [m["addr"] for m in members if m["leader"]]
-            if (len(leaders) == 1 and len(members) == 3 and not any(m["learner"] for m in members)
-                    and {m["addr"] for m in members} == ready == {a + ":7080" for a in ALPHAS}):
-                # Zero can still list a just-restarted Alpha before its HTTP server is ready.
-                if all(request(a + ":8080", "/query", "{q(func:has(value)){uid}}",
-                               "application/dql").get("data") is not None for a in ALPHAS):
-                    return leaders[0].split(":")[0]
-        except (RuntimeError, KeyError, TypeError) as exc:
-            error = exc
-        time.sleep(1)
-    raise RuntimeError("Three voting Alphas did not become ready") from error
-
 
 def outage(nodes, request):
     topology(request)
-    schema = "doctor: int .\nactive: bool .\nvalue: int ."
-    for _ in range(15):
-        reply = request(LOCAL, "/alter", schema, "application/dql")
-        if reply.get("data", {}).get("code") == "Success":
-            break
-        print("Schema pending", reply, flush=True)
-        time.sleep(1)
-    else:
-        raise RuntimeError(f"Schema creation failed: {reply}")
+    create_schema(request)
     seed = Tx(lambda *args: request(LOCAL, *args))
     uid = seed.mutate({"set": [{"uid": "_:probe", "value": 0}]})["uids"]["probe"]
     seed_commit = seed.commit()
-    leader = topology(request)
+    leader = membership(topology(request), multi=False)[1]["1"]
     follower = next(a for a in ALPHAS[1:] if a != leader)
     docker("stop", "-t", "10", nodes[follower])
     state = docker("inspect", "-f", "{{.State.Status}}", nodes[follower])
@@ -144,14 +72,17 @@ def workload(post, case, plan):
     return result
 
 
-def collect(output, image):
+def collect(output, image, multi):
     server = docker_json("image", "inspect", SERVER)[0]["Id"]
-    write_json(output / "images.json", dict(dgraph=server, cli=image, version=VERSION,
+    write_json(output / "images.json", dict(dgraph=server, cli=image, version=VERSION, groups=2 if multi else 1,
                                             driver="DQL HTTP / Python " + platform.python_version()))
-    with cluster(server, image) as (nodes, request):
-        probe = outage(nodes, request)
-        write_json(output / "outage.json", probe)
-        validate_outage(probe)
+    with cluster(server, image, multi) as (nodes, request):
+        if multi:
+            probe = collect_faults(output, nodes, request)
+        else:
+            probe = outage(nodes, request)
+            write_json(output / "outage.json", probe)
+            validate_outage(probe)
         print("Recovered", probe, flush=True)
         for case in ["control", *PLANS]:
             folder = output / case
@@ -190,7 +121,7 @@ def validate_plan(case, plan):
         raise ValueError("Unexpected duty plan")
 
 
-def replay(folder, case):
+def replay(folder, case, fields=None):
     # Re-run the client against the recorded responses. No stored request is sent to a network.
     files = ["trace.json", "http.jsonl"]
     plan = None
@@ -210,6 +141,12 @@ def replay(folder, case):
         method, payload, content_type, response = json.loads(line)
         if (method, payload, content_type) != (path, body, kind):
             raise ValueError("DQL request mismatch")
+        if fields and path.startswith("/mutate"):
+            mutation = json.loads(body)
+            rows = mutation.get("set") or mutation["delete"]
+            expected_preds = {f"{fields[key]}-0-{key}" for row in rows for key in row if key != "uid"}
+            if set(response["extensions"]["txn"]["preds"]) != expected_preds:
+                raise ValueError("Duty mutation does not match tablet assignment")
         return response
 
     trace = workload(post, case, plan)
@@ -253,19 +190,32 @@ def check(output, source, image, archived=None):
     images = read(source / "images.json")
     if not images["dgraph"] or images["version"] != VERSION:
         raise ValueError("Unexpected Dgraph image")
-    probe = read(source / "outage.json")
-    validate_outage(probe)
+    fields = None
+    if images.get("groups", 1) == 1:
+        probe = read(source / "outage.json")
+        validate_outage(probe)
+        notes = [f"Alpha {probe['stopped']} was stopped during a write. All three endpoints read 77 after restart."]
+    elif images["groups"] == 2:
+        probe = replay_faults(source)
+        fields = probe["fields"]
+        notes = [f"Group {probe['group']} elected {probe['elected']} after {probe['leader']} was killed. "
+                 "A commit spanned two groups during the outage. All six endpoints read 77 after restart.",
+                 "The relay closed the TCP connection after a second commit. The client recorded an unknown "
+                 "outcome. Separate reads saw 88 and a subsequent write of 99. "
+                 "See faults.jsonl in the original capture directory."]
+    else:
+        raise ValueError("Unexpected group count")
     conflict = replay(source / "control", "control")
     validate_control(conflict)
     rows = []
     lines = [f"# Dgraph {VERSION} doctor duty", "",
-             f"Alpha {probe['stopped']} was stopped during a write. All three endpoints read 77 after restart.",
+             *notes,
              "Two writers targeted the same UID and predicate. The aborted writer retried from 1 and committed 3.",
              "", "| Case | A sees | B sees | Final | PolySI | PolySER | Matched |",
              "| --- | --- | --- | --- | --- | --- | --- |"]
     for case in PLANS:
         folder = source / case
-        trace = replay(folder, case)
+        trace = replay(folder, case, fields)
         diff = validate_trace(case, trace)
         history = folder / "history.json"
         if read(history) != dict(format="doctor-duty-history/v1", events=[t["event"] for t in trace]):
@@ -288,15 +238,17 @@ def main():
     parser.add_argument("--image", default="isovista:dgraph")
     parser.add_argument("--output", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--multi-group", action="store_true", help="Run two groups, crash a leader and lose a commit reply")
     mode.add_argument("--recheck", type=Path)
     mode.add_argument("--report-only", type=Path)
     args = parser.parse_args()
+    archive = args.recheck or args.report_only
+    source = archive.resolve(strict=True) if archive else args.output.resolve()
     output = args.output.resolve()
     output.mkdir(parents=True)
-    source = (args.recheck or args.report_only or output).resolve()
     image = None if args.report_only else docker_json("image", "inspect", args.image)[0]["Id"]
-    if source == output:
-        collect(output, image)
+    if not archive:
+        collect(output, image, args.multi_group)
     return check(output, source, image, source if args.report_only else None)
 
 

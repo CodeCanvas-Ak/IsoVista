@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-17 · 基于 `aeb5bda` 和 M7 本地改动核对 Dgraph 医生值班采集、冲突重试、跟随副本停机恢复、离线复查和 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-20 · 基于 `7b768b2` 和 M7 改动核对 Dgraph 双数据组、主副本失效、丢失提交响应、离线复查及 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -156,7 +156,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 **医生值班**　按[值班指南](docs/guides/doctor-duty.md)准备镜像，运行[四库脚本](scripts/experiments/doctor_duty_matrix.py) `python scripts/experiments/doctor_duty_matrix.py --jobs 2 --output result/shift-matrix`。单库用 `doctor_duty.py`，默认 PostgreSQL，另可选 `--h2`、`--mysql`、`--maria`。支持 `--recheck` 和 `--report-only`。
 
-**Dgraph 复制组**　按[指南](docs/guides/doctor-duty.md#dgraph)准备镜像，运行 `python scripts/experiments/dgraph_duty.py --output result/shift-dg`。支持停库复查和离线重建。
+**Dgraph 复制组**　按[指南](docs/guides/doctor-duty.md#dgraph)准备镜像，运行 `python scripts/experiments/dgraph_duty.py --output result/shift-dg`。另用 `--multi-group` 和新目录验证主副本失效与提交断连。两种模式均支持停库复查和离线重建。
 
 **MongoDB 三节点**　按[指南](docs/guides/doctor-duty.md#mongodb)准备镜像，运行 `python scripts/experiments/mongo_duty.py --output result/shift-mongo`。支持停库复查和离线重建。
 
@@ -178,7 +178,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
-| M7 Dgraph，2026-12-17 | Docker v24.1.4，同机一个 Zero、三个 Alpha，Python DQL HTTP 客户端。五条值班历史，PolySI 全接受，PolySER 拒绝三条，两次空班。同键冲突后整笔重读并提交。跟随副本停机时写入，重启后三个端点均读到新值。重采、复查及离线重建结果一致。脚本 61 项通过。多数据组、主副本故障未验证 |
+| M7 Dgraph 双组，2026-12-20 | v24.1.4 同机一个 Zero、两组三副本。实测主副本被强停后重新选主，旧主停机时跨组提交，恢复后六个端点均读到 77。代理收到提交确认后关闭客户端 TCP 连接，客户端记为 unknown，独立读取 88 后再写 99 并清理。两次采集、离线复查、重建、单组旧档的五条历史及判定一致。未验证跨主机分区、Zero 失效和请求送达前断连 |
+| M7 Dgraph，2026-12-17 | Docker v24.1.4，同机一个 Zero、三个 Alpha，Python DQL HTTP 客户端。五条值班历史，PolySI 全接受，PolySER 拒绝三条，两次空班。同键冲突后整笔重读并提交。跟随副本停机时写入，重启后三个端点均读到新值。重采、复查及离线重建结果一致。脚本 61 项通过 |
 | M7 MongoDB，2026-12-17 | Docker 8.0.12 同机三节点，mongosh 2.5.6。五条 snapshot 值班历史，PolySI 全接受，PolySER 拒绝三条，其中两次无人值班。实测主节点退位后未提交事务报 251，同文档冲突 112 后重读、提交并清理。重采、停库复查及离线重建结果一致，脚本 57 项通过。分片、跨主机故障和真实提交断连未验证 |
 | M7 OceanBase，2026-12-17 | Docker CE 4.4.2.1 单节点 MySQL 用户租户，Connector/J 8.0.33。五组 RC 和 RR 加 skew-ser，PolySI 接受 11 条，PolySER 拒绝 6 条。skew-ser 双提交、无人值班。同键写入在 RC 覆盖，在 RR 和 SERIALIZABLE 报 6235 / 25000，随后均能写入。重采、停库复查和报告重建结果一致。JDK 11 全量 149 项、固定历史 71 条、脚本 55 项通过。多节点、Oracle 模式未验证 |
 | M7 YugabyteDB，2026-12-17 | 单节点 Docker 2025.1.0.0-b168、pgJDBC 42.7.2。五组各跑 RC 和 RR。PolySI 接受 10 条，PolySER 拒绝 4 条。staggered-rr 中 B 计数失败，整笔重试后回滚。实测 RC 回退拒绝、同键 40001 和恢复，重采、复查与报告重建结果一致。JDK 11 局部 22 项、值班固定回归 16 条、脚本 53 项通过。多节点及 SERIALIZABLE 未验证 |
