@@ -216,6 +216,28 @@ The [fault experiment](../../scripts/experiments/dgraph_faults.py) runs before t
 
 These experiments cover one host and a deliberate loss of the reply after the server commits. Cross-host partitions, Zero failure, cuts before commit and arbitrary graph traversals remain unverified. The older imported Dgraph example is separate.
 
+<a id="db9"></a>
+## Run DB9 on a disposable cloud database
+
+[DB9](https://db9.ai/docs/architecture/) has its own distributed SQL execution layer on TiKV. The [runner](../../scripts/experiments/db9_duty.py) uses the PostgreSQL wire protocol, verifies the DB9 server version on each session, and rejects ordinary PostgreSQL. Use a dedicated test database with permission to create and drop tables. The runner never provisions an instance or changes billing.
+
+Install the driver in a virtual environment. Supply `ISOVISTA_DB9_USER` (including the tenant prefix) and `ISOVISTA_DB9_PASSWORD` through the environment only for the live run. The [verified TLS connection](https://db9.ai/docs/connect/) uses `pg.db9.io:5433/postgres`. Use a new output directory for every command.
+
+```sh
+docker build -t isovista:duty .
+python -m pip install 'psycopg[binary]==3.3.10' 'certifi==2026.7.22'
+python scripts/experiments/db9_duty.py --live --output result/shift-db9
+python scripts/experiments/db9_duty.py --recheck result/shift-db9 --output result/shift-db9-check
+python scripts/experiments/db9_duty.py --report-only result/shift-db9 --output result/shift-db9-report
+```
+
+- **Isolation.** The [transaction control](https://db9.ai/docs/sql/transactions/) requests SERIALIZABLE and checks the downgrade warning (01000) and effective REPEATABLE READ before rolling back. The ten histories use five plans at READ COMMITTED and REPEATABLE READ. Each writer reads back its isolation and transaction ID. A third session checks both ends of the shift.
+- **Same-row conflict.** A reads 0. B writes 2 and commits. A updates the same row and sees 1, then COMMIT fails with 40001. A new transaction must read 2 before writing 3. The observer verifies both committed values. This control stays outside the histories.
+- **Evidence.** Inspect `calls.jsonl` for the ordered, timed requests and results, `controls.json` for the controls and `capture.json` for the environment, table, plan and history hashes. The [journal](../../scripts/experiments/duty_journal.py) flushes the commit request before dispatch. An unexpected error leaves an incomplete capture. Both offline modes replay the calls locally, reconcile actual rows with the plans and check the committed projections. Only recheck starts Java. Both work without DB9 credentials or a DB9 driver.
+- **Recovery.** `images.json` identifies the original and checking CLI images. For interrupted live runs after DDL starts, inspect `cleanup.json` for the last confirmed state. If CREATE was sent but never acknowledged, the runner leaves ownership unresolved and skips DROP. Check the dedicated database before retrying with a new output directory.
+
+With db9-server 0.1.0 (ed96ba8), only staggered differed between the two levels. At RC, B saw nobody left and rolled back. At RR, B still saw doctor 1 and committed. A rejected serial interpretation of an RR history does not establish an RR violation. These observations do not test cloud infrastructure failover.
+
 ## CLI and evidence
 
 Use JDK 11 with Maven and the native solver available.

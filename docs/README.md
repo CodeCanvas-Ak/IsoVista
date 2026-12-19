@@ -8,6 +8,7 @@
 | --- | --- |
 | Compare an auction leader, count and public bids | [RUBiS StoreBid](guides/rubis-bid.md) |
 | Check followed authors and timeline posts across a commit | [Twitter timeline](guides/twitter-timeline.md) |
+| Run a managed distributed SQL experiment over verified TLS | [DB9 cloud doctor duty](guides/doctor-duty.md#db9) |
 | Reproduce write skew, compare four databases and inspect CockroachDB retries | [Doctor duty](guides/doctor-duty.md) · [CockroachDB](guides/doctor-duty.md#cockroachdb) · [TiDB](guides/doctor-duty.md#tidb) · [YugabyteDB](guides/doctor-duty.md#yugabytedb) · [OceanBase](guides/doctor-duty.md#oceanbase) · [MongoDB](guides/doctor-duty.md#mongodb) · [Dgraph](guides/doctor-duty.md#dgraph) |
 | Check cross-table balances before and after a transfer | [SmallBank Balance](guides/smallbank-balance.md) |
 | Inspect a bounded scan after a concurrent insert | [YCSB Scan](guides/ycsb-scan.md) |
