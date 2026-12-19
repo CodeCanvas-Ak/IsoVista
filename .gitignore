@@ -1,4 +1,6 @@
 # Agent-local workspace
+AGENTS.md
+.codex/
 .workbuddy/
 /.local/
 /NEXT_SESSION_HANDOFF.md

@@ -1,6 +1,9 @@
 # Git and agent-local state
 .git
 .github
+AGENTS.md
+**/AGENTS.md
+.codex
 .workbuddy
 .idea
 .vscode

@@ -1,6 +1,6 @@
 # Contributing to IsoVista
 
-Start from `main` on a focused branch. Use the [code map](ROADMAP.md) for current behavior and [task guides](docs/README.md) for setup and extension steps. Coding agents should also read [AGENTS.md](AGENTS.md).
+Start from `main` on a focused branch. Use the [code map](ROADMAP.md) for current behavior and [task guides](docs/README.md) for setup and extension steps.
 
 ## Before opening a pull request
 
