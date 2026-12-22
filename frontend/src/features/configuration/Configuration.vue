@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import {compatibilityWarning, sanitizedOption} from './options.js'
 import {computed, reactive, ref, onMounted} from "vue"
 import type {UploadProps, UploadUserFile} from "element-plus"
 import {ElMessage, ElMessageBox} from "element-plus"
@@ -124,22 +125,9 @@ async function handleSubmit() {
     })
   }
 
-  // if using elle to check rw history
-  const historyType = testingOption.workload_skipgeneration ? testingOption.history_type : 'text';
-  if (historyType === 'text' && testingOption.checker_isolation.includes('ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY')) {
-    return ElMessage({
-      message: 'Transactional Causal Consistency(Elle) can only check list-append history',
-      type: 'warning'
-    })
-  }
-  const registerOnly = checkerIsolationLevelOptions.find(({value}) =>
-    ['VIPER_SNAPSHOT_ISOLATION', 'POLYSI_SERIALIZABLE'].includes(value) && testingOption.checker_isolation.includes(value))
-  if (historyType === 'elle' && registerOnly) {
-    return ElMessage({
-      message: registerOnly.label + ' can only check read-write register history',
-      type: 'warning'
-    })
-  }
+  const historyType = testingOption.workload_skipgeneration ? testingOption.history_type : 'text'
+  const warning = compatibilityWarning(historyType, testingOption.checker_isolation, checkerIsolationLevelOptions)
+  if (warning) return ElMessage({message: warning, type: 'warning'})
 
   testingOption.db_url = testingOption.db_url.trim()
   testingOption.workload_variable = ''
@@ -180,17 +168,6 @@ async function handleSubmit() {
 
   ElMessage.success('Run queued');
   router.push('/runs');
-}
-
-function sanitizedOption(option) {
-  const copy = JSON.parse(JSON.stringify(option))
-  copy.db_password = ''
-  copy.db_url = (copy.db_url || '')
-      .replace(/(\/\/[^\s/:@]+:)[^\s/@]+@/g, '$1<redacted>@')
-      .replace(/([?;&](?:password|pwd|pass|token|access_token|secret)=)[^&#;]*/gi, '$1<redacted>')
-  delete copy.history_path
-  delete copy.upload_id
-  return copy
 }
 
 function loadSavedOptions() {

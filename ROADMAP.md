@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-22 · 基于 `2d901e5` 和 M7 改动核对 YDB 原生采集、冲突重试、离线复查及 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-22 · 基于 `1f7cbdc` 及本轮平台治理改动。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -33,6 +33,8 @@ Web     Vue → FastAPI 队列 → 独立工作目录 → Java CLI → 归档索
 | 后端和前端 | [backend](backend/) · [前端代码地图](frontend/README.md#code-map) | `main.py` 管理队列，`run_inputs.py` 管理输入，`result_store.py` 索引归档，`graph_view.py` 解析 DOT |
 | 回归 | [Java 测试](src/test/java/) · [回归执行器](src/main/java/regression/) · [固定用例](benchmarks/regression/) | `TestSIVerifier` 和 `TestSERVerifier` 共用 `VerifierCases`。固定历史用例按清单派生独立进程 |
 | 实验 | [脚本](scripts/experiments/) · [配置](benchmarks/experiments/) | [同预算 SI 对照](docs/guides/run-si-experiment.md)、离线分析、PolySI 反例归约 |
+
+七种谓词历史统一在 [PredicateType](src/main/java/workload/PredicateType.java) 绑定类型、加载器、计划、采集器、检查入口和假设。新增类型还需核对计划解析、检查器能力及适配实现。Web 仍只提供 text 和 elle。独立产品的值班实验通过 [duty_run.py](scripts/experiments/duty_run.py) 记录脚本摘要和镜像 ID，适用范围与旧档处理见[值班指南](docs/guides/doctor-duty.md#replay-environment)。
 
 ### 1.3 Java 主流程
 
@@ -78,6 +80,8 @@ CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后
 [OceanBase 值班](docs/guides/doctor-duty.md#oceanbase) 只接入 CLI，使用 MySQL Connector/J。建表前核对 CE 版本、MySQL 模式与用户租户，两条连接回读隔离级别。JDBC 2、4 支持五组计划，8 仅限并发计划。沿用 v1 历史，不做客户端重试。Web 输入保持不变。
 
 [YugabyteDB 值班](docs/guides/doctor-duty.md#yugabytedb) 仅支持显式 CLI 计划和 JDBC 2、4。复用 pgJDBC，核对 YSQL 版本并在每次更新后、计数前比较会话与实际隔离，拒绝 RC 回退至 RR。复用 v2 重试及提交日志，无优先级覆盖。Web 输入保持不变。
+
+PolySI、PolySER 和 SMT 的读来源推断要求同键写值唯一。重复写值经公共校验返回 `error`，不计为隔离异常。SMT 先检查内部一致性，再调用原生求解，每次使用独立临时目录。未生成有效解释时保留拒绝判定和说明，不引用空 DOT。性能 CSV 的 time 按当前点的检查计时平均值记录，不再用阶段和截断。阶段数值取最后一次检查，缺失阶段在 CSV 中填 0，不能据此推断该阶段实际耗时。
 
 ### 1.4 FastAPI 与 Vue 契约
 
@@ -127,13 +131,15 @@ CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后
 
 从仓库根目录运行。Java 用 **JDK 11** 和 Maven 3.9，JDK 25 与 Lombok 1.18.26 不兼容。Python CI 基线为 3.10，安装[后端依赖](backend/requirements.txt)和[实验依赖](scripts/experiments/requirements.txt)。前端用 Node 24。完整检查需要 Linux 兼容的原生库、求解器和外部工具，优先复用容器。
 
+后端默认允许本机浏览器来源。额外来源通过 `ISOVISTA_WEB_ORIGINS` 传入逗号分隔的完整 origin。单文件持久化限额 `ISOVISTA_MAX_UPLOAD_BYTES` 默认 67108864 字节，超限返回 HTTP 413。代理仍需限制请求体、认证和存储配额。归档与运行中的 CSV 均由 [metrics.py](backend/metrics.py) 在线程池读取。
+
 **局部快测**　按改动选择一项或一组。Maven 可直接替换测试类名。
 
 ```bash
-mvn -B -Dtest=HistoryLoaderSerializerTest,MainTest,TransactionPlanTest,CaptureTest,SmallBankTest,RangeTest,StockLevelTest,ScanTest,BalanceTest,AuctionTest,TimelineTest,DutyTest,RetryingDutyTest test
-python -m unittest backend.test_main backend.test_graph_view
+mvn -B -DexcludedGroups=native test
+python -m unittest discover -s backend
 python -B -m unittest discover -s scripts/experiments
-node --test frontend/src/features/bugs/graphPresentation.test.js
+node --test "frontend/src/**/*.test.js"
 ```
 
 **完整 Java 回归与打包**　`RegressionSuiteTest` 会派生子进程运行固定历史，留给涉及 checker、适配或交付的完整验证。同时核对 JUnit 实际发现数和清单中的跳过、错误数。
@@ -144,7 +150,7 @@ mvn -B -DskipTests package
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar config.properties
 ```
 
-仓库默认配置导入 Dgraph 样例，预期 PolySI 返回 `reject` 并生成 `conflict.dot`。如需单独验证打包产物，运行 `java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression`。追加 `--probe --only si-` 可探查 SI 用例，只报告实际结果。
+仓库默认配置导入 Dgraph 样例，预期 PolySI 返回 `reject` 并生成 `conflict.dot`。如需单独验证打包产物，运行 `java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression`。Docker CI 按摘要选取运行镜像，执行 `regression.RegressionSuite --strict`。严格模式下未发现任何检查、缺少依赖、超时或判定不符均会失败。输出的 `total_ms` 含子进程开销，`verify_ms` 为 CheckerRunner 的测量值。追加 `--probe --only si-` 可探查 SI 用例，只报告实际结果。
 
 只有 Docker 时，在根目录构建测试环境。依赖已缓存时可为 Maven 加 `-o`。
 
@@ -184,6 +190,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-22 本轮治理在 Linux JDK 11 分层通过普通 122 项、native 34 项，其中固定历史另计 73 条检查，零跳过。打包 CLI 的 SMT_SI 和 SMT_SER 拒绝图均通过 Graphviz 解析。后端 31 项、实验脚本 75 项、前端单测 4 项、生产构建浏览器 2 项、Docker Web 4 项通过。八个单产品实验复查 61 份已归档结果。本轮未重采外部数据库，Windows 进程树停止未验证。
+
 | 范围 | 证据与限制 |
 | --- | --- |
 | M7 YDB，2026-12-22 | 本地 Docker 26.2.1.14，Python SDK 3.39.1。SerializableReadWrite 五份历史，PolySI、PolySER 全接受。三次提交中止后整笔重试，两份串行对照一次成功。实测快照写入被拒、同键更新冲突、独立读回、删表与容器回收。两次采集、停库复查与离线重建结果一致。多节点故障转移未验证 |
@@ -218,6 +226,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 | 数据库 | 2026-12-09 曾验证 MySQL 9.3 并发采集与清理、PostgreSQL 16.16 两个策略、MariaDB 11.4.14。此次 H2 隔离测试已运行，外部数据库未重新验证 |
 
 ## 3. 当前风险
+
+- **超时和反例。** CheckerRunner 超时仅清理该工作线程注册的外部进程。线程取消不能保证中止 JNI。固定回归保留逐项独立 JVM。解释器仍可能进行第二次求解，限次解释失败不能推出历史合法。
 
 - **计划边界。** v1 计划记录寄存器操作，跨会话读返回和提交确认由单独的调度文件约束。相同计划可能产生不同的数据库交错和读值。`TpccGenerator` 只生成 Stock-Level 子集的初始行，需显式重载计划。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集边界。** 逐事务尝试刷新 trace，硬中断可能丢失未刷新尾部。带 `incomplete` 标记的采集不能用于检查。采集失败时保留 `current/` 供诊断。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。

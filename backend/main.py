@@ -15,7 +15,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Optional
 
-import pandas as pd
+from pandas.errors import EmptyDataError
 import uvicorn
 from fastapi import FastAPI, Request, Body, HTTPException
 from fastapi import File, UploadFile
@@ -25,15 +25,17 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from .metrics import build_profile_result, runtime_info, runtime_stages
     from .graph_view import graph_response, read_dot
-    from .result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, write_json
+    from .result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, refresh_indexes, write_json
     from .run_inputs import (
         HISTORY_EXTENSIONS, file_sha256, find_upload, normalize_options,
         packaged_history, property_value, save_upload,
     )
 else:
+    from metrics import build_profile_result, runtime_info, runtime_stages
     from graph_view import graph_response, read_dot
-    from result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, write_json
+    from result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, refresh_indexes, write_json
     from run_inputs import (
         HISTORY_EXTENSIONS, file_sha256, find_upload, normalize_options,
         packaged_history, property_value, save_upload,
@@ -41,14 +43,15 @@ else:
 
 
 app = FastAPI()
-origins = [
-    "*",
-]
+origins = [o.strip() for o in os.getenv("ISOVISTA_WEB_ORIGINS", "").split(",") if o.strip()]
+MAX_UPLOAD_BYTES = int(os.getenv("ISOVISTA_MAX_UPLOAD_BYTES", 64 * 1024 * 1024))
+if MAX_UPLOAD_BYTES <= 0:
+    raise ValueError("ISOVISTA_MAX_UPLOAD_BYTES must be positive")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_credentials=True,
+    allow_origin_regex=r"https?://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -63,9 +66,8 @@ workspace_path = "workspaces"
 
 
 bug_store = BugStore(result_path)
-bug_store.scan()
 run_store = RunStore(result_path)
-run_store.scan()
+refresh_indexes(bug_store, run_store)
 
 
 @app.get("/history_count")
@@ -289,8 +291,7 @@ def refresh_archives(run):
     with run_lock:
         excluded = set(active_runs) - {run.run_uid}
         try:
-            bug_store.scan(excluded)
-            run_store.scan(excluded)
+            refresh_indexes(bug_store, run_store, excluded)
         finally:
             active_runs.pop(run.run_uid, None)
 
@@ -299,6 +300,14 @@ def terminate_run(process):
     try:
         if os.name == "posix" and isinstance(process.pid, int):
             os.killpg(process.pid, signal.SIGTERM)
+        elif os.name == "nt" and isinstance(process.pid, int) and process.poll() is None:
+            try:
+                result = subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                        timeout=10, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                if result.returncode and process.poll() is None:
+                    process.terminate()
+            except (OSError, subprocess.TimeoutExpired):
+                process.terminate()
         else:
             process.terminate()
     except ProcessLookupError:
@@ -583,34 +592,12 @@ async def change_bug_tag(request: Request):
         bug.tag_type = tags["tag_type"]
 
 
-def build_profile_result(profile_paths):
-    result = {}
-    series = []
-    for profile_path in profile_paths:
-        df = pd.read_csv(profile_path)
-        result = {
-            "name": df.iloc[:, 0].name,
-            "x_axis": df.iloc[:, 0].to_list(),
-            "series": series
-        }
-        stage_times = df.to_dict('list')
-        for i in range(0, 3):
-            stage_times.pop(df.iloc[:, i].name)
-        series.append({
-            "checker": os.path.basename(profile_path).split("-")[0],
-            "time": df.iloc[:, 1].to_list(),
-            "memory": df.iloc[:, 2].to_list(),
-            "stage_times": stage_times
-        })
-    return result
-
-
 @app.get("/run_profile/{run_id}")
 async def get_profile(run_id: str):
     run = run_store.get(run_id)
     if run is None or not run.profile_path_list:
         return None
-    return build_profile_result(run.profile_path_list)
+    return await run_in_threadpool(build_profile_result, run.profile_path_list)
 
 
 @app.get("/runtime_info/{run_id}")
@@ -618,12 +605,7 @@ async def get_runtime_info(run_id: str):
     run = run_store.get(run_id)
     if run is None or run.runtime_info_path is None:
         return None
-    df = pd.read_csv(run.runtime_info_path)
-    return {
-        "x_axis": df.iloc[:, 0].to_list(),
-        "cpu": df.iloc[:, 1].to_list(),
-        "memory": df.iloc[:, 2].to_list(),
-    }
+    return await run_in_threadpool(runtime_info, run.runtime_info_path)
 
 
 @app.get("/runtime_stage/{run_id}")
@@ -631,23 +613,7 @@ async def get_runtime_stage(run_id: str):
     run = run_store.get(run_id)
     if run is None or run.runtime_stage_path is None:
         return None
-    df = pd.read_csv(run.runtime_stage_path)
-    dicts = df.to_dict('records')
-    result = []
-    for i in range(len(dicts)):
-        if i == len(dicts) - 1:
-            result.append({
-                "begin_timestamp": dicts[i]['timestamp'],
-                "end_timestamp": 0xffffffff,
-                "stage": dicts[i]["stage"]
-         })
-        else:
-            result.append({
-                "begin_timestamp": dicts[i]['timestamp'],
-                "end_timestamp": dicts[i + 1]['timestamp'],
-                "stage": dicts[i]["stage"]
-            })
-    return result
+    return await run_in_threadpool(runtime_stages, run.runtime_stage_path)
 
 
 @app.get("/current_runtime_stage")
@@ -656,25 +622,9 @@ async def get_current_runtime_stage(run: Optional[str] = None):
     if target is None:
         return ""
     try:
-        with open(os.path.join(target.work_dir, current_path, "runtime_stage.csv")) as runtime_stage:
-            df = pd.read_csv(runtime_stage)
-            dicts = df.to_dict('records')
-            result = []
-            for i in range(len(dicts)):
-                if i == len(dicts) - 1:
-                    result.append({
-                        "begin_timestamp": dicts[i]['timestamp'],
-                        "end_timestamp": 0xffffffff,
-                        "stage": dicts[i]["stage"]
-                    })
-                else:
-                    result.append({
-                        "begin_timestamp": dicts[i]['timestamp'],
-                        "end_timestamp": dicts[i + 1]['timestamp'],
-                        "stage": dicts[i]["stage"]
-                    })
-            return result
-    except (FileNotFoundError, OSError):
+        path = os.path.join(target.work_dir, current_path, "runtime_stage.csv")
+        return await run_in_threadpool(runtime_stages, path)
+    except (OSError, EmptyDataError):
         return ""
 
 
@@ -692,14 +642,9 @@ async def get_current_runtime_info(run: Optional[str] = None):
     if target is None:
         return ""
     try:
-        with open(os.path.join(target.work_dir, current_path, "runtime_info.csv")) as runtime_info:
-            df = pd.read_csv(runtime_info)
-            return {
-                "x_axis": df.iloc[:, 0].to_list(),
-                "cpu": df.iloc[:, 1].to_list(),
-                "memory": df.iloc[:, 2].to_list(),
-            }
-    except (FileNotFoundError, OSError):
+        path = os.path.join(target.work_dir, current_path, "runtime_info.csv")
+        return await run_in_threadpool(runtime_info, path)
+    except (OSError, EmptyDataError):
         return ""
 
 
@@ -709,7 +654,8 @@ async def get_current_profile(run: Optional[str] = None):
     if target is None:
         return ""
     try:
-        return build_profile_result(glob.glob(os.path.join(target.work_dir, current_path, "*-profile.csv")))
+        paths = await run_in_threadpool(glob.glob, os.path.join(target.work_dir, current_path, "*-profile.csv"))
+        return await run_in_threadpool(build_profile_result, paths)
     except FileNotFoundError:
         return ""
 
@@ -717,8 +663,12 @@ async def get_current_profile(run: Optional[str] = None):
 @app.post("/upload/")
 async def upload_file(file: UploadFile = File(...)):
     try:
-        upload_id = await run_in_threadpool(save_upload, workspace_path, file.file)
+        if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Upload exceeds size limit")
+        upload_id = await run_in_threadpool(save_upload, workspace_path, file.file, MAX_UPLOAD_BYTES)
         return JSONResponse(status_code=200, content={"message": "Upload succeeded!", "upload_id": upload_id})
+    except OverflowError as error:
+        raise HTTPException(status_code=413, detail="Upload exceeds size limit") from error
     except OSError as error:
         raise HTTPException(status_code=500, detail="Could not store upload") from error
 

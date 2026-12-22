@@ -8,6 +8,7 @@ AGENTS.md
 .idea
 .vscode
 NEXT_SESSION_HANDOFF.md
+OPTIMIZATION_ISSUES.md
 .local
 .env.local
 .env.*.local

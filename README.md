@@ -15,14 +15,7 @@ Run these commands from the repository root. The Web UI listens at `http://127.0
 
 Download the ZIP archives before stopping the demo with `docker stop isovista-demo`. Docker removes the demo container and its local results after it stops.
 
-The published upstream image is available as `ghcr.io/hengxin/isovista:main`. To run the locally built image on a remote host, set `VITE_BACKEND_URL` to an address the browser can reach.
-
-```bash
-docker run --name IsoVista \
-  -e VITE_BACKEND_URL=http://<server-address>:8000/ \
-  -p 8080:8080 -p 8000:8000 --rm -d \
-  isovista:local
-```
+The published upstream image is `ghcr.io/hengxin/isovista:main`. Use the local build above for this checkout. The demo has no authentication. Keep both ports bound to loopback. For a shared deployment, put an authenticated reverse proxy in front of both services and limit request size and storage. Set `VITE_BACKEND_URL` to the browser-facing API URL and `ISOVISTA_WEB_ORIGINS` to a comma-separated list of allowed UI origins. The default allows loopback origins. The application checks a 64 MiB file limit after multipart parsing. Use `ISOVISTA_MAX_UPLOAD_BYTES` to adjust it.
 
 JDBC collectors create one private table per collection in the `dbtest` database or schema and remove that table when the run ends.
 
@@ -34,7 +27,7 @@ JDBC collectors create one private table per collection in the `dbtest` database
 - Compare [SmallBank balance reads across a transfer](docs/guides/smallbank-balance.md) on H2 and PostgreSQL.
 - Check whether the [RUBiS auction summary and bid history](docs/guides/rubis-bid.md) agree across a new bid.
 - Find a [timeline post invisible in both committed states](docs/guides/twitter-timeline.md) after a concurrent unfollow and post.
-- Compare [hospital shift write skew](docs/guides/doctor-duty.md) across H2, PostgreSQL, MySQL and MariaDB. Trace [transaction retries on CockroachDB](docs/guides/doctor-duty.md#cockroachdb) and compare [TiDB transaction modes](docs/guides/doctor-duty.md#tidb).
+- Compare [hospital shift write skew](docs/guides/doctor-duty.md) across H2, PostgreSQL, MySQL and MariaDB. Trace [transaction retries on CockroachDB](docs/guides/doctor-duty.md#cockroachdb) and compare [TiDB transaction modes](docs/guides/doctor-duty.md#tidb). The duty experiments also cover YugabyteDB, OceanBase, MongoDB, Dgraph, DB9 and YDB through product-specific scripts.
 - Select supported combinations of C4, PolySI, VeriStrong, Viper and Elle. Each implementation has [specific models, isolation levels and runtime requirements](ROADMAP.md#21-配置键).
 - Inspect counterexamples and performance profiles, download original artifacts, compare SI checkers under Docker limits, or reduce PolySI counterexamples offline.
 

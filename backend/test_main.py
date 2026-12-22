@@ -347,6 +347,14 @@ class BackendMainTest(unittest.TestCase):
             finally:
                 self.main.active_runs.clear()
 
+    def test_upload_limit_removes_partial_file(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.main, "workspace_path", folder), \
+                mock.patch.object(self.main, "MAX_UPLOAD_BYTES", 3):
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(self.main.upload_file(UploadFile(io.BytesIO(b"abcd"), filename="history.txt")))
+            self.assertEqual(413, ctx.exception.status_code)
+            self.assertEqual([], list((Path(folder) / "uploads").iterdir()))
+
     def test_upload_ids_pin_distinct_inputs_at_execution(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -432,6 +440,23 @@ class BackendMainTest(unittest.TestCase):
         self.assertNotIn("db.password=", archived)
         for secret in ("userinfo-secret", "query-secret", "pwd-secret", "token-secret", "property-secret"):
             self.assertNotIn(secret, archived)
+
+    def test_shared_index_snapshot_is_fresh_and_excludes_active_runs(self):
+        from backend import result_store
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ready = self.write_run(root)
+            self.write_run(root, "run_2")
+            bugs, runs = result_store.BugStore(folder), result_store.RunStore(folder)
+            with mock.patch.object(result_store, "load_run_metadata", wraps=result_store.load_run_metadata) as load:
+                result_store.refresh_indexes(bugs, runs, {"run_2"})
+                self.assertEqual(1, load.call_count)
+            self.assertEqual(1, runs.run_count)
+            self.assertEqual(1, bugs.bug_count)
+            (ready / "metadata.json").unlink()
+            result_store.refresh_indexes(bugs, runs, {"run_2"})
+            self.assertEqual(0, runs.run_count)
+            self.assertEqual(0, bugs.bug_count)
 
     def test_invalid_metadata_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

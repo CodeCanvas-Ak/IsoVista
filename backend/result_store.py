@@ -104,6 +104,25 @@ def load_bug_metadata(bug_dir):
     return metadata if isinstance(metadata, dict) else {}
 
 
+def scan_metadata(directory, exclude):
+    """Share one metadata snapshot between the two indexes for this refresh only."""
+    for name in os.listdir(directory):
+        if name.startswith("run_") and name not in exclude:
+            metadata = load_run_metadata(os.path.join(directory, name, "metadata.json"))
+            if metadata is not None:
+                yield name, metadata
+
+
+def refresh_indexes(bugs, runs, exclude=()):
+    if bugs.directory != runs.directory:
+        bugs.scan(exclude)
+        runs.scan(exclude)
+        return
+    snapshot = list(scan_metadata(runs.directory, exclude))
+    bugs.scan(snapshot=snapshot)
+    runs.scan(snapshot=snapshot)
+
+
 class BugStore:
     def __init__(self, directory):
         if not os.path.exists(directory):
@@ -114,19 +133,16 @@ class BugStore:
         self.bug_map = {}
         self.bug_uid_map = {}
 
-    def scan(self, exclude=()):
+    def scan(self, exclude=(), *, snapshot=None):
         bug_list = []
         bug_count = 0
         hist_count = 0
-        for run_dir in os.listdir(self.directory):
-            if not run_dir.startswith("run_") or run_dir in exclude:
-                continue
+        if snapshot is None:
+            snapshot = scan_metadata(self.directory, exclude)
+        for run_dir, run_meta in snapshot:
             metadata_path = os.path.join(self.directory, run_dir, "metadata.json")
             config_path = os.path.join(self.directory, run_dir, "config.properties")
             log_path = os.path.join(self.directory, run_dir, "output.log")
-            run_meta = load_run_metadata(metadata_path)
-            if run_meta is None:
-                continue
             bug_count += run_meta["bug_count"]
             hist_count += run_meta["history_count"]
             for bug_dir in os.listdir(os.path.join(self.directory, run_dir)):
@@ -206,15 +222,11 @@ class RunStore:
         self.run_map = {}
         self.run_uid_map = {}
 
-    def scan(self, exclude=()):
+    def scan(self, exclude=(), *, snapshot=None):
         run_list = []
-        for run_dir in os.listdir(self.directory):
-            if not run_dir.startswith("run_") or run_dir in exclude:
-                continue
-            metadata_path = os.path.join(self.directory, run_dir, "metadata.json")
-            run_meta = load_run_metadata(metadata_path)
-            if run_meta is None:
-                continue
+        if snapshot is None:
+            snapshot = scan_metadata(self.directory, exclude)
+        for run_dir, run_meta in snapshot:
             run_list.append(Run(0, run_meta["db_type"], run_meta["db_isolation"],
                                 run_meta["checker_isolation"], run_meta["timestamp"],
                                 run_meta["history_count"], run_meta["bug_count"],

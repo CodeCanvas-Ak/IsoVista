@@ -2,7 +2,6 @@
 
 import hashlib
 import re
-import shutil
 import uuid
 from pathlib import Path
 
@@ -67,7 +66,7 @@ def packaged_history(path, extension):
     return candidate
 
 
-def save_upload(workspace, stream):
+def save_upload(workspace, stream, limit):
     upload_dir = Path(workspace) / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     upload_id = uuid.uuid4().hex
@@ -75,7 +74,12 @@ def save_upload(workspace, stream):
     output = destination.open("xb")
     try:
         with output:
-            shutil.copyfileobj(stream, output)
+            total = 0
+            while chunk := stream.read(1024 * 1024):
+                total += len(chunk)
+                if total > limit:
+                    raise OverflowError("Upload exceeds size limit")
+                output.write(chunk)
     except Exception:
         destination.unlink(missing_ok=True)
         raise
