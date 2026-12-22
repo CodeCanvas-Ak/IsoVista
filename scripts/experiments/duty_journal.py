@@ -122,13 +122,18 @@ def check(output, source, image, archived, product, program, describe):
     lines = [f"# Doctor duty on {product}", "", version, "", *describe(controls), "",
              "| Plan | A sees | B sees | A outcome | B outcome | Final | PolySI | PolySER | Matched |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
-    for name, (case, isolation, _, diff) in cases.items():
+    for name, (case, isolation, history, diff) in cases.items():
         path = source / name / "history.json"
         actual, expected = check_history(output, archived, name, image, path, diff)
         matched = actual == expected
+        details = {}
+        if "attempts" in diff:
+            failures = [e for e in history["events"] if e.get("attempt", 0) and
+                        e["attempt"] < diff["attempts"][e["event"][0].upper()] and "outcome" in e]
+            details = dict(schedule_complete=not failures, failures=failures)
         rows.append(dict(case=name, database=product, version=version, driver=meta["driver"], isolation=isolation,
                          plan_sha256=sha256(source / (case + ".json")), history_sha256=sha256(path),
-                         **diff, expected=expected, actual=actual, matched=matched))
+                         **diff, **details, expected=expected, actual=actual, matched=matched))
         lines.append(f"| [{name}](checks/{name}/run/duty_diff.json) | {diff['seen_by_a']} | {diff['seen_by_b']} | "
                      f"{diff['outcomes']['A']} | {diff['outcomes']['B']} | {diff['final_on_duty']} | "
                      f"{actual['PolySI']} | {actual['PolySER']} | {matched} |")

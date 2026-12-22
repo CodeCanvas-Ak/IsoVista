@@ -26,6 +26,7 @@ public final class DutyHistory extends PredicateHistory<DutyHistory.Event> {
     public static final String ROLLBACK = "rolled_back";
     public static final String DEADLOCK = "deadlock";
     public static final String ABORT = "serialization_failure";
+    public static final String YDB_ABORT = "ydb_aborted";
 
     @Value
     @AllArgsConstructor(onConstructor_ = @ConstructorProperties({"schedule", "doctors"}))

@@ -12,6 +12,7 @@ final class DutyAttempts {
     private final DutyHistory history;
     private final List<Integer> active;
     private int next = 1;
+    private String abortKind;
 
     private DutyAttempts(DutyHistory history) {
         this.history = history;
@@ -66,9 +67,17 @@ final class DutyAttempts {
             if (next >= history.events.size() - 1) return false;
             Event e = history.events.get(next++);
             Event expected;
-            if (ABORT.equals(e.outcome)) {
+            if (ABORT.equals(e.outcome) || YDB_ABORT.equals(e.outcome)) {
                 if (name.endsWith("_end") && remaining == 0) return false;
-                expected = Event.end(name, ABORT, "40001");
+                if (abortKind != null && !abortKind.equals(e.outcome)) return false;
+                abortKind = e.outcome;
+                if (YDB_ABORT.equals(abortKind)) {
+                    // Native ABORTED only. UNDETERMINED (400170) cannot authorize another attempt.
+                    expected = Event.end(name, YDB_ABORT, null);
+                    expected.errorCode = 400040;
+                } else {
+                    expected = Event.end(name, ABORT, "40001");
+                }
                 aborted = true;
             } else if (name.endsWith("_update")) {
                 expected = Event.update(name, id, 1);

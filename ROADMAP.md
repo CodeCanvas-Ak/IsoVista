@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-20 · 基于 `d6bfb38` 和 M7 改动核对 DB9 云端采集、隔离降级、同键冲突、离线复查及 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
+> 2026-12-22 · 基于 `2d901e5` 和 M7 改动核对 YDB 原生采集、冲突重试、离线复查及 SI、SER 判定。核对范围见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)提供具体操作，[实施路线图](docs/plans/11-roadmap.md)维护未来顺序。
 
 ## 1. 代码地图
 
@@ -68,6 +68,8 @@ CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后
 [TiDB 双模式](docs/guides/doctor-duty.md#tidb)仅支持显式医生值班计划和 JDBC 4。复用 Connector/J，建表前核对产品，在两会话设置并回读事务模式、隔离及重试上限 0。历史沿用 v1。独立同键冲突对照走 MySQL 客户端，不进入检查历史。FastAPI 与 Vue 输入保持不变。
 
 [Dgraph 值班](docs/guides/doctor-duty.md#dgraph) 由 Python 调用 DQL HTTP 接口，在独立容器内执行五份值班计划。用 UID 标识医生，核对 active 写入、完整名单、开始和提交时间戳。复查时按原响应重放客户端请求，并将 v1 历史交给 Java。与默认导入的 Dgraph 历史分开，无 JDBC 或 Web 新入口。
+
+[YDB 值班](docs/guides/doctor-duty.md#ydb) 用 Python Query Service 的三个独立会话采集。v2 的 `ydb_aborted` 只接受原生 `errorCode=400040`，不填 SQLSTATE。实测脚本同时要求锁失效问题码 2001。未知结果 400170 不重试。沿用 Java 离线检查，无 FastAPI 或 Vue 新入口。
 
 [DB9 云端值班](docs/guides/doctor-duty.md#db9) 用 psycopg 和校验主机名的 TLS 连接专用云库。三条会话核对产品及会话身份。写者回读实际隔离和事务号，第三条连接核对最终状态。按[请求日志](scripts/experiments/duty_journal.py)重建 v1 历史，交给 Java 离线检查。仅实验脚本读取环境变量，不新增 JDBC 配置、FastAPI 或 Vue 入口。
 
@@ -160,6 +162,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 **Dgraph 复制组**　按[指南](docs/guides/doctor-duty.md#dgraph)准备镜像，运行 `python scripts/experiments/dgraph_duty.py --output result/shift-dg`。另用 `--multi-group` 和新目录验证主副本失效与提交断连。两种模式均支持停库复查和离线重建。
 
+**YDB 单节点**　按[指南](docs/guides/doctor-duty.md#ydb)准备环境，运行 `python scripts/experiments/ydb_duty.py --live --output result/shift-ydb`。复查与重建不需安装 YDB SDK。
+
 **DB9 云端**　按[指南](docs/guides/doctor-duty.md#db9)准备独立实例、连接环境变量及镜像。运行 `python scripts/experiments/db9_duty.py --live --output result/shift-db9`。复查和重建只需原始归档，无需云端凭据。
 
 **MongoDB 三节点**　按[指南](docs/guides/doctor-duty.md#mongodb)准备镜像，运行 `python scripts/experiments/mongo_duty.py --output result/shift-mongo`。支持停库复查和离线重建。
@@ -182,6 +186,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 | 范围 | 证据与限制 |
 | --- | --- |
+| M7 YDB，2026-12-22 | 本地 Docker 26.2.1.14，Python SDK 3.39.1。SerializableReadWrite 五份历史，PolySI、PolySER 全接受。三次提交中止后整笔重试，两份串行对照一次成功。实测快照写入被拒、同键更新冲突、独立读回、删表与容器回收。两次采集、停库复查与离线重建结果一致。多节点故障转移未验证 |
 | M7 DB9，2026-12-20 | 云端 db9-server 0.1.0（ed96ba8，TiKV），psycopg 3.3.10，TLS 1.3。RC、RR 共 10 份历史，PolySI 接受 10 条，PolySER 拒绝 5 条，3 次空班。实测 SERIALIZABLE 降级警告及 RR 回读，同键更新提交时报 40001，整笔重试及清理成功。两轮采集、离线复查与重建结果一致。云基础设施故障未验证 |
 | M7 Dgraph 双组，2026-12-20 | v24.1.4 同机一个 Zero、两组三副本。实测主副本被强停后重新选主，旧主停机时跨组提交，恢复后六个端点均读到 77。代理收到提交确认后关闭客户端 TCP 连接，客户端记为 unknown，独立读取 88 后再写 99 并清理。两次采集、离线复查、重建、单组旧档的五条历史及判定一致。未验证跨主机分区、Zero 失效和请求送达前断连 |
 | M7 Dgraph，2026-12-17 | Docker v24.1.4，同机一个 Zero、三个 Alpha，Python DQL HTTP 客户端。五条值班历史，PolySI 全接受，PolySER 拒绝三条，两次空班。同键冲突后整笔重读并提交。跟随副本停机时写入，重启后三个端点均读到新值。重采、复查及离线重建结果一致。脚本 61 项通过 |
@@ -223,4 +228,4 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 4. 执行路线
 
-下一步按 [M7](docs/plans/11-roadmap.md#m7) 继续补充数据库实测，当前覆盖 11 种独立产品，已包含云 NewSQL 和 NoSQL。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。
+[M7](docs/plans/11-roadmap.md#m7) 已覆盖 12 种独立产品，包含云 NewSQL 和 NoSQL，达到 C4 数量和类别要求。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

@@ -238,6 +238,25 @@ python scripts/experiments/db9_duty.py --report-only result/shift-db9 --output r
 
 With db9-server 0.1.0 (ed96ba8), only staggered differed between the two levels. At RC, B saw nobody left and rolled back. At RR, B still saw doctor 1 and committed. A rejected serial interpretation of an RR history does not establish an RR violation. These observations do not test cloud infrastructure failover.
 
+<a id="ydb"></a>
+## Check native YDB retries
+
+The [YDB runner](../../scripts/experiments/ydb_duty.py) starts a [local YDB](https://ydb.tech/docs/en/quickstart) 26.2.1.14 container pinned by digest. It needs 3 GiB of container memory, a local Docker daemon and a free loopback port assigned by Docker. Run each command with a fresh output directory.
+
+```sh
+docker build -t isovista:duty .
+python -m pip install 'ydb==3.39.1'
+python scripts/experiments/ydb_duty.py --live --output result/shift-ydb
+python scripts/experiments/ydb_duty.py --recheck result/shift-ydb --output result/shift-ydb-check
+python scripts/experiments/ydb_duty.py --report-only result/shift-ydb --output result/shift-ydb-report
+```
+
+Three native Query Service sessions share a private table. The [client](../../scripts/experiments/ydb_session.py) records a fingerprint of each session and explicit transaction. The observer verifies returned rows, the final shift and table removal. Inspect `calls.jsonl` for the requests and responses and `controls.json` for two controls. This build rejected SnapshotReadWrite at BEGIN (400010). Under SerializableReadWrite a stale update aborted after another writer committed 2. The retry read 2 and committed 3.
+
+In skew, spare and staggered, B's first commit returned [ABORTED](https://ydb.tech/docs/en/reference/ydb-sdk/ydb-status-codes) (400040) with lock invalidation issue 2001. Only this confirmed response permits one full retry here. A missing acknowledgement, UNDETERMINED (400170) or a deviation from the pinned schedule stops collection. The v2 [example](../../benchmarks/regression/duty-ydb-retry/history.json) records `ydb_aborted` and the native error code without a SQLSTATE.
+
+Read `failures` and `schedule_complete` in `results.json` before comparing the terminal attempts. After retrying, B rolled back for the two-doctor cases and committed with doctor 3 still on duty for spare. Both serial controls completed without retries. Both offline modes replay the journal without the YDB SDK. Only recheck needs the CLI image. This experiment covers a single local server. Distributed failover remains unverified.
+
 ## CLI and evidence
 
 Use JDK 11 with Maven and the native solver available.
@@ -252,7 +271,7 @@ java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchm
 
 The [plan](../../src/main/java/generator/literature/DutyPlan.java) uses `doctor-duty/v1`, `input.doctors` of 2 or 3 and `input.schedule` of `concurrent`, `staggered` or `serial`. The project's `db.isolation=TRANSACTION_SERIALIZATION` maps to JDBC level 8. The [collector](../../src/main/java/collector/DutyCollector.java) supports H2, POSTGRES-SAVE, MYSQL, MARIA, COCKROACHDB, YUGABYTEDB, OCEANBASE and both TiDB strategies and requires tracing. Use `--collect-only` to defer checks. Point `history.path` in a copy of the [offline configuration](../../benchmarks/doctor-duty/offline.properties) at a captured `history.json`.
 
-1. Inspect `capture.json` for SQL, actual isolation, outcomes and the final shift. The [history](../../src/main/java/history/DutyHistory.java) and `trace.jsonl` include both actors. A zero count triggers `rolled_back`. For v1 histories, a confirmed serialization error at commit with SQLSTATE 40001 under JDBC SERIALIZABLE is recorded as `serialization_failure`. InnoDB count deadlocks use the separate `deadlock` outcome described above. CockroachDB and YugabyteDB use v2 retries.
+1. Inspect `capture.json` for SQL, actual isolation, outcomes and the final shift. The [history](../../src/main/java/history/DutyHistory.java) and `trace.jsonl` include both actors. A zero count triggers `rolled_back`. For v1 histories, a confirmed serialization error at commit with SQLSTATE 40001 under JDBC SERIALIZABLE is recorded as `serialization_failure`. InnoDB count deadlocks use the separate `deadlock` outcome described above. CockroachDB, YugabyteDB and YDB use v2 retries.
 2. `duty_diff.json` records the initial and final rosters, both reads, outcomes and `covered`. Incomplete observations, ambiguous outcomes or inconsistent rosters skip both checks.
 3. The [projection](../../src/main/java/checker/PolySI/DutyProjection.java) uses one register per doctor. A successful conditional update reads version 0 and writes 1. The count determines the other doctors' versions because the roster is closed, every doctor starts on duty and only these two updates can occur. Only committed transactions enter `duty_versions.txt`. On rejection inspect `bug_0/conflict.dot` for RW edges on doctors 1 and 2.
 

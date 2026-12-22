@@ -114,6 +114,38 @@ class DutyTest {
     }
 
     @Test
+    void nativeYdbAbortRequiresAnUnambiguousStatusAndFreshRead() throws Exception {
+        var h = fixture("ydb-retry");
+        assertNull(h.incompleteReason());
+        assertEquals(List.of(), h.difference().get("seen_by_b"));
+        assertEquals(List.of(2), h.difference().get("final_on_duty"));
+        var failed = h.events.get(6);
+        failed.errorCode = 400170;
+        skipped(h);
+        failed.errorCode = null;
+        skipped(h);
+        failed.errorCode = 400040;
+        failed.sqlState = "40001";
+        skipped(h);
+        h = fixture("ydb-retry");
+        h.step("b_count").onDuty = List.of(1);
+        h.step("b_count").count = 1;
+        skipped(h);
+        h = fixture("ydb-retry");
+        var mixed = DutyHistory.Event.end("b_update", DutyHistory.ABORT, "40001");
+        mixed.attempt = 2;
+        for (var event : h.events) {
+            if (Integer.valueOf(2).equals(event.attempt)) event.attempt = 3;
+        }
+        h.events.add(7, mixed);
+        skipped(h);
+        mixed.outcome = DutyHistory.YDB_ABORT;
+        mixed.sqlState = null;
+        mixed.errorCode = 400040;
+        assertNull(h.incompleteReason());
+    }
+
+    @Test
     void failedYsqlCountIsDistinctFromZeroOnRetry() throws Exception {
         var h = fixture("read-retry");
         assertNull(h.incompleteReason());

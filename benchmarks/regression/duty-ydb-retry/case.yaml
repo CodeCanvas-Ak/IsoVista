@@ -1,0 +1,18 @@
+schema_version: 1
+id: duty-ydb-retry
+kind: regression
+model: doctor-duty
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/doctor-duty/skew.json
+  description: YDB aborts the second commit. A fresh attempt reads an empty shift and rolls back.
+anomalies: []
+assumptions: [fixed-shift, complete-roster, disjoint-updates, committed-only]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: accept
