@@ -1,12 +1,11 @@
 """Compare doctor duty on TiDB with optimistic and pessimistic transactions."""
-import argparse
+from duty_run import prepare
 import re
 import shutil
 import subprocess
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
 
 from doctor_duty import PLANS, check
 from predicate import cleanup_check, ROOT, LEVELS, docker_json, java, read, sha256, write_json
@@ -124,18 +123,8 @@ def validate_control(name, control):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="isovista:tidb")
-    parser.add_argument("--output", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--recheck", type=Path)
-    mode.add_argument("--report-only", type=Path)
-    args = parser.parse_args()
-    output = args.output.resolve()
-    output.mkdir(parents=True)
-    source = (args.recheck or args.report_only or output).resolve()
+    args, output, source, image = prepare(__file__, __doc__, "isovista:tidb")
     modes = ("optimistic", "pessimistic")
-    image = None if args.report_only else docker_json("image", "inspect", args.image)[0]["Id"]
     if not args.recheck and not args.report_only:
         images = {k: docker_json("image", "inspect", tag)[0]["Id"] for k, tag in IMAGES.items()}
         images["cli"] = image

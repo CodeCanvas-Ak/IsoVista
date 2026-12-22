@@ -1,5 +1,5 @@
 """Exercise snapshot transactions across a MongoDB replica-set election, then check committed histories."""
-import argparse
+from duty_run import prepare
 import json
 import shutil
 import subprocess
@@ -173,17 +173,7 @@ def check(output, source, image, archived=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="isovista:mongo")
-    parser.add_argument("--output", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--recheck", type=Path)
-    mode.add_argument("--report-only", type=Path)
-    args = parser.parse_args()
-    output = args.output.resolve()
-    output.mkdir(parents=True)
-    source = (args.recheck or args.report_only or output).resolve()
-    image = None if args.report_only else docker_json("image", "inspect", args.image)[0]["Id"]
+    args, output, source, image = prepare(__file__, __doc__, "isovista:mongo")
     if source == output:
         collect(output, image)
     return check(output, source, image, source if args.report_only else None)

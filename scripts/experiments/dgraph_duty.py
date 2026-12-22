@@ -1,9 +1,8 @@
 """Capture Dgraph DQL transactions and check their committed doctor-duty histories."""
-import argparse
+from duty_run import prepare
 import json
 import platform
 import shutil
-from pathlib import Path
 
 from dgraph_cluster import ALPHAS, LOCAL, SERVER, VERSION, cluster, create_schema, docker, membership, topology
 from dgraph_faults import collect_faults, replay_faults
@@ -234,20 +233,8 @@ def check(output, source, image, archived=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="isovista:dgraph")
-    parser.add_argument("--output", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--multi-group", action="store_true", help="Run two groups, crash a leader and lose a commit reply")
-    mode.add_argument("--recheck", type=Path)
-    mode.add_argument("--report-only", type=Path)
-    args = parser.parse_args()
-    archive = args.recheck or args.report_only
-    source = archive.resolve(strict=True) if archive else args.output.resolve()
-    output = args.output.resolve()
-    output.mkdir(parents=True)
-    image = None if args.report_only else docker_json("image", "inspect", args.image)[0]["Id"]
-    if not archive:
+    args, output, source, image = prepare(__file__, __doc__, "isovista:dgraph", multi=True)
+    if source == output:
         collect(output, image, args.multi_group)
     return check(output, source, image, source if args.report_only else None)
 

@@ -1,5 +1,5 @@
 """Record native driver calls, replay them without a database, and check duty histories."""
-import argparse
+from duty_run import prepare
 import json
 import os
 import re
@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from doctor_duty import PLANS, check_history
-from predicate import ROOT, docker_json, read, sha256, write_json
+from predicate import ROOT, read, sha256, write_json
 
 
 def same(actual, expected, message):
@@ -144,19 +144,7 @@ def check(output, source, image, archived, product, program, describe):
 
 
 def run(description, product, connect, program, describe):
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--image", default="isovista:duty")
-    parser.add_argument("--output", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--live", action="store_true", help="Collect on the specified disposable database")
-    mode.add_argument("--recheck", type=Path, help="Run the checkers on a frozen capture without the database")
-    mode.add_argument("--report-only", type=Path, help="Audit a full archive and rebuild without Docker")
-    args = parser.parse_args()
-    archive = args.recheck or args.report_only
-    output = args.output.resolve()
-    source = archive.resolve(strict=True) if archive else output
-    output.mkdir(parents=True)
-    image = None if args.report_only else docker_json("image", "inspect", args.image)[0]["Id"]
+    args, output, source, image = prepare(program.__code__.co_filename, description, "isovista:duty", journal=True)
     if args.live:
         collect(output, image, product, connect, program)
     passed = check(output, source, image, source if args.report_only else None, product, program, describe)

@@ -1,12 +1,11 @@
 """Capture doctor duty on a disposable three-node CockroachDB cluster and verify it offline."""
-import argparse
+from duty_run import prepare
 import json
 import shutil
 import subprocess
 import time
 import uuid
 from contextlib import contextmanager, ExitStack
-from pathlib import Path
 
 from doctor_duty import CHECKERS, PLANS, STEPS, serializable, validate_rows, validate_versions
 from predicate import cleanup_check, ROOT, LEVELS, docker_json, java, read, run_checks, sha256, validate_schedule, write_json
@@ -223,22 +222,12 @@ def check(output, source, image, archived=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="isovista:crdb")
-    parser.add_argument("--output", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--recheck", type=Path)
-    mode.add_argument("--report-only", type=Path)
-    args = parser.parse_args()
-    output = args.output.resolve()
-    output.mkdir(parents=True)
+    args, output, source, image = prepare(__file__, __doc__, "isovista:crdb")
     if args.report_only:
-        archive = args.report_only.resolve()
-        return check(output, archive, None, archived=archive)
-    image = docker_json("image", "inspect", args.image)[0]["Id"]
+        return check(output, source, None, archived=source)
     if args.recheck:
         write_json(output / "images.json", {"cli": image, "recheck": True})
-        return check(output, args.recheck.resolve(), image)
+        return check(output, source, image)
     capture(output, image, docker_json("image", "inspect", SERVER)[0]["Id"])
     return check(output, output, image)
 

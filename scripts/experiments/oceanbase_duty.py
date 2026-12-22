@@ -1,12 +1,11 @@
 """Collect doctor duty and same-key write conflicts on one OceanBase CE MySQL tenant."""
-import argparse
+from duty_run import prepare
 import re
 import shutil
 import subprocess
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
 
 from doctor_duty import CASES, PLANS, check
 from predicate import LEVELS, ROOT, cleanup_check, docker_json, java, read, sha256, write_json
@@ -115,17 +114,7 @@ def collect(output, image):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="isovista:ob")
-    parser.add_argument("--output", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--recheck", type=Path)
-    mode.add_argument("--report-only", type=Path)
-    args = parser.parse_args()
-    output = args.output.resolve()
-    output.mkdir(parents=True)
-    source = (args.recheck or args.report_only or output).resolve()
-    image = None if args.report_only else docker_json("image", "inspect", args.image)[0]["Id"]
+    args, output, source, image = prepare(__file__, __doc__, "isovista:ob")
     if source == output:
         collect(output, image)
     controls = read(source / "controls.json")

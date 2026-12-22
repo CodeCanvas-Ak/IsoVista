@@ -1,11 +1,10 @@
 """Audit YSQL effective isolation and doctor duty on a disposable YugabyteDB node."""
-import argparse
+from duty_run import prepare
 import re
 import shutil
 import subprocess
 import time
 from contextlib import contextmanager
-from pathlib import Path
 
 from doctor_duty import CASES, PLANS, CHECKERS, serializable, validate_versions
 from cockroach_duty import replay, validate_journal
@@ -170,17 +169,7 @@ def check(output, source, image, archived=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="isovista:yb")
-    parser.add_argument("--output", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--recheck", type=Path)
-    mode.add_argument("--report-only", type=Path)
-    args = parser.parse_args()
-    output = args.output.resolve()
-    output.mkdir(parents=True)
-    source = (args.recheck or args.report_only or output).resolve()
-    image = None if args.report_only else docker_json("image", "inspect", args.image)[0]["Id"]
+    args, output, source, image = prepare(__file__, __doc__, "isovista:yb")
     if not args.report_only and not args.recheck:
         capture(output, image, docker_json("image", "inspect", SERVER)[0]["Id"])
     validate_controls(source)

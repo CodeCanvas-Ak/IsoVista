@@ -2,6 +2,10 @@
 
 Two doctors each change their own status to reserve. Both check the same shift, each sees the other doctor on duty, and both commit. A new connection sees an empty shift. How can two successful checks leave nobody on duty?
 
+## Replay environment
+
+The CockroachDB, TiDB, YugabyteDB, OceanBase, MongoDB, Dgraph, DB9 and YDB commands record the local Docker image ID and script hashes in `environment.json`. Use a fresh output directory outside the source archive. A recheck stops when the entry point, recorded scripts or checker image differ. For an intentional comparison, add `--allow-version-change` to `--recheck`. The output records the differences. Older captures with matching image IDs can still run and record `scripts_unknown`. A report-only run reads archived results without Docker and makes no claim about reproducing the checker environment.
+
 ## Source and scope
 
 Cahill, Röhm and Fekete, [Serializable Isolation for Snapshot Databases, SIGMOD 2008, Example 1 and Figure 1](https://courses.cs.washington.edu/courses/cse444/10sp/544M/READING-LIST/fekete-sigmod2008.pdf#page=2), describe the constraint and transaction. Each doctor first conditionally updates their own row from on duty to reserve. The transaction counts distinct doctors still on duty for the same shift. Zero causes a rollback, otherwise it attempts to commit.

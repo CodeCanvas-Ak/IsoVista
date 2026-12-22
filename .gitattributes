@@ -1,3 +1,5 @@
+benchmarks/regression/**/history.txt text eol=lf
+scripts/experiments/*.sh text eol=lf
 examples/plans/*.json text eol=lf
 benchmarks/workloads/*/plan.json text eol=lf
 benchmarks/range/**/*.json text eol=lf
