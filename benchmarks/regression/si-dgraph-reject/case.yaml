@@ -13,6 +13,7 @@ checks:
   - checker: PolySI
     isolation: SNAPSHOT_ISOLATION
     verdict: reject
+    requires: [native-monosat]
   - checker: Viper
     isolation: VIPER_SNAPSHOT_ISOLATION
     verdict: reject

@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RegressionSuiteTest {
 
+    @org.junit.jupiter.api.Tag("native")
     @Test
     void defaultSuiteMatchesDeclaredVerdicts() {
         var root = Paths.get("benchmarks", "regression");
@@ -44,6 +45,11 @@ class RegressionSuiteTest {
                 assertFalse(regressionCase.getId().isBlank(), "case id is required");
                 assertTrue(Files.isRegularFile(caseDirectory.resolve(regressionCase.getHistory())),
                         regressionCase.getId() + " points to a missing history");
+                for (var check : regressionCase.getChecks()) {
+                    if (java.util.Set.of("PolySI", "PolySER", "SMT_SI", "SMT_SER").contains(check.getChecker())) {
+                        assertTrue(check.requiresOrEmpty().contains("native-monosat"), manifest.toString());
+                    }
+                }
                 assertFalse(regressionCase.getChecks().isEmpty(), regressionCase.getId() + " has no checks");
                 assertTrue(regressionCase.anomaliesOrEmpty().stream().anyMatch(anomaly -> true)
                                 == regressionCase.getChecks().stream()

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /** Each verifier gets a fresh history. Calls to txn preserve session order even for nonmonotonic IDs. */
+@org.junit.jupiter.api.Tag("native")
 abstract class VerifierCases {
     abstract boolean audit(History<String, Integer> history);
 

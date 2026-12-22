@@ -16,3 +16,4 @@ checks:
   - checker: PolySI
     isolation: SNAPSHOT_ISOLATION
     verdict: reject
+    requires: [native-monosat]

@@ -13,6 +13,8 @@ checks:
   - checker: PolySI
     isolation: SNAPSHOT_ISOLATION
     verdict: accept
+    requires: [native-monosat]
   - checker: PolySER
     isolation: POLYSI_SERIALIZABLE
     verdict: reject
+    requires: [native-monosat]

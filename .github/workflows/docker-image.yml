@@ -45,6 +45,25 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
+  fixed-regression:
+    needs: build-and-push-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      packages: read
+    steps:
+      - uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require every declared verdict in the exact runtime image
+        env:
+          IMAGE_DIGEST: ${{ needs.build-and-push-image.outputs.digest }}
+        run: |
+          docker run --rm "${REGISTRY}/${IMAGE_NAME,,}@${IMAGE_DIGEST}" \
+            java -cp DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict
+
   web-smoke:
     needs: build-and-push-image
     runs-on: ubuntu-latest
