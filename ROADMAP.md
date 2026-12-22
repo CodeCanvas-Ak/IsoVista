@@ -81,7 +81,7 @@ CockroachDB 的 `commits.jsonl` 在提交前强制写入意图，提交返回后
 
 [YugabyteDB 值班](docs/guides/doctor-duty.md#yugabytedb) 仅支持显式 CLI 计划和 JDBC 2、4。复用 pgJDBC，核对 YSQL 版本并在每次更新后、计数前比较会话与实际隔离，拒绝 RC 回退至 RR。复用 v2 重试及提交日志，无优先级覆盖。Web 输入保持不变。
 
-PolySI、PolySER 和 SMT 的读来源推断要求同键写值唯一。重复写值经公共校验返回 `error`，不计为隔离异常。SMT 先检查内部一致性，再调用原生求解，每次使用独立临时目录。未生成有效解释时保留拒绝判定和说明，不引用空 DOT。性能 CSV 的 time 按当前点的检查计时平均值记录，不再用阶段和截断。阶段数值取最后一次检查，缺失阶段在 CSV 中填 0，不能据此推断该阶段实际耗时。
+PolySI、PolySER 和 SMT 的读来源推断要求同键写值唯一。重复写值经公共校验返回 `error`，不计为隔离异常。该守卫同样保护原生 SMT：实测特定多笔重复写值触发原生 acyclic-minisat 的 `Assertion '0' failed`（SIGABRT）会终止整个 JVM。SMT 先检查内部一致性，再调用原生求解，每次使用独立临时目录。未生成有效解释时保留拒绝判定和说明，不引用空 DOT。性能 CSV 的 time 按当前点的检查计时平均值记录，不再用阶段和截断。阶段数值取最后一次检查，缺失阶段在 CSV 中填 0，不能据此推断该阶段实际耗时。
 
 ### 1.4 FastAPI 与 Vue 契约
 
@@ -189,6 +189,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-23 第二轮复审补充：修复 `duty_run.py` 旧档 `--recheck` 对原生驱动 journal 归档（`images.json` 只有 `checker_cli`/`source_cli`）误读 `capture.json`/`cli` 抛 `KeyError`，以及缺镜像元数据时误报 `image` 漂移的两处问题；为 `C4.checkCMTAP` 同键跳过补上跨越 JVM Long 缓存边界（127/128）的非 native 回归测试（改回 `==` 时该测试按预期失败）。本轮 Linux JDK 11 非 native 测试 123/123 零跳过、`mvn -B -DskipTests package` 通过；后端 31/31、实验脚本 78/78（Windows 与 Linux Python 3.10 均通过）。本轮未改 Java 主代码，native 34 项与固定 73 条由推送后的远端 CI 复核。
 
 2026-12-22 本轮治理在 Linux JDK 11 分层通过普通 122 项、native 34 项，其中固定历史另计 73 条检查，零跳过。打包 CLI 的 SMT_SI 和 SMT_SER 拒绝图均通过 Graphviz 解析。后端 31 项、实验脚本 75 项、前端单测 4 项、生产构建浏览器 2 项、Docker Web 4 项通过。八个单产品实验复查 61 份已归档结果。本轮未重采外部数据库，Windows 进程树停止未验证。
 
