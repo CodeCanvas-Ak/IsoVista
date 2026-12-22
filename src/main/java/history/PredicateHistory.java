@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import workload.PredicateType;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
@@ -28,20 +29,10 @@ public abstract class PredicateHistory<E> {
     public abstract String diffFile();
 
     public static boolean handles(String type) {
-        return DutyHistory.TYPE.equalsIgnoreCase(type) || TimelineHistory.TYPE.equalsIgnoreCase(type)
-                || AuctionHistory.TYPE.equalsIgnoreCase(type)
-                || BalanceHistory.TYPE.equalsIgnoreCase(type) || ScanHistory.TYPE.equalsIgnoreCase(type)
-                || RangeHistory.TYPE.equalsIgnoreCase(type) || StockLevelHistory.TYPE.equalsIgnoreCase(type);
+        return PredicateType.handles(type);
     }
 
     public static PredicateHistory<?> load(String type, Path path) throws IOException {
-        if (DutyHistory.TYPE.equals(type)) return DutyHistory.load(path);
-        if (TimelineHistory.TYPE.equals(type)) return TimelineHistory.load(path);
-        if (AuctionHistory.TYPE.equals(type)) return AuctionHistory.load(path);
-        if (BalanceHistory.TYPE.equals(type)) return BalanceHistory.load(path);
-        if (ScanHistory.TYPE.equals(type)) return ScanHistory.load(path);
-        if (RangeHistory.TYPE.equals(type)) return RangeHistory.load(path);
-        if (StockLevelHistory.TYPE.equals(type)) return StockLevelHistory.load(path);
-        throw new IOException("Unknown predicate history " + type);
+        return PredicateType.load(type, path);
     }
 }

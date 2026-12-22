@@ -10,7 +10,6 @@ import history.History;
 import history.Operation;
 import history.Transaction;
 import lombok.Getter;
-import lombok.Setter;
 import lombok.SneakyThrows;
 import org.apache.commons.lang3.tuple.Pair;
 import util.AnomalyInterpreter;
@@ -18,7 +17,6 @@ import util.Profiler;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
@@ -28,9 +26,7 @@ import java.util.function.Consumer;
 public class SERVerifier<KeyType, ValueType> {
     private final History<KeyType, ValueType> history;
 
-    @Getter
-    @Setter
-    private static boolean coalesceConstraints = true;
+    private static final boolean coalesceConstraints = true;
 
     @Getter
     private Pair<Collection<Pair<EndpointPair<Transaction<KeyType, ValueType>>, Collection<Edge<KeyType>>>>, Collection<SIConstraint<KeyType, ValueType>>> conflicts;
@@ -45,6 +41,10 @@ public class SERVerifier<KeyType, ValueType> {
     }
 
     public boolean audit() {
+        return audit(true);
+    }
+
+    public boolean audit(boolean prune) {
         var profiler = Profiler.getInstance();
 
         profiler.startTick("ONESHOT_CONS");
@@ -52,6 +52,7 @@ public class SERVerifier<KeyType, ValueType> {
         var satisfy_int = Utils.verifyInternalConsistency(history);
         profiler.endTick("SER_VERIFY_INT");
         if (satisfy_int != null) {
+            profiler.endTick("ONESHOT_CONS");
             intConflict = satisfy_int;
             return false;
         }
@@ -69,7 +70,7 @@ public class SERVerifier<KeyType, ValueType> {
         var constructionTime = profiler.endTick("ONESHOT_CONS");
 
         profiler.startTick("PRUNING");
-        var hasLoop = Pruning.pruneConstraints(graph, constraints, history);
+        var hasLoop = prune && Pruning.pruneConstraints(graph, constraints, history);
         var pruningTime = profiler.endTick("PRUNING");
         if (hasLoop) {
             System.err.printf("Cycle found in pruning\n");
@@ -108,12 +109,12 @@ public class SERVerifier<KeyType, ValueType> {
     public void outputDotFile(String path) {
         if (intConflict != null) {
             var dotOutputStr = Utils.intConflictToDot(intConflict);
-            Files.writeString(Path.of(path), dotOutputStr, StandardOpenOption.CREATE);
+            Files.writeString(Path.of(path), dotOutputStr);
             return;
         }
 
         var dotOutputStr = AnomalyInterpreter.interpretSER(history);
-        Files.writeString(Path.of(path), dotOutputStr, StandardOpenOption.CREATE);
+        Files.writeString(Path.of(path), dotOutputStr);
     }
 
     /*

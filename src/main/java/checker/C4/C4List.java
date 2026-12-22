@@ -21,13 +21,14 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
 
     @Override
     public boolean verify(History<VarType, ElleHistoryLoader.ElleValue> history) {
+        resetRun();
         this.history = history;
         profiler.startTick(constructionTag);
         buildCO();
         constructionTime = profiler.endTick(constructionTag);
         profiler.startTick(traversalTag);
         checkCOTAP();
-        if (ISOLATION_LEVEL == IsolationLevel.REPEATABLE_READ) {
+        if (isolationLevel == IsolationLevel.REPEATABLE_READ) {
             traversalTime = profiler.endTick(traversalTag);
             return tapCount.isEmpty();
         }

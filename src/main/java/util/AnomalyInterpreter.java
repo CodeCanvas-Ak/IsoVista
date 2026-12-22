@@ -7,7 +7,6 @@ import checker.PolySI.verifier.*;
 import com.google.common.graph.EndpointPair;
 import history.History;
 import history.Transaction;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.tuple.Pair;
 
 import java.util.*;
@@ -15,9 +14,8 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-@Slf4j
 public class AnomalyInterpreter {
-    static <KeyType, ValueType> Pair<Boolean, String> interpretConflicts(Pair<Collection<Pair<EndpointPair<Transaction<KeyType, ValueType>>, Collection<Edge<KeyType>>>>, Collection<SIConstraint<KeyType, ValueType>>> conflicts) {
+    static <KeyType, ValueType> Pair<Boolean, String> interpretConflicts(int attempt, Pair<Collection<Pair<EndpointPair<Transaction<KeyType, ValueType>>, Collection<Edge<KeyType>>>>, Collection<SIConstraint<KeyType, ValueType>>> conflicts) {
         // result graph
         var txns = new HashSet<Transaction<KeyType, ValueType>>();
         var edges = new HashMap<EndpointPair<Transaction<KeyType, ValueType>>, Collection<Edge<KeyType>>>();
@@ -99,7 +97,8 @@ public class AnomalyInterpreter {
                     chooseEdges1 = false;
                 }
             } else {
-                chooseEdges1 = new Random().nextBoolean();
+                chooseEdges1 = new Random(31L * c.getWriteTransaction1().getId()
+                        + c.getWriteTransaction2().getId() + 1000003L * attempt).nextBoolean();
             }
             if (chooseEdges1) {
                 c.getEdges1().stream().map(SIEdgeToPair).forEach(e -> addEdgeCollectionToKnownGraph.apply(Pair.of(e.getLeft(), Collections.singleton(e.getRight()))));
@@ -136,11 +135,11 @@ public class AnomalyInterpreter {
                 if (cycle != null) {
                     cycle.add(Pair.of(e, edges.get(e)));
                     cycle.sort((o1, o2) -> {
-                        int compare = Math.toIntExact(o1.getLeft().source().getId() - o2.getLeft().source().getId());
+                        int compare = Long.compare(o1.getLeft().source().getId(), o2.getLeft().source().getId());
                         if (compare != 0) {
                             return compare;
                         }
-                        return Math.toIntExact(o1.getLeft().target().getId() - o2.getLeft().target().getId());
+                        return Long.compare(o1.getLeft().target().getId(), o2.getLeft().target().getId());
                     });
                     if (result.stream().anyMatch(c -> c.equals(cycle))) {
                         continue;
@@ -281,68 +280,47 @@ public class AnomalyInterpreter {
         txns.removeIf(t -> edges.keySet().stream().filter(e -> e.source().equals(t) || e.target().equals(t)).count() == 1);
         edges.entrySet().removeIf(e -> !txns.contains(e.getKey().source()) || !txns.contains(e.getKey().target()));
 
-        var edgeTypeCount = new HashMap<EdgeType, Integer>();
-        mainCycle.forEach(edgeCollection -> edgeCollection.getRight().forEach(e -> edgeTypeCount.compute(e.getType(), (k, v) -> v == null ? 1 : v + 1)));
-
+        if (!success) return Pair.of(false, "");
         String anomaly = "Anomaly";
-//        if (edgeTypeCount.getOrDefault(EdgeType.RW, 0) > 0) {
-//            anomaly = "G_SI"; // G-SI cannot be parsed by graphviz
-//        } else if (edgeTypeCount.getOrDefault(EdgeType.SO, 0) > 0 || edgeTypeCount.getOrDefault(EdgeType.WR, 0) > 0) {
-//            anomaly = "G1";
-//        } else if (edgeTypeCount.getOrDefault(EdgeType.WW, 0) > 0) {
-//            anomaly = "G0";
-//        } else {
-//            throw new IllegalStateException();
-//        }
-
         var dotOutputStr = Utils.conflictsToDot(anomaly, txns, edges, txnRelateToMap, edgeRelateToMap, oppositeEdges, mainCycle);
-        System.out.print(dotOutputStr);
         return Pair.of(success, dotOutputStr);
     }
 
     public static <KeyType, ValueType> String interpretSER(History<KeyType, ValueType> history) {
-        Pruning.setEnablePruning(false);
         var verifier = new SERVerifier<>(history);
-        verifier.audit();
-        Pruning.setEnablePruning(true);
+        verifier.audit(false);
 
         var conflicts = verifier.getConflicts();
         if (conflicts == null) {
             return "";
         }
-        int retry = 0, MAX_RETRY = 100;
-        String lastDotStr = "";
-        while (++retry < MAX_RETRY) {
-            var result = interpretConflicts(conflicts);
-            lastDotStr = result.getRight();
+        for (int attempt = 0; attempt < 100; attempt++) {
+            var result = interpretConflicts(attempt, conflicts);
             if (result.getLeft()) {
-                return lastDotStr;
+                return result.getRight();
             }
-            log.warn("Interpretation failed, retrying...");
         }
-        return lastDotStr;
+        throw new IllegalStateException("Could not establish a counterexample from solver conflicts");
     }
 
     public static <KeyType, ValueType> String interpretSI(History<KeyType, ValueType> history) {
-        Pruning.setEnablePruning(false);
-        var verifier = new SIVerifier<>(history);
-        verifier.audit();
-        Pruning.setEnablePruning(true);
+        return interpretSI(history, false);
+    }
+
+    public static <K, V> String interpretSI(History<K, V> history, boolean elle) {
+        var verifier = new SIVerifier<>(history, elle);
+        verifier.audit(false);
 
         var conflicts = verifier.getConflicts();
         if (conflicts == null) {
             return "";
         }
-        int retry = 0, MAX_RETRY = 100;
-        String lastDotStr = "";
-        while (++retry < MAX_RETRY) {
-            var result = interpretConflicts(conflicts);
-            lastDotStr = result.getRight();
+        for (int attempt = 0; attempt < 100; attempt++) {
+            var result = interpretConflicts(attempt, conflicts);
             if (result.getLeft()) {
-                return lastDotStr;
+                return result.getRight();
             }
-            log.warn("Interpretation failed, retrying...");
         }
-        return lastDotStr;
+        throw new IllegalStateException("Could not establish a counterexample from solver conflicts");
     }
 }

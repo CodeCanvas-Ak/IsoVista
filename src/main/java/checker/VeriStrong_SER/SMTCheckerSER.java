@@ -1,90 +1,25 @@
 package checker.VeriStrong_SER;
 
-import checker.Checker;
-import checker.PolySI.verifier.Utils;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import config.Config;
+import checker.NativeSMTChecker;
 import history.History;
-import history.Transaction;
-import history.loader.ElleHistoryLoader;
-import history.serializer.ElleTextHistorySerializer;
-import history.serializer.TextHistorySerializer;
-import lombok.SneakyThrows;
-import org.apache.commons.io.FileUtils;
 import util.AnomalyInterpreter;
 
-import java.io.File;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardOpenOption;
-import java.util.Map;
 import java.util.Properties;
 
-public class SMTCheckerSER<VarType, ValType> implements Checker<VarType, ValType> {
+public class SMTCheckerSER<K, V> extends NativeSMTChecker<K, V> {
     public static final String NAME = "SMT_SER";
-    private static final String DEFAULT_PERF_PATH = "./perf.json";
-    private static final String TMP_HIST_PATH = "./tmp_hist.txt";
-
-    private final Properties config;
-
-    private History<VarType, ValType> history;
-    private Transaction<VarType, ValType> satisfyINT;
 
     public SMTCheckerSER(Properties config) {
-        this.config = config;
+        super(config);
     }
 
     @Override
-    @SneakyThrows
-    public boolean verify(History<VarType, ValType> history) {
-        // Catalog discovery must also work on hosts without native solvers.
-        System.loadLibrary("monosat");
-        String historyType = config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE);
-        if (historyType.equals("elle")) {
-            this.history = history.withElleInitialization();
-            new ElleTextHistorySerializer().serializeHistory((History<Integer, ElleHistoryLoader.ElleValue>) this.history, TMP_HIST_PATH);
-        } else {
-            this.history = history;
-            new TextHistorySerializer().serializeForNative((History<Long, Long>) history, TMP_HIST_PATH);
-        }
-
-        satisfyINT = Utils.verifyInternalConsistency(this.history);
-        if (satisfyINT != null) {
-            return false;
-        }
-
-        var accept = LibSMTCheckerSER.INSTANCE.verify(TMP_HIST_PATH, "info", true, "acyclic-minisat", historyType, true, DEFAULT_PERF_PATH);
-
-        FileUtils.delete(new File(TMP_HIST_PATH));
-        return accept;
+    protected boolean solve(String path, String historyType, String profilePath) {
+        return LibSMTCheckerSER.INSTANCE.verify(path, "info", true, "acyclic-minisat", historyType, true, profilePath);
     }
 
     @Override
-    @SneakyThrows
-    public void outputDotFile(String path) {
-        if (satisfyINT != null) {
-            Utils.intConflictToDot(satisfyINT);
-            return;
-        }
-        if (this.history == null) {
-            return;
-        }
-        var dotOutputStr = AnomalyInterpreter.interpretSER(this.history);
-        Files.writeString(Path.of(path), dotOutputStr, StandardOpenOption.CREATE);
-    }
-
-    @Override
-    @SneakyThrows
-    public Map<String, Long> getProfileInfo() {
-        var jsonPath = Paths.get(DEFAULT_PERF_PATH);
-        if (!Files.exists(jsonPath)) {
-            return null;
-        }
-        String jsonContent = Files.readString(jsonPath);
-        ObjectMapper objectMapper = new ObjectMapper();
-        return objectMapper.readValue(jsonContent, new TypeReference<Map<String, Long>>() {
-        });
+    protected String explain(History<K, V> input, boolean elle) {
+        return AnomalyInterpreter.interpretSER(input);
     }
 }

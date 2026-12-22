@@ -21,7 +21,6 @@ import util.Profiler;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -36,7 +35,7 @@ public class C4<VarType, ValType> implements Checker<VarType, ValType> {
     protected final Set<TAP> taps = new HashSet<>();
     protected final Map<String, Integer> tapCount = new HashMap<>();
     protected final List<String> bugGraphs = new ArrayList<>();
-    protected final Graph<VarType, ValType> graph = new Graph<>();
+    protected Graph<VarType, ValType> graph = new Graph<>();
 
     protected final Map<Pair<VarType, ValType>, Operation<VarType, ValType>> writes = new HashMap<>();
     protected final Map<Pair<VarType, ValType>, List<Operation<VarType, ValType>>> reads = new HashMap<>();
@@ -56,7 +55,7 @@ public class C4<VarType, ValType> implements Checker<VarType, ValType> {
     protected final Profiler profiler = Profiler.getInstance();
     private final Properties config;
 
-    public static IsolationLevel ISOLATION_LEVEL;
+    protected final IsolationLevel isolationLevel;
     protected final String constructionTag = "Construction";
     protected final String traversalTag = "Traversal";
     protected long constructionTime;
@@ -96,20 +95,45 @@ public class C4<VarType, ValType> implements Checker<VarType, ValType> {
 
     public C4(Properties config) {
         this.config = config;
-        ISOLATION_LEVEL = IsolationLevel.valueOf(config.getProperty(Config.CHECKER_ISOLATION));
+        isolationLevel = IsolationLevel.valueOf(config.getProperty(Config.CHECKER_ISOLATION));
+    }
+
+    protected void resetRun() {
+        taps.clear();
+        tapCount.clear();
+        bugGraphs.clear();
+        graph = new Graph<>();
+        writes.clear();
+        reads.clear();
+        readsWithoutWrites.clear();
+        writeNodes.clear();
+        WREdges.clear();
+        WRNodesToOp.clear();
+        op2node.clear();
+        internalWrites.clear();
+        CMCauses.clear();
+        constructionTime = traversalTime = 0;
     }
 
     public boolean verify(History<VarType, ValType> history) {
-        if (config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE).equals("elle") && config.getProperty(Config.WORKLOAD_SKIP_GENERATION).equals("true")) {
-            return new C4List<>(config).verify((History<Object, ElleHistoryLoader.ElleValue>) history);
-        }
+        resetRun();
         this.history = history;
+        if ("elle".equalsIgnoreCase(config.getProperty(Config.HISTORY_TYPE))) {
+            var delegate = new C4List<Object>(config);
+            boolean accepted = delegate.verify((History<Object, ElleHistoryLoader.ElleValue>) history);
+            bugGraphs.addAll(delegate.bugGraphs);
+            taps.addAll(delegate.taps);
+            tapCount.putAll(delegate.tapCount);
+            constructionTime = delegate.constructionTime;
+            traversalTime = delegate.traversalTime;
+            return accepted;
+        }
         profiler.startTick(constructionTag);
         buildCO();
         constructionTime = profiler.endTick(constructionTag);
         profiler.startTick(traversalTag);
         checkCOTAP();
-        if (ISOLATION_LEVEL == IsolationLevel.REPEATABLE_READ) {
+        if (isolationLevel == IsolationLevel.REPEATABLE_READ) {
 //            System.out.println(badPatternCount);
             traversalTime = profiler.endTick(traversalTag);
             return tapCount.isEmpty();
@@ -133,7 +157,7 @@ public class C4<VarType, ValType> implements Checker<VarType, ValType> {
         if (bugGraphs.isEmpty()) {
             return;
         }
-        Files.writeString(Path.of(path), bugGraphs.get(0), StandardOpenOption.CREATE);
+        Files.writeString(Path.of(path), bugGraphs.get(0));
     }
 
     @Override
@@ -409,7 +433,7 @@ public class C4<VarType, ValType> implements Checker<VarType, ValType> {
                             for (var WRYOpPair : WRYOpPairList) {
                                 var readY = WRYOpPair.getValue();
                                 var varY = readY.getKey();
-                                if (varY == varX) {
+                                if (java.util.Objects.equals(varY, varX)) {
                                     continue;
                                 }
                                 if (readY.getId() < WROpPair.getValue().getId()) {
@@ -484,7 +508,7 @@ public class C4<VarType, ValType> implements Checker<VarType, ValType> {
     }
 
     protected void findTAP(TAP tap) {
-        if (!PROHIBITED_TAPS.get(ISOLATION_LEVEL).contains(tap)) {
+        if (!PROHIBITED_TAPS.get(isolationLevel).contains(tap)) {
             return;
         }
         taps.add(tap);
@@ -492,12 +516,14 @@ public class C4<VarType, ValType> implements Checker<VarType, ValType> {
     }
 
     protected void findTAP(TAP tap, Node<VarType, ValType> node) {
+        if (!PROHIBITED_TAPS.get(isolationLevel).contains(tap)) return;
         findTAP(tap);
         vizTap(tap, null, node);
     }
 
     @SafeVarargs
     protected final void findTAP(TAP tap, VarType varX, Node<VarType, ValType>... nodes) {
+        if (!PROHIBITED_TAPS.get(isolationLevel).contains(tap)) return;
         findTAP(tap);
         vizTap(tap, varX, nodes);
     }

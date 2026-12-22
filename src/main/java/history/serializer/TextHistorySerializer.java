@@ -7,8 +7,8 @@ import history.Transaction;
 import javafx.util.Pair;
 import lombok.SneakyThrows;
 
-import java.io.BufferedWriter;
-import java.io.FileWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -53,7 +53,7 @@ public class TextHistorySerializer implements HistorySerializer<Long, Long> {
     @SneakyThrows
     private void writeHistory(History<Long, Long> history, List<Transaction<Long, Long>> transactions, String path,
                               boolean nativeIds) {
-        try (var out = new BufferedWriter(new FileWriter(path))) {
+        try (var out = Files.newBufferedWriter(Path.of(path))) {
             long nextNativeId = 0;
             for (var txn : transactions) {
                 if (txn.getOps().isEmpty()) {
@@ -66,14 +66,14 @@ public class TextHistorySerializer implements HistorySerializer<Long, Long> {
                     long value = op.getValue();
                     long session = txn.getSession().getId();
 
-                    out.write(String.format("%s(%d,%d,%d,%d)%n", opType, key, value, session, txnId));
+                    out.write(String.format("%s(%d,%d,%d,%d)\n", opType, key, value, session, txnId));
                 }
             }
 
             var abortedWrites = new ArrayList<>(history.getAbortedWrites());
             abortedWrites.sort(Comparator.comparing((Pair<Long, Long> pair) -> pair.getKey()).thenComparing(Pair::getValue));
             for (var write : abortedWrites) {
-                out.write(String.format("w(%d,%d,0,-1)%n", write.getKey(), write.getValue()));
+                out.write(String.format("w(%d,%d,0,-1)\n", write.getKey(), write.getValue()));
             }
         }
     }

@@ -38,7 +38,9 @@ public class Utils {
         getEvents.apply(Operation.Type.WRITE).forEach(p -> {
             var i = p.getLeft();
             var ev = p.getRight();
-            writes.put(Pair.of(ev.getKey(), ev.getValue()), Pair.of(ev, i));
+            if (writes.putIfAbsent(Pair.of(ev.getKey(), ev.getValue()), Pair.of(ev, i)) != null) {
+                throw new IllegalArgumentException("Cannot infer read sources: requires unique write values per key");
+            }
             txnWrites.computeIfAbsent(Pair.of(ev.getTransaction(), ev.getKey()), k -> new ArrayList()).add(i);
         });
 

@@ -55,10 +55,13 @@ public final class RegressionSuite {
     public static void main(String[] args) {
         Path root = Paths.get("benchmarks", "regression");
         boolean probe = false;
+        boolean strict = false;
         String only = null;
         for (int i = 0; i < args.length; i++) {
             String argument = args[i];
-            if ("--probe".equals(argument)) {
+            if ("--strict".equals(argument)) {
+                strict = true;
+            } else if ("--probe".equals(argument)) {
                 probe = true;
             } else if ("--only".equals(argument) && i + 1 < args.length) {
                 only = args[++i];
@@ -70,7 +73,7 @@ public final class RegressionSuite {
         System.out.print(render(results));
         long bad = results.stream().filter(result -> !CaseResult.OK.equals(result.getOutcome())
                 && !CaseResult.SKIPPED.equals(result.getOutcome())).count();
-        if (bad > 0) {
+        if (bad > 0 || strict && (results.isEmpty() || results.stream().anyMatch(r -> !r.isConclusive()))) {
             System.exit(1);
         }
     }
@@ -372,6 +375,7 @@ public final class RegressionSuite {
             result.setDetail("Cannot create checker: " + e.getMessage());
             return result;
         }
+        result.setVerificationMs(checkerResult.getDurationMs());
         result.setDurationMs(checkerResult.getDurationMs());
         result.setActual(checkerResult.getStatus().value());
         result.setDetail(checkerResult.getError() != null ? checkerResult.getError() : checkerResult.getSkippedReason());
@@ -390,12 +394,13 @@ public final class RegressionSuite {
 
     public static String render(List<CaseResult> results) {
         StringBuilder builder = new StringBuilder();
-        builder.append(String.format("%-26s %-32s %-8s %-8s %-9s %8s%n",
-                "case", "checker", "expect", "actual", "outcome", "ms"));
+        builder.append(String.format("%-26s %-32s %-8s %-8s %-9s %8s %10s%n",
+                "case", "checker", "expect", "actual", "outcome", "total_ms", "verify_ms"));
         for (CaseResult result : results) {
-            builder.append(String.format("%-26s %-32s %-8s %-8s %-9s %8d",
+            builder.append(String.format("%-26s %-32s %-8s %-8s %-9s %8d %10s",
                     result.getCaseId(), result.getChecker() + "-" + result.getIsolation(),
-                    result.getExpected(), result.getActual(), result.getOutcome(), result.getDurationMs()));
+                    result.getExpected(), result.getActual(), result.getOutcome(), result.getDurationMs(),
+                    result.getVerificationMs() == null ? "-" : result.getVerificationMs()));
             if (result.getDetail() != null && !CaseResult.OK.equals(result.getOutcome())) {
                 builder.append("  ").append(result.getDetail());
             }

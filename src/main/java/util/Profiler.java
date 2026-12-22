@@ -19,7 +19,7 @@ import java.util.stream.Collectors;
 public class Profiler {
 
     // global vars
-    private static final HashMap<Long, Profiler> profilers = new HashMap<>();
+    private static final ThreadLocal<Profiler> profilers = ThreadLocal.withInitial(Profiler::new);
 
     // local vars
     private final HashMap<String, Long> startTime = new HashMap<>();
@@ -31,20 +31,6 @@ public class Profiler {
     private static final AtomicLong MaxMemory = new AtomicLong();
     private static final String timeUnit = "ms";
     private static final String memoryUnit = "KB";
-
-//    static {
-//        var t = new Thread(() -> {
-//            while (true) {
-//                updateMemory();
-//                try {
-//                    Thread.sleep(100);
-//                } catch (InterruptedException e) {
-//                }
-//            }
-//        });
-//        t.setDaemon(true);
-//        t.start();
-//    }
 
     private static void updateMemory() {
         var runtime = Runtime.getRuntime();
@@ -59,12 +45,8 @@ public class Profiler {
         MaxMemory.updateAndGet(oldMax -> Long.max(oldMax, memory));
     }
 
-    public synchronized static Profiler getInstance() {
-        long tid = Thread.currentThread().getId();
-        if (!profilers.containsKey(tid)) {
-            profilers.put(tid, new Profiler());
-        }
-        return profilers.get(tid);
+    public static Profiler getInstance() {
+        return profilers.get();
     }
 
     private Profiler() {
@@ -74,6 +56,8 @@ public class Profiler {
         startTime.clear();
         totalTime.clear();
         counter.clear();
+        memory.clear();
+        tags.clear();
     }
 
     public synchronized void removeTag(String tag) {
@@ -92,20 +76,19 @@ public class Profiler {
         }
 
         // if we haven't stopped this tick, stop it!!!
-        if (!startTime.containsKey(tag)) {
+        if (startTime.containsKey(tag)) {
             endTick(tag);
         }
 
         // start the tick!
-        startTime.put(tag, System.currentTimeMillis());
+        startTime.put(tag, System.nanoTime());
         log.debug("Tag {} stat tick.", tag);
         updateMemory();
     }
 
     public synchronized long endTick(String tag) {
         if (startTime.containsKey(tag)) {
-            long cur_time = System.currentTimeMillis();
-            long duration = cur_time - startTime.get(tag);
+            long duration = (System.nanoTime() - startTime.get(tag)) / 1_000_000L;
 
             // update the counter, total_time and used memory
             totalTime.put(tag, (totalTime.get(tag) + duration));

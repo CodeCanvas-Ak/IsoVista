@@ -162,6 +162,24 @@ class CheckerRunnerTest {
     }
 
     @Test
+    void emptyGraphCannotReuseAnEarlierWitness() throws Exception {
+        var checker = new StubChecker(false) {
+            @Override public void outputDotFile(String path) {
+                try {
+                    Files.createFile(Path.of(path));
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        };
+        var dot = Files.writeString(tempDir.resolve("conflict.dot"), "digraph { a -> b }");
+        var result = run(checker, 0);
+        assertNull(CheckerRunner.archiveCounterexample(result, checker, tempDir));
+        assertNull(result.getCounterexampleRef());
+        assertFalse(Files.exists(dot));
+    }
+
+    @Test
     void missingCounterexampleOutputIsRecordedNotFabricated() {
         StubChecker checker = new StubChecker(false);
         checker.dotImplemented = false;

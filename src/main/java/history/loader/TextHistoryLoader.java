@@ -4,8 +4,8 @@ import history.History;
 import history.Operation;
 import lombok.SneakyThrows;
 
-import java.io.BufferedReader;
-import java.io.FileReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.regex.Pattern;
 
@@ -16,7 +16,7 @@ public class TextHistoryLoader implements HistoryLoader<Long, Long> {
     @Override
     @SneakyThrows
     public History<Long, Long> loadHistory(String path) {
-        try (var in = new BufferedReader(new FileReader(path))) {
+        try (var in = Files.newBufferedReader(Path.of(path))) {
             var history = new History<Long, Long>();
             var sessionIdMap = new HashMap<Long, Long>();
             long lineNumber = 0;

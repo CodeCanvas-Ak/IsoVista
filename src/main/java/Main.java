@@ -5,28 +5,17 @@ import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import collector.Collector;
 import collector.Capture;
-import collector.RangeCollector;
-import collector.AuctionCollector;
-import collector.TimelineCollector;
 import collector.DutyCollector;
-import collector.BalanceCollector;
-import collector.ScanCollector;
-import collector.StockLevelCollector;
 import config.Config;
 import generator.ExecutionPlan;
-import generator.RangePlan;
 import generator.PredicatePlan;
-import generator.tpcc.StockLevelPlan;
-import generator.ycsb.ScanPlan;
 import generator.general.GeneralGenerator;
 import generator.general.PlanBatch;
-import generator.rubis.AuctionPlan;
-import generator.twitter.TimelinePlan;
 import generator.literature.DutyPlan;
-import generator.smallbank.BalancePlan;
 import generator.smallbank.SmallBankPlan;
 import history.History;
 import history.PredicateHistory;
+import workload.PredicateType;
 import history.serializer.HistorySerializer;
 import lombok.SneakyThrows;
 import org.apache.commons.io.FileUtils;
@@ -41,7 +30,6 @@ import util.*;
 
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -264,7 +252,7 @@ public class Main implements Callable<Integer> {
                 var profileMap = profileInfo.getOrDefault(checkerIsolation, new HashMap<String, Long>());
                 var stageTimeList = new ArrayList<Long>();
                 stages.forEach(stage -> stageTimeList.add(profileMap.getOrDefault(stage, 0L)));
-                Profiler.appendToCSV(val, Math.min(avgTime, stageTimeList.stream().reduce(0L, Long::sum)), maxMemory, triple.getRight(), stageTimeList);
+                Profiler.appendToCSV(val, avgTime, maxMemory, triple.getRight(), stageTimeList);
                 profiler.removeTag(checkerIsolation);
             }
         };
@@ -287,22 +275,7 @@ public class Main implements Callable<Integer> {
                         RuntimeStageRecorder.updateStage("Predicate Collection");
                         PlanBatch.save(currentDirectory.resolve("plans"), point, replay);
                         String file = "plans/" + PlanBatch.filename(point, replay);
-                        Map<String, Object> record;
-                        if (replay instanceof DutyPlan) {
-                            record = new DutyCollector().collect(currentDirectory, pointConfig, (DutyPlan) replay, file);
-                        } else if (replay instanceof TimelinePlan) {
-                            record = new TimelineCollector().collect(currentDirectory, pointConfig, (TimelinePlan) replay, file);
-                        } else if (replay instanceof AuctionPlan) {
-                            record = new AuctionCollector().collect(currentDirectory, pointConfig, (AuctionPlan) replay, file);
-                        } else if (replay instanceof BalancePlan) {
-                            record = new BalanceCollector().collect(currentDirectory, pointConfig, (BalancePlan) replay, file);
-                        } else if (replay instanceof ScanPlan) {
-                            record = new ScanCollector().collect(currentDirectory, pointConfig, (ScanPlan) replay, file);
-                        } else if (replay instanceof RangePlan) {
-                            record = new RangeCollector().collect(currentDirectory, pointConfig, (RangePlan) replay, file);
-                        } else {
-                            record = new StockLevelCollector().collect(currentDirectory, pointConfig, (StockLevelPlan) replay, file);
-                        }
+                        var record = PredicateType.collect(currentDirectory, pointConfig, (PredicatePlan) replay, file);
                         runRecord.getCaptures().add(record);
                         predicateSource = currentDirectory.resolve((String) record.get("history_path"));
                     }
@@ -354,24 +327,23 @@ public class Main implements Callable<Integer> {
                         profiler.startTick(tag);
                     }
                     RuntimeStageRecorder.updateStage(ConfigParser.getCheckerIsolationAbbreviation(checkerAndIsolation.getRight()) + " Verification");
-                    Checker checkerInstance;
+                    Checker checkerInstance = null;
+                    CheckerResult result;
                     try {
                         checkerInstance = checker.getDeclaredConstructor(Properties.class).newInstance(checkerConfig);
-                    } catch (InstantiationException | IllegalAccessException | InvocationTargetException |
-                             NoSuchMethodException e) {
-                        throw new RuntimeException(e);
+                        result = predicate == null
+                                ? CheckerRunner.run(checkerInstance, isolation, checkerAndIsolation.getRight(),
+                                        history, historyType, historySha256, checkerTimeoutMs)
+                                : CheckerRunner.runPredicate(checkerInstance, isolation, checkerAndIsolation.getRight(),
+                                        predicate, historySha256, checkerTimeoutMs, currentDirectory);
+                    } catch (ReflectiveOperationException | LinkageError e) {
+                        result = CheckerRunner.constructionFailure(checker, isolation, checkerAndIsolation.getRight(),
+                                historySha256, e);
                     }
-                    CheckerResult result = predicate == null
-                            ? CheckerRunner.run(checkerInstance, isolation, checkerAndIsolation.getRight(),
-                                    history, historyType, historySha256, checkerTimeoutMs)
-                            : CheckerRunner.runPredicate(checkerInstance, isolation, checkerAndIsolation.getRight(),
-                                    predicate, historySha256, checkerTimeoutMs, currentDirectory);
                     checkerResults.add(result);
                     if (enableProfile) {
                         profiler.endTick(tag);
-                        if (!result.getStagesMs().isEmpty()) {
-                            profileInfo.put(tag, result.getStagesMs());
-                        }
+                        profileInfo.put(tag, result.getStagesMs());
                         profiler.resetMaxMemory();
                         System.gc();
                     }
@@ -553,15 +525,8 @@ public class Main implements Callable<Integer> {
                 return "txt";
             case "elle":
                 return "edn";
-            case "range":
-            case "doctor-duty":
-            case "twitter-timeline":
-            case "rubis-bid":
-            case "smallbank-balance":
-            case "ycsb-scan":
-            case "stock-level":
-                return "json";
             default:
+                if (PredicateHistory.handles(historyType)) return "json";
                 throw new IllegalArgumentException("Unsupported history type: " + historyType);
         }
     }

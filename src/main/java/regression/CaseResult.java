@@ -20,6 +20,7 @@ public class CaseResult {
     private String actual;
     private String outcome;
     private long durationMs;
+    private Long verificationMs;
     private String detail;
     private String historySha256;
 

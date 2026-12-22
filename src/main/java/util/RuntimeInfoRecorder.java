@@ -11,7 +11,7 @@ import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class RuntimeInfoRecorder {
-    private static final Set<Long> PIDS = ConcurrentHashMap.newKeySet();
+    private static final Map<ProcessHandle, Thread> OWNERS = new ConcurrentHashMap<>();
     private static final Path OUTPUT = Path.of(Config.DEFAULT_CURRENT_PATH, "runtime_info.csv");
     private static final OperatingSystemMXBean OS_BEAN =
             ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
@@ -62,7 +62,8 @@ public class RuntimeInfoRecorder {
         var runtime = Runtime.getRuntime();
         long memory = runtime.totalMemory() - runtime.freeMemory();
         double cpu = OS_BEAN.getProcessCpuLoad() * 100;
-        for (long pid : PIDS) {
+        for (var handle : OWNERS.keySet()) {
+            long pid = handle.pid();
             try {
                 cpu += utils.getProcessCPUUsage(pid);
                 memory += utils.getProcessMemoryUsage(pid) * 1024;
@@ -79,17 +80,17 @@ public class RuntimeInfoRecorder {
     }
 
     public static void addPid(long pid) {
-        PIDS.add(pid);
+        ProcessHandle.of(pid).ifPresent(handle -> OWNERS.put(handle, Thread.currentThread()));
     }
 
     public static void removePid(long pid) {
-        PIDS.remove(pid);
+        OWNERS.keySet().removeIf(handle -> handle.pid() == pid && OWNERS.get(handle) == Thread.currentThread());
     }
 
-    public static void destroyRegisteredProcesses() {
-        for (long pid : PIDS) {
-            ProcessHandle.of(pid).ifPresent(RuntimeInfoRecorder::destroyProcessTree);
-        }
+    public static void destroyRegisteredProcesses(Thread worker) {
+        OWNERS.forEach((handle, owner) -> {
+            if (owner == worker && OWNERS.remove(handle, worker)) destroyProcessTree(handle);
+        });
     }
 
     public static void destroyProcessTree(ProcessHandle process) {

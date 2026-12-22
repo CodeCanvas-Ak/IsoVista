@@ -2,7 +2,6 @@ package checker.PolySI;
 
 import checker.Checker;
 import checker.IsolationLevel;
-import checker.PolySI.verifier.Pruning;
 import checker.PolySI.verifier.SIVerifier;
 import config.Config;
 import history.History;
@@ -19,25 +18,20 @@ import java.util.Map;
 import java.util.Properties;
 
 public class PolySI<VarType, ValType> implements Checker<VarType, ValType> {
-    private final Boolean noPruning = false;
-
-    private final Boolean noCoalescing = false;
-
-    private final Boolean dotOutput = true;
-
     private final Profiler profiler = Profiler.getInstance();
 
     private SIVerifier verifier;
 
     public static final String NAME = "PolySI";
-    public static IsolationLevel ISOLATION_LEVEL;
 
     private final Properties config;
 
     public PolySI(Properties config) {
         this.config = config;
-        ISOLATION_LEVEL = IsolationLevel.valueOf(config.getProperty(Config.CHECKER_ISOLATION));
-        assert ISOLATION_LEVEL == IsolationLevel.SNAPSHOT_ISOLATION;
+        var isolation = IsolationLevel.valueOf(config.getProperty(Config.CHECKER_ISOLATION));
+        if (isolation != IsolationLevel.SNAPSHOT_ISOLATION) {
+            throw new IllegalArgumentException("PolySI requires SNAPSHOT_ISOLATION");
+        }
     }
 
     @Override
@@ -108,18 +102,18 @@ public class PolySI<VarType, ValType> implements Checker<VarType, ValType> {
     }
 
     private <K, V> boolean audit(History<K, V> history) {
-        Pruning.setEnablePruning(!noPruning);
-        SIVerifier.setCoalesceConstraints(!noCoalescing);
+        verifier = null;
 
         boolean elleHistory = "elle".equalsIgnoreCase(config.getProperty(Config.HISTORY_TYPE));
         var input = elleHistory ? history.withElleInitialization() : history;
 
         profiler.startTick("ENTIRE_EXPERIMENT");
         verifier = new SIVerifier<>(input, elleHistory);
-        var pass = verifier.audit();
-        profiler.endTick("ENTIRE_EXPERIMENT");
-
-        return pass;
+        try {
+            return verifier.audit();
+        } finally {
+            profiler.endTick("ENTIRE_EXPERIMENT");
+        }
     }
 
     @Override
@@ -129,7 +123,7 @@ public class PolySI<VarType, ValType> implements Checker<VarType, ValType> {
 
     @Override
     public Map<String, Long> getProfileInfo() {
-        return verifier.getStageTime();
+        return verifier == null || verifier.getStageTime() == null ? Map.of() : verifier.getStageTime();
     }
 
 }

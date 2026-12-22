@@ -19,17 +19,10 @@ import java.util.Optional;
 public class Pruning {
     @Getter
     @Setter
-    private static boolean enablePruning = true;
-
-    @Getter
-    @Setter
     private static double stopThreshold = 0.01;
 
     static <KeyType, ValueType> boolean pruneConstraints(KnownGraph<KeyType, ValueType> knownGraph,
                                                          Collection<SIConstraint<KeyType, ValueType>> constraints, History<KeyType, ValueType> history) {
-        if (!enablePruning) {
-            return false;
-        }
 
         var profiler = Profiler.getInstance();
         profiler.startTick("SI_PRUNE");
