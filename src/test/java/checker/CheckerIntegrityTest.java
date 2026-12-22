@@ -58,6 +58,28 @@ class CheckerIntegrityTest {
         assertTrue(Files.readString(dot).contains("NonRepeatableRead"));
     }
 
+    @Test void c4SameKeyFilterDoesNotDependOnLongCacheBoundary() {
+        // T1 w(k,2), T2 w(k,3), T3 r(k,3) then r(k,2): same-key NonRepeatableRead is allowed at RC,
+        // and checkCMTAP must skip same-key WR pairs regardless of JVM Long cache (-128..127).
+        for (long key : new long[]{1L, 127L, 128L, 202L}) {
+            var input = new History<Long, Long>();
+            var session = input.addSession(1L);
+            var t1 = input.addTransaction(session, 1L);
+            t1.setSuccess(true);
+            input.addOperation(t1, history.Operation.Type.WRITE, key, 2L);
+            var t2 = input.addTransaction(session, 2L);
+            t2.setSuccess(true);
+            input.addOperation(t2, history.Operation.Type.WRITE, key, 3L);
+            var t3 = input.addTransaction(session, 3L);
+            t3.setSuccess(true);
+            input.addOperation(t3, history.Operation.Type.READ, key, 3L);
+            input.addOperation(t3, history.Operation.Type.READ, key, 2L);
+
+            var checker = new C4<Long, Long>(config("READ_COMMITTED"));
+            assertTrue(checker.verify(input), "key=" + key);
+            assertTrue(checker.getTapCount().isEmpty(), "key=" + key + " taps=" + checker.getTapCount());
+        }
+    }
     @Test void restartingATimerClosesItsPredecessor() {
         var profiler = util.Profiler.getInstance();
         profiler.startTick("test-overlap");
