@@ -4,7 +4,7 @@ Two doctors each change their own status to reserve. Both check the same shift, 
 
 ## Replay environment
 
-The CockroachDB, TiDB, YugabyteDB, OceanBase, MongoDB, Dgraph, DB9 and YDB commands record the local Docker image ID and script hashes in `environment.json`. Use a fresh output directory outside the source archive. A recheck stops when the entry point, recorded scripts or checker image differ. For an intentional comparison, add `--allow-version-change` to `--recheck`. The output records the differences. Older captures with matching image IDs can still run and record `scripts_unknown`. A report-only run reads archived results without Docker and makes no claim about reproducing the checker environment.
+The CockroachDB, TiDB, YugabyteDB, OceanBase, MongoDB, Dgraph, DB9 and YDB commands record the local Docker image ID and script hashes in `environment.json`. Use a fresh output directory outside the source archive. A recheck stops when the entry point, recorded scripts or checker image differ. For an intentional comparison, add `--allow-version-change` to `--recheck`. The output records the differences. Legacy captures without `environment.json` record `scripts_unknown`: their recorded checker image IDs are read from `images.json` (`cli`, or `checker_cli` for native-driver journal captures, never `source_cli`), and only an actual mismatch with a recorded image ID requires `--allow-version-change` (missing image metadata alone does not). A report-only run reads archived results without Docker and makes no claim about reproducing the checker environment.
 
 ## Source and scope
 

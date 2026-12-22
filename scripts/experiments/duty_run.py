@@ -22,12 +22,26 @@ def compare(source, current):
         if original.get("format") != current["format"] or original.get("mode") != "live":
             raise ValueError("Expected a live duty-environment/v1 capture")
         return [key for key in ("entry", "scripts", "image") if original[key] != current[key]]
-    # Historical runs only recorded their Docker image IDs.
-    paths = [source / "capture.json", source / "images.json"]
-    if current["entry"] == "tidb_duty.py":
+    images = recorded_images(source, current["entry"])
+    # Missing image metadata cannot prove a difference; only flag image when a record differs.
+    image_changed = bool(images) and any(image != current["image"] for image in images)
+    return ["scripts_unknown"] + (["image"] if image_changed else [])
+
+
+def recorded_images(source, entry):
+    """Extract checker image IDs from legacy images.json files (never source_cli or capture.json)."""
+    if entry == "tidb_duty.py":
         paths = [source / mode / "images.json" for mode in ("optimistic", "pessimistic")]
-    images = [read(path)["cli"] for path in paths if path.is_file()]
-    return ["scripts_unknown"] + (["image"] if not images or any(i != current["image"] for i in images) else [])
+    else:
+        paths = [source / "images.json"]
+    images = []
+    for path in paths:
+        if path.is_file():
+            data = read(path)
+            value = data.get("cli") or data.get("checker_cli")
+            if isinstance(value, str) and value:
+                images.append(value)
+    return images
 
 
 def prepare(script, description, default_image, *, journal=False, multi=False):
