@@ -7,6 +7,8 @@ import os
 import queue
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -280,6 +282,132 @@ class BackendMainTest(unittest.TestCase):
             self.assertEqual("Stopped", run_store.get(1).status)
             process.terminate.assert_called_once_with()
             self.assertEqual({}, self.main.active_runs)
+
+    def test_pending_stop_writes_stopped_manifest_and_skips_worker_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result_path = root / "result"
+            run_store = self.main.RunStore(str(result_path))
+            with mock.patch.object(self.main, "result_path", str(result_path)), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                    mock.patch.object(self.main, "run_store", run_store), \
+                    mock.patch.object(self.main, "active_runs", {}):
+                run = self.main.new_run("db.type=MYSQL\ndb.isolation=SER\nchecker.isolation=[]\nworkload.history=1\n")
+                self.main.register_run(run)
+                response = asyncio.run(self.main.stop_run(run.run_uid))
+                self.assertEqual({"message": "Stop requested", "run_uid": run.run_uid}, response)
+                self.assertEqual({}, self.main.active_runs)
+
+                metadata_path = Path(run.result_dir) / "metadata.json"
+                manifest_path = Path(run.result_dir) / "run.json"
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual("Stopped", metadata["status"])
+                self.assertEqual("Run cancelled before launch", metadata["error"])
+                self.assertEqual("stopped", manifest["status"])
+                self.assertEqual(run.run_uid, manifest["run_id"])
+                self.assertEqual("Stopped", run_store.get(run.run_uid).status)
+                first_bytes = metadata_path.read_bytes()
+
+                # Worker picking up the queued item later must be a no-op.
+                self.main.execute_run(run)
+                self.assertEqual(first_bytes, metadata_path.read_bytes())
+
+    def test_stop_does_not_hold_lock_while_terminating_and_writes_consistent_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result_path = root / "result"
+            run_store = self.main.RunStore(str(result_path))
+            process = mock.Mock()
+            process.pid = mock.Mock()  # non-int pid avoids real OS signal/taskkill calls in unit tests
+            process.poll.return_value = None
+
+            lock_free_during_terminate = []
+
+            def slow_terminate(proc, job=None):
+                acquired = []
+
+                def try_lock():
+                    if self.main.run_lock.acquire(timeout=0.5):
+                        acquired.append(True)
+                        self.main.run_lock.release()
+
+                checker = threading.Thread(target=try_lock)
+                checker.start()
+                time.sleep(0.2)
+                checker.join(timeout=1)
+                lock_free_during_terminate.extend(acquired)
+                proc.terminate()
+
+            process.wait.side_effect = lambda *a, **kw: (time.sleep(0.35), -15)[1]
+            with mock.patch.object(self.main, "result_path", str(result_path)), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                    mock.patch.object(self.main, "run_store", run_store), \
+                    mock.patch.object(self.main, "active_runs", {}), \
+                    mock.patch.object(self.main, "terminate_run", side_effect=slow_terminate), \
+                    mock.patch.object(self.main.subprocess, "Popen", return_value=process):
+                run = self.main.new_run("db.type=MYSQL\ndb.isolation=SER\nchecker.isolation=[]\nworkload.history=1\n")
+                self.main.register_run(run)
+                worker = threading.Thread(target=self.main.execute_run, args=(run,))
+                worker.start()
+                deadline = time.time() + 5
+                while time.time() < deadline and run.status != "Running":
+                    time.sleep(0.01)
+                response = asyncio.run(self.main.stop_run(run.run_uid))
+                worker.join(timeout=5)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual({"message": "Stop requested", "run_uid": run.run_uid}, response)
+
+            self.assertEqual([True], lock_free_during_terminate)
+            self.assertEqual({}, self.main.active_runs)
+            metadata = json.loads((Path(run.result_dir) / "metadata.json").read_text(encoding="utf-8"))
+            manifest = json.loads((Path(run.result_dir) / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual("Stopped", metadata["status"])
+            self.assertIn("Run stopped", metadata["error"])
+            self.assertIn("code -15", metadata["error"])
+            self.assertEqual("stopped", manifest["status"])
+            self.assertEqual(metadata["error"], manifest["error"])
+
+    def test_completed_archive_is_not_overwritten_by_late_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result_path = root / "result"
+            run_store = self.main.RunStore(str(result_path))
+            process = mock.Mock()
+            process.pid = mock.Mock()
+
+            def complete_and_mark_stop(*args, **kwargs):
+                run_dir = Path(run.result_dir)
+                run_dir.mkdir(parents=True, exist_ok=True)
+                (run_dir / "metadata.json").write_text(json.dumps({
+                    "db_type": "MYSQL", "db_isolation": "SER", "checker_isolation": "[]",
+                    "timestamp": 1, "history_count": 1, "bug_count": 0,
+                    "status": "Finished", "run_id": run.run_uid,
+                }), encoding="utf-8")
+                (run_dir / "run.json").write_text(json.dumps({
+                    "status": "completed", "run_id": run.run_uid,
+                }), encoding="utf-8")
+                run.stop_requested = True
+                return 0
+
+            process.wait.side_effect = complete_and_mark_stop
+            with mock.patch.object(self.main, "result_path", str(result_path)), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                    mock.patch.object(self.main, "run_store", run_store), \
+                    mock.patch.object(self.main, "active_runs", {}), \
+                    mock.patch.object(self.main.subprocess, "Popen", return_value=process):
+                run = self.main.new_run("db.type=MYSQL\ndb.isolation=SER\nchecker.isolation=[]\nworkload.history=1\n")
+                self.main.register_run(run)
+                self.main.execute_run(run)
+
+            self.assertEqual("Finished", run_store.get(run.run_uid).status)
+            metadata = json.loads((Path(run.result_dir) / "metadata.json").read_text(encoding="utf-8"))
+            manifest = json.loads((Path(run.result_dir) / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual("Finished", metadata["status"])
+            self.assertEqual("completed", manifest["status"])
 
     def test_runs_get_isolated_working_and_result_directories(self):
         with tempfile.TemporaryDirectory() as tmp:

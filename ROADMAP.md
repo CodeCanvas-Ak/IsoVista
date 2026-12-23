@@ -89,7 +89,7 @@ PolySI、PolySER 和 SMT 的读来源推断要求同键写值唯一。重复写�
 | --- | --- |
 | `POST /upload/`、`POST /run` | multipart 上传返回 `upload_id`，提交时将字节复制进 `workspaces/run_<uid>/`。也支持仓库样例和回归历史。归档写入 `result/run_<uid>/` |
 | `GET /run/{run_id}` | 列表与详情透传 `checker_results`。Vue 以 `run_uid` 定位详情、日志、停止和下载，以 `bug_uid` 定位反例。旧档仍可用数字 ID。实时端点支持 `?run=<uid>` |
-| `PUT /stop?run=<uid>` | 可停止排队或执行中的任务，Linux 终止进程组。主动停止归档为 `Stopped`，准备或执行异常为 `Failed` |
+| `PUT /stop?run=<uid>` | 可停止排队或执行中的任务；Linux 终止进程组，Windows 用 `KILL_ON_JOB_CLOSE` Job Object 兜底整棵进程树（`taskkill` 失败或超时仍清理全部子孙进程）。锁内仅标记状态，终止与归档收尾在线程池完成且不阻塞事件循环，返回前归档 `metadata.json` 与 `run.json` 已一致落盘。主动停止归档为 `Stopped`，准备或执行异常为 `Failed`；Java 已完整产出合法 `Finished` 归档时不被迟到停止覆盖 |
 | `GET /view/{bug_id}` | 版本 1 返回 `name`、`nodes`、`edges`、`warnings` 和 `context`，可附 `message` 与 `counterexample`。`in_cycle` 为布尔值，`style` 默认 `solid`，平行边各有 ID，`relate_to` 指向边 ID |
 | 图预览和下载 | 聚焦标记环，可展开推导、切完整图、导出 PNG/TikZ。超过 100 个节点或 250 条边时使用网格。解析失败、DOT 超过 4 MiB 或仅有 SVG 时给出说明。`GET /download_dot/{bug_id}` 下载归档原字节 |
 | 存储 | `RunStore`、`BugStore` 重建索引时记录并跳过损坏的 metadata。ZIP 按请求独立创建，下载名为 `run-<id>.zip` 或 `bug-<id>.zip`。前端保存配置前移除 `db.password`，后端归档也清洗 URL |
@@ -191,6 +191,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 ### 2.3 已记录验证状态
 
 2026-12-23 第二轮复审补充：修复 `duty_run.py` 旧档 `--recheck` 对原生驱动 journal 归档（`images.json` 只有 `checker_cli`/`source_cli`）误读 `capture.json`/`cli` 抛 `KeyError`，以及缺镜像元数据时误报 `image` 漂移的两处问题；为 `C4.checkCMTAP` 同键跳过补上跨越 JVM Long 缓存边界（127/128）的非 native 回归测试（改回 `==` 时该测试按预期失败）。本轮 Linux JDK 11 非 native 测试 123/123 零跳过、`mvn -B -DskipTests package` 通过；后端 31/31、实验脚本 78/78（Windows 与 Linux Python 3.10 均通过）。本轮未改 Java 主代码，native 34 项与固定 73 条由推送后的远端 CI 复核。
+
+2026-12-23 P0-9 修复（Windows 本机后端停止与收尾竞态）：原实现在事件循环内持 `run_lock` 同步 `taskkill`（模拟慢失败时并发 `/run_list` 最大延迟 2515 ms），`taskkill` 非零只降级杀根进程（模拟 `fail_fast`/`slow_fail` 下 9 个进程残留 8 个且工作目录残留），运行中停止的 `run.json` 缺失、`error` 误写为 `Java process exited with code 1`，排队取消缺 `run.json`。现改为锁外线程池终止并等待归档收尾、Job Object 清理整棵进程树、停止归档补写 `run.json` 并记录 `Run stopped (...)`、已完成归档优先保留、单次加锁完成详情查询。Windows 本机真实 uvicorn + 多层 `java → cmd → java` 进程树实测 5 场景：慢失败并发 HTTP 最大延迟由 2515 ms 降至 31 ms、快失败与慢失败残留进程均由 8/9 降为 0/9、排队与运行中停止归档 `Stopped/stopped` 一致、临界点两次停止状态唯一、stop 后立即新 run 互不干扰；Linux 与 Windows 后端单测均 34/34 通过（新增 3 项回归测试）。未在真实外部数据库 JDBC 长负载下重采停止用例（验证使用多层 Java/cmd 进程树桩）。
 
 2026-12-22 本轮治理在 Linux JDK 11 分层通过普通 122 项、native 34 项，其中固定历史另计 73 条检查，零跳过。打包 CLI 的 SMT_SI 和 SMT_SER 拒绝图均通过 Graphviz 解析。后端 31 项、实验脚本 75 项、前端单测 4 项、生产构建浏览器 2 项、Docker Web 4 项通过。八个单产品实验复查 61 份已归档结果。本轮未重采外部数据库，Windows 进程树停止未验证。
 

@@ -98,6 +98,9 @@ class ActiveRun:
     stop_requested: bool = False
     finalizing: bool = False
     process: Optional[subprocess.Popen] = None
+    job: Any = None
+    done_event: threading.Event = field(default_factory=threading.Event)
+    archive_completed: bool = False
     history_input: Optional[Path] = None
 
 
@@ -246,14 +249,21 @@ def record_failed_run(run, error, status="Failed"):
             shutil.copyfile(run.history_input, archived)
         metadata.update(history_source_artifact=archived.name, history_source_sha256=source_hash)
     manifest_path = run_dir / "run.json"
+    manifest = None
     if manifest_path.is_file():
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if isinstance(manifest, dict):
-                manifest.update(status=status.lower(), error=str(error))
-                write_json(manifest_path, manifest)
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                manifest = loaded
         except (ValueError, OSError) as manifest_error:
-            print(f"Failed to update interrupted manifest: {manifest_error}")
+            print(f"Failed to read interrupted manifest: {manifest_error}")
+    if manifest is None:
+        manifest = {"schema_version": 1, "run_id": run.run_uid}
+    manifest.update(status=status.lower(), error=str(error))
+    try:
+        write_json(manifest_path, manifest)
+    except OSError as manifest_error:
+        print(f"Failed to write interrupted manifest: {manifest_error}")
     config_file = run_dir / "config.properties"
     if not config_file.exists():
         config_file.write_text(without_database_password(run.config), encoding="utf-8")
@@ -296,18 +306,185 @@ def refresh_archives(run):
             active_runs.pop(run.run_uid, None)
 
 
-def terminate_run(process):
+class _WindowsProcessJob:
+    """Tracks a run in a Windows Job Object configured with KILL_ON_JOB_CLOSE.
+
+    Unlike TerminateProcess on the root Popen handle, terminating or closing this job kills
+    every descendant Java/cmd process in the run tree, even when taskkill fails or stalls.
+    """
+
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+    PROCESS_SET_QUOTA = 0x0100
+    PROCESS_TERMINATE = 0x0001
+
+    def __init__(self, pid):
+        import ctypes
+        from ctypes import wintypes
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class BasicLimitInfo(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("AffinityLimit", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class ExtendedLimitInfo(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BasicLimitInfo),
+                ("IoInfo", IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateJobObject.restype = wintypes.BOOL
+
+        self._kernel32 = kernel32
+        self._ctypes = ctypes
+        self._lock = threading.Lock()
+        self._handle = None
+        handle = kernel32.CreateJobObjectW(None, None)
+        if not handle:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
+        try:
+            info = ExtendedLimitInfo()
+            info.BasicLimitInformation.LimitFlags = self.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not kernel32.SetInformationJobObject(
+                    handle, self.JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    ctypes.byref(info), ctypes.sizeof(info)):
+                raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+            proc_handle = kernel32.OpenProcess(
+                self.PROCESS_SET_QUOTA | self.PROCESS_TERMINATE, False, int(pid))
+            if not proc_handle:
+                raise OSError(ctypes.get_last_error(), "OpenProcess for job assignment failed")
+            try:
+                if not kernel32.AssignProcessToJobObject(handle, proc_handle):
+                    raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
+            finally:
+                kernel32.CloseHandle(proc_handle)
+        except Exception:
+            kernel32.CloseHandle(handle)
+            raise
+        self._handle = handle
+
+    def terminate(self):
+        with self._lock:
+            handle = self._handle
+            if handle:
+                self._kernel32.TerminateJobObject(handle, 1)
+
+    def close(self):
+        with self._lock:
+            handle = self._handle
+            self._handle = None
+        if handle:
+            self._kernel32.CloseHandle(handle)
+
+
+def _kill_descendants_fallback(root_pid):
+    """Best-effort recursive kill used only when no Windows Job Object is attached."""
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    rows = []
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress"],
+            capture_output=True, text=True, timeout=15, creationflags=creationflags)
+        loaded = json.loads(out.stdout or "[]")
+        rows = loaded if isinstance(loaded, list) else ([loaded] if isinstance(loaded, dict) else [])
+    except Exception:
+        rows = []
+    children = {}
+    for row in rows:
+        children.setdefault(row.get("ParentProcessId"), []).append(row.get("ProcessId"))
+    ordered = []
+    stack = list(children.get(root_pid, []))
+    while stack:
+        current = stack.pop()
+        ordered.append(current)
+        stack.extend(children.get(current, []))
+    for pid in reversed(ordered):
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=10, creationflags=creationflags)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def terminate_run(process, job=None):
+    """Signal termination without requiring the caller to hold run_lock."""
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
         if os.name == "posix" and isinstance(process.pid, int):
-            os.killpg(process.pid, signal.SIGTERM)
-        elif os.name == "nt" and isinstance(process.pid, int) and process.poll() is None:
             try:
-                result = subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                                        timeout=10, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-                if result.returncode and process.poll() is None:
-                    process.terminate()
-            except (OSError, subprocess.TimeoutExpired):
-                process.terminate()
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        elif os.name == "nt" and isinstance(process.pid, int):
+            pid = int(process.pid)
+            taskkill_failed = False
+            if process.poll() is None:
+                try:
+                    result = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                                            timeout=8, capture_output=True, creationflags=creationflags)
+                    taskkill_failed = bool(result.returncode)
+                except (OSError, subprocess.TimeoutExpired):
+                    taskkill_failed = True
+            if job is not None:
+                job.terminate()
+            elif taskkill_failed and process.poll() is None:
+                _kill_descendants_fallback(pid)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                if job is not None:
+                    job.terminate()
+                _kill_descendants_fallback(pid)
+                try:
+                    process.kill()
+                except (OSError, ProcessLookupError):
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
         else:
             process.terminate()
     except ProcessLookupError:
@@ -318,6 +495,10 @@ def execute_run(run):
     work_dir = Path(run.work_dir)
     result_dir = Path(run.result_dir)
     source_input = run.history_input
+    with run_lock:
+        if run.archive_completed or run.finalizing:
+            run.done_event.set()
+            return
     try:
         if run.stop_requested:
             raise RuntimeError("Run cancelled before launch")
@@ -337,37 +518,69 @@ def execute_run(run):
         environment.setdefault("ISOVISTA_ROOT", str(Path.cwd()))
         process = subprocess.Popen(["java", "-jar", resolve_jar_path(), str(config_file.resolve())],
                                    cwd=str(work_dir), env=environment, start_new_session=os.name == "posix")
+        job = None
+        if os.name == "nt" and isinstance(process.pid, int):
+            try:
+                job = _WindowsProcessJob(process.pid)
+            except OSError as job_error:
+                print(f"Could not attach {run.run_uid} to a Windows Job Object: {job_error}")
         with run_lock:
             run.process = process
-            if run.stop_requested:
-                terminate_run(process)
+            run.job = job
+            stop_requested_here = run.stop_requested
+        if stop_requested_here:
+            terminate_run(process, job)
         exit_code = process.wait()
         with run_lock:
             run.finalizing = True
-        if exit_code != 0:
-            raise RuntimeError(f"Java process exited with code {exit_code}")
-        if run.stop_requested:
-            raise RuntimeError("Run stopped")
-        verify_archived_run(result_dir, source_input)
+        try:
+            if exit_code != 0:
+                raise RuntimeError(f"Java process exited with code {exit_code}")
+            verify_archived_run(result_dir, source_input)
+        except Exception as exit_error:
+            if run.stop_requested:
+                raise RuntimeError(f"Run stopped ({exit_error})")
+            raise
     except Exception as error:
         status = "Stopped" if run.stop_requested else "Failed"
         print(f"Run {status.lower()}: {error}")
         with run_lock:
             run.finalizing = True
             run.error = str(error)
-        try:
-            record_failed_run(run, error, status)
-        except Exception as record_error:
-            print(f"Failed to archive {status.lower()} run: {record_error}")
+        for attempt in range(2):
+            try:
+                record_failed_run(run, error, status)
+                break
+            except Exception as record_error:
+                print(f"Failed to archive {status.lower()} run: {record_error}")
+                if attempt == 0:
+                    time.sleep(0.1)
     finally:
+        with run_lock:
+            job_to_close = run.job
+            run.job = None
+        if job_to_close is not None:
+            try:
+                job_to_close.close()
+            except Exception as job_close_error:
+                print(f"Failed to close run job object: {job_close_error}")
+        for attempt in range(2):
+            shutil.rmtree(work_dir, ignore_errors=True)
+            if not work_dir.exists():
+                break
+            time.sleep(0.2)
+        if work_dir.exists():
+            print(f"Warning: could not remove run workspace {work_dir}")
         with run_lock:
             run.process = None
             run.ended_at = time.time()
-        shutil.rmtree(work_dir, ignore_errors=True)
-        try:
-            refresh_archives(run)
-        except Exception as error:
-            print(f"Failed to refresh run results: {error}")
+            run.archive_completed = True
+            try:
+                refresh_archives(run)
+            except Exception as error:
+                print(f"Failed to refresh run results: {error}")
+                active_runs.pop(run.run_uid, None)
+            run.done_event.set()
 
 
 def run_worker():
@@ -391,8 +604,8 @@ for _ in range(max_parallel_runs()):
 
 @app.put("/stop")
 async def stop_run(run: Optional[str] = None):
-    target = active_run(run)
     with run_lock:
+        target = active_run(run)
         if (target is None or active_runs.get(target.run_uid) is not target
                 or target.finalizing
                 or target.status not in ("Pending", "Running")
@@ -401,9 +614,31 @@ async def stop_run(run: Optional[str] = None):
         if target.process is None and run is None:
             return JSONResponse(status_code=409, content={"message": "No active process"})
         target.stop_requested = True
-        if target.process is not None:
-            terminate_run(target.process)
         target.status = "Stopping"
+        process = target.process
+        job = target.job
+
+    if process is not None:
+        await run_in_threadpool(terminate_run, process, job)
+        if isinstance(getattr(process, "pid", None), int):
+            await run_in_threadpool(target.done_event.wait, 30)
+    else:
+        with run_lock:
+            if target.archive_completed:
+                return {"message": "Stop requested", "run_uid": target.run_uid}
+            target.finalizing = True
+        error = "Run cancelled before launch"
+        try:
+            await run_in_threadpool(record_failed_run, target, error, "Stopped")
+        except Exception as record_error:
+            print(f"Failed to archive stopped pending run: {record_error}")
+        shutil.rmtree(target.work_dir, ignore_errors=True)
+        with run_lock:
+            target.error = error
+            target.ended_at = time.time()
+            target.archive_completed = True
+            refresh_archives(target)
+            target.done_event.set()
     return {"message": "Stop requested", "run_uid": target.run_uid}
 
 
@@ -496,10 +731,10 @@ async def get_run_list():
 
 @app.get("/run/{run_id}")
 async def get_run(run_id: str):
-    record = active_run(run_id)
-    if record is not None:
-        return to_run(record)
     with run_lock:
+        record = active_runs.get(run_id)
+        if record is not None:
+            return to_run(record)
         return run_store.get(run_id)
 
 
