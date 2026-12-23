@@ -12,62 +12,121 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 jobs:
-  build-and-push-image:
+  build-image:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     outputs:
       digest: ${{ steps.image.outputs.digest }}
+      image_ref: ${{ steps.resolve.outputs.image_ref }}
+      local_image_id: ${{ steps.resolve.outputs.local_image_id }}
+      image_name_lc: ${{ steps.image_name.outputs.image }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: true
+      - name: Compute lowercase image reference
+        id: image_name
+        shell: bash
+        run: echo "image=${REGISTRY}/${IMAGE_NAME,,}" >> "$GITHUB_OUTPUT"
       - name: Login to Container registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Extract metadata (tags, labels) for Docker
+      - name: Extract metadata for Docker
         id: meta
         uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-      - name: Build and push Docker image
+          flavor: latest=false
+          tags: |
+            type=raw,value=ci-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Build Docker image
         id: image
         uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
         with:
           context: .
-          push: true
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          load: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
           build-args: ISOVISTA_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Resolve image reference for tests
+        id: resolve
+        shell: bash
+        env:
+          IMAGE_LC: ${{ steps.image_name.outputs.image }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+          BUILT_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            echo "image_ref=${IMAGE_LC}@${DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "local_image_id=" >> "$GITHUB_OUTPUT"
+          else
+            image_id="$(docker image inspect --format '{{.Id}}' "${BUILT_TAGS%% *}")"
+            echo "image_ref=" >> "$GITHUB_OUTPUT"
+            echo "local_image_id=${image_id}" >> "$GITHUB_OUTPUT"
+            docker save "${image_id}" | gzip -1 > /tmp/isovista-ci-image.tar.gz
+            ls -lh /tmp/isovista-ci-image.tar.gz
+          fi
+      - name: Upload local image for non-main tests
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: isovista-ci-image
+          path: /tmp/isovista-ci-image.tar.gz
+          compression-level: 0
+          retention-days: 1
 
   fixed-regression:
-    needs: build-and-push-image
+    needs: build-image
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       packages: read
     steps:
-      - uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+      - name: Log in to read the published image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Require every declared verdict in the exact runtime image
+      - name: Download local image artifact
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: actions/download-artifact@v4
+        with:
+          name: isovista-ci-image
+          path: /tmp/isovista-image
+      - name: Require every declared verdict in the exact tested image
+        shell: bash
         env:
-          IMAGE_DIGEST: ${{ needs.build-and-push-image.outputs.digest }}
+          IMAGE_REF: ${{ needs.build-image.outputs.image_ref }}
+          LOCAL_IMAGE_ID: ${{ needs.build-image.outputs.local_image_id }}
         run: |
-          docker run --rm "${REGISTRY}/${IMAGE_NAME,,}@${IMAGE_DIGEST}" \
+          set -euo pipefail
+          if [[ -n "${LOCAL_IMAGE_ID}" ]]; then
+            gunzip -c /tmp/isovista-image/isovista-image.tar.gz | docker load
+            ref="${LOCAL_IMAGE_ID}"
+            test "$(docker image inspect --format '{{.Id}}' "${ref}")" = "${LOCAL_IMAGE_ID}"
+          else
+            ref="${IMAGE_REF}"
+            docker pull "${ref}"
+          fi
+          echo "Testing exact image reference: ${ref}"
+          docker run --rm "${ref}" \
             java -cp DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict
 
   web-smoke:
-    needs: build-and-push-image
+    needs: build-image
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: read
@@ -87,20 +146,37 @@ jobs:
           npm ci
           npx playwright install --with-deps --only-shell chromium
       - name: Log in to read the published image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Verify the published image in Chromium
+      - name: Download local image artifact
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: actions/download-artifact@v4
+        with:
+          name: isovista-ci-image
+          path: /tmp/isovista-image
+      - name: Verify the tested image in Chromium
         shell: bash
         env:
-          IMAGE_DIGEST: ${{ needs.build-and-push-image.outputs.digest }}
+          IMAGE_REF: ${{ needs.build-image.outputs.image_ref }}
+          LOCAL_IMAGE_ID: ${{ needs.build-image.outputs.local_image_id }}
           ISOVISTA_WEB_URL: http://127.0.0.1:18081
           BACKEND_URL: http://127.0.0.1:18080
         run: |
-          image="${REGISTRY}/${IMAGE_NAME,,}@${IMAGE_DIGEST}"
-          container=$(docker create --pull always \
+          set -euo pipefail
+          if [[ -n "${LOCAL_IMAGE_ID}" ]]; then
+            gunzip -c /tmp/isovista-image/isovista-image.tar.gz | docker load
+            image="${LOCAL_IMAGE_ID}"
+            pull_policy="never"
+          else
+            image="${IMAGE_REF}"
+            pull_policy="always"
+          fi
+          echo "Testing image in Chromium: ${image}"
+          container=$(docker create --pull "${pull_policy}" \
             --env "VITE_BACKEND_URL=${BACKEND_URL}/" \
             --publish 127.0.0.1:18081:8080 \
             --publish 127.0.0.1:18080:8000 \
@@ -126,3 +202,32 @@ jobs:
           name: docker-web-failures
           path: result/frontend-docker-web/
           if-no-files-found: ignore
+
+  publish-image:
+    needs: [build-image, fixed-regression, web-smoke]
+    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to Container registry
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested digest as :main
+        shell: bash
+        env:
+          IMAGE_REF: ${{ needs.build-image.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          target="${REGISTRY}/${IMAGE_NAME,,}:main"
+          echo "Publishing ${IMAGE_REF} as ${target}"
+          docker buildx imagetools create -t "${target}" "${IMAGE_REF}"
+          expected_digest="${IMAGE_REF#*@}"
+          published_digest="$(docker buildx imagetools inspect "${target}" | awk '/^Digest:/ {print $2; exit}')"
+          echo "Published :main digest=${published_digest}, tested digest=${expected_digest}"
+          test -n "${published_digest}"
+          test "${published_digest}" = "${expected_digest}"
