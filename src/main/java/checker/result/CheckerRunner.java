@@ -75,11 +75,25 @@ public final class CheckerRunner {
 
     public static CheckerResult runPredicate(Checker<?, ?> checker, IsolationLevel isolation, String selection,
                                              PredicateHistory<?> history, String sha, long timeoutMs, Path archive) {
-        var type = PredicateType.of(history);
-        var result = execute(checker, isolation, selection, type.id, sha, timeoutMs,
-                type.limitation(checker, history), () -> type.verify(checker, history, archive));
-        result.getAssumptions().add(type.assumption);
-        return result;
+        try {
+            var type = PredicateType.of(history);
+            var result = execute(checker, isolation, selection, type.id, sha, timeoutMs,
+                    type.limitation(checker, history), () -> type.verify(checker, history, archive));
+            result.getAssumptions().add(type.assumption);
+            return result;
+        } catch (RuntimeException e) {
+            // PredicateType.of and limitation() run before execute(): keep their failures inside
+            // the unified ERROR result instead of letting exceptions escape to the caller.
+            CheckerResult failed = new CheckerResult();
+            failed.setChecker(checkerName(checker.getClass()));
+            failed.setIsolation(selection);
+            failed.setResolvedIsolation(isolation == null ? selection : isolation.toString());
+            failed.setTag(failed.getChecker() + "-" + failed.getResolvedIsolation());
+            failed.setHistorySha256(sha);
+            failed.setCounterexampleFormat("none");
+            String historyLabel = history == null ? "null" : history.getClass().getSimpleName();
+            return fail(failed, unwrap(e), "predicate check setup failed for " + historyLabel);
+        }
     }
 
     private static CheckerResult execute(Checker checker, IsolationLevel isolation, String isolationConfig,

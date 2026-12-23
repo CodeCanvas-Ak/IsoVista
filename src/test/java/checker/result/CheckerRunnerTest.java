@@ -180,6 +180,52 @@ class CheckerRunnerTest {
     }
 
     @Test
+    void unregisteredPredicateHistoryReturnsErrorInsteadOfEscaping() {
+        history.PredicateHistory<Object> unregistered = new history.PredicateHistory<Object>() {
+            @Override public String incompleteReason() { return null; }
+            @Override public Map<String, Object> difference() { return Map.of(); }
+            @Override public String diffFile() { return "diff.json"; }
+        };
+
+        CheckerResult result = CheckerRunner.runPredicate(new StubChecker(true), IsolationLevel.SNAPSHOT_ISOLATION,
+                "SNAPSHOT_ISOLATION", unregistered, "sha-p1", 0L, tempDir);
+
+        assertEquals(CheckerStatus.ERROR, result.getStatus());
+        assertNotNull(result.getError());
+        assertTrue(result.getError().contains("Unregistered history"), result.getError());
+        assertEquals("sha-p1", result.getHistorySha256());
+    }
+
+    @Test
+    void predicateLimitationFailureReturnsErrorInsteadOfEscaping() throws Exception {
+        var range = history.RangeHistory.load(Path.of("benchmarks/regression/range-stable/history.json"));
+        assertNull(range.incompleteReason(), "fixture must be complete so limitation() is reached");
+        var failingChecker = new StubChecker(true) {
+            @Override public String rangeLimitation(history.RangeHistory h) {
+                throw new IllegalStateException("limitation boom");
+            }
+        };
+
+        CheckerResult result = CheckerRunner.runPredicate(failingChecker, IsolationLevel.SNAPSHOT_ISOLATION,
+                "RANGE_SNAPSHOT_ISOLATION", range, "sha-lim", 0L, tempDir);
+
+        assertEquals(CheckerStatus.ERROR, result.getStatus());
+        assertNotNull(result.getError());
+        assertTrue(result.getError().contains("limitation boom"), result.getError());
+    }
+
+    @Test
+    void registeredPredicateKeepsTypeAssumption() throws Exception {
+        var range = history.RangeHistory.load(Path.of("benchmarks/regression/range-stable/history.json"));
+        var result = CheckerRunner.runPredicate(new checker.RangeSnapshot(new java.util.Properties()),
+                IsolationLevel.SNAPSHOT_ISOLATION, "RANGE_SNAPSHOT_ISOLATION", range, "sha-ok", 5000L, tempDir);
+
+        assertEquals(CheckerStatus.ACCEPT, result.getStatus(), result.getError());
+        assertTrue(result.getAssumptions().stream().anyMatch(a -> a.contains("Two identical inclusive scans")),
+                "range predicate assumption must be preserved: " + result.getAssumptions());
+    }
+
+    @Test
     void missingCounterexampleOutputIsRecordedNotFabricated() {
         StubChecker checker = new StubChecker(false);
         checker.dotImplemented = false;
