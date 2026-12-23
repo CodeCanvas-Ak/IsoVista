@@ -190,6 +190,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-23 P0-6 原生 JNI 超时隔离（Linux JDK 11 容器实测）：CLI 非谓词 `text` 路径上的 `NativeSMTChecker`（`SMT_SI`/`SMT_SER`）在 `checker.timeout_ms>0` 时由 `IsolatedCheckerRunner` 拉起独立工作 JVM 执行验证与反例归档（子 JVM 内关闭二次超时防嵌套），父进程以 `timeout_ms` 看门狗等待；超时用 `RuntimeInfoRecorder.destroyProcessTree` 销毁整棵子进程树并清理独立临时工作目录（前缀 `isovista-checker-jvm-`），返回 `status=timeout` 与原因说明而不让卡死的 JNI 调用拖死主进程；子 JVM 异常退出（含原生崩溃）记为 `error` 并附退出码与日志尾部，正常拒绝则把子 JVM 产出的 `conflict.dot` 拷入 `bug_<n>` 归档。谓词检查与 Elle 路径未改，仍保留原进程内执行边界。验证：非 native `mvn -B -o -DexcludedGroups=native clean test` 126/126 零跳过（新增 `IsolatedCheckerRunnerTest` 3 项）；native JUnit（`-Dgroups=native -Dtest='!RegressionSuiteTest'`，排除与 `--strict` 重复的非严格 `RegressionSuiteTest.defaultSuiteMatchesDeclaredVerdicts`）35/35 零跳过（新增 `IsolatedNativeSMTIntegrationTest` 2 项，实测真实原生 SMT 超时隔离）；`mvn -B -o -DskipTests package` 通过；`RegressionSuite --strict` 实测 `total=73 ok=73 skipped=0 mismatch=0 error=0`；打包 CLI 在 `si-dgraph-reject` 上以 `POLYSI+_SNAPSHOT_ISOLATION`（隔离路径）和 `SNAPSHOT_ISOLATION` 同跑，`SMT_SI` 与 `PolySI` 均返回 `reject`、各自归档非空 `conflict.dot`、`history_sha256` 一致且无残留隔离工作目录。远端 CI 尚未在本提交推送前复核。
+
 2026-12-23 第二轮复审补充：修复 `duty_run.py` 旧档 `--recheck` 对原生驱动 journal 归档（`images.json` 只有 `checker_cli`/`source_cli`）误读 `capture.json`/`cli` 抛 `KeyError`，以及缺镜像元数据时误报 `image` 漂移的两处问题；为 `C4.checkCMTAP` 同键跳过补上跨越 JVM Long 缓存边界（127/128）的非 native 回归测试（改回 `==` 时该测试按预期失败）。本轮 Linux JDK 11 非 native 测试 123/123 零跳过、`mvn -B -DskipTests package` 通过；后端 31/31、实验脚本 78/78（Windows 与 Linux Python 3.10 均通过）。本轮未改 Java 主代码，native 34 项与固定 73 条由推送后的远端 CI 复核。
 
 2026-12-23 P0-9 修复（Windows 本机后端停止与收尾竞态）：原实现在事件循环内持 `run_lock` 同步 `taskkill`（模拟慢失败时并发 `/run_list` 最大延迟 2515 ms），`taskkill` 非零只降级杀根进程（模拟 `fail_fast`/`slow_fail` 下 9 个进程残留 8 个且工作目录残留），运行中停止的 `run.json` 缺失、`error` 误写为 `Java process exited with code 1`，排队取消缺 `run.json`。现改为锁外线程池终止并等待归档收尾、Job Object 清理整棵进程树、停止归档补写 `run.json` 并记录 `Run stopped (...)`、已完成归档优先保留、单次加锁完成详情查询。Windows 本机真实 uvicorn + 多层 `java → cmd → java` 进程树实测 5 场景：慢失败并发 HTTP 最大延迟由 2515 ms 降至 31 ms、快失败与慢失败残留进程均由 8/9 降为 0/9、排队与运行中停止归档 `Stopped/stopped` 一致、临界点两次停止状态唯一、stop 后立即新 run 互不干扰；Linux 与 Windows 后端单测均 34/34 通过（新增 3 项回归测试）。未在真实外部数据库 JDBC 长负载下重采停止用例（验证使用多层 Java/cmd 进程树桩）。
@@ -231,7 +233,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 3. 当前风险
 
-- **超时和反例。** CheckerRunner 超时仅清理该工作线程注册的外部进程。线程取消不能保证中止 JNI。固定回归保留逐项独立 JVM。解释器仍可能进行第二次求解，限次解释失败不能推出历史合法。
+- **超时和反例。** CLI 非谓词 text 路径的 `NativeSMTChecker` 在 `timeout_ms>0` 时已移入独立工作 JVM 隔离，超时销毁子进程树，主 JVM 不被 JNI 卡死拖住；谓词与 Elle 路径以及通用 `CheckerRunner` 的线程内 `Future.cancel` 仍不能中止 JNI。固定回归保留逐项独立 JVM。解释器仍可能进行第二次求解，限次解释失败不能推出历史合法。
 
 - **计划边界。** v1 计划记录寄存器操作，跨会话读返回和提交确认由单独的调度文件约束。相同计划可能产生不同的数据库交错和读值。`TpccGenerator` 只生成 Stock-Level 子集的初始行，需显式重载计划。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集边界。** 逐事务尝试刷新 trace，硬中断可能丢失未刷新尾部。带 `incomplete` 标记的采集不能用于检查。采集失败时保留 `current/` 供诊断。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。
