@@ -3,6 +3,7 @@ package regression;
 import checker.CheckerCatalog;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
+import checker.result.IsolatedCheckerRunner;
 import config.Config;
 import history.History;
 import history.RangeHistory;
@@ -195,7 +196,9 @@ public final class RegressionSuite {
         try {
             output = Files.createTempFile("isovista-regression-", ".out");
             errors = Files.createTempFile("isovista-regression-", ".err");
-            Process process = new ProcessBuilder(javaExecutable, "-cp", classpath, CheckExecutor.class.getName(),
+            Process process = new ProcessBuilder(javaExecutable,
+                    "-D" + IsolatedCheckerRunner.DEDICATED_JVM_PROPERTY + "=true",
+                    "-cp", classpath, CheckExecutor.class.getName(),
                     caseDirectory.toString(), String.valueOf(index), probe ? "--probe" : "--run")
                     .redirectOutput(output.toFile())
                     .redirectError(errors.toFile())

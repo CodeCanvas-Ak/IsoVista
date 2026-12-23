@@ -28,6 +28,11 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
         this.config = config;
     }
 
+    /** Constructor configuration of this instance (used to configure isolated worker instances). */
+    public Properties getConfig() {
+        return config;
+    }
+
     protected abstract boolean solve(String path, String historyType, String profilePath);
 
     protected abstract String explain(History<VarType, ValType> input, boolean elle);
@@ -66,6 +71,7 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
             return accepted;
         } finally {
             Files.deleteIfExists(input);
+            Files.deleteIfExists(Path.of(input.toString() + "_ww"));
             Files.deleteIfExists(perf);
             Files.deleteIfExists(directory);
         }

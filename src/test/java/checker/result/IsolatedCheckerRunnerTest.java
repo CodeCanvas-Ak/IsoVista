@@ -46,21 +46,57 @@ class IsolatedCheckerRunnerTest {
     }
 
     @Test
-    void shouldIsolateOnlyForTextNativeCheckerWithTimeout() {
+    void shouldIsolateJniCheckersAcrossSupportedFormatsOnlyWithPositiveTimeout() {
         Properties p = configFor("accept", null);
         p.setProperty(config.Config.CHECKER_ISOLATION, "SNAPSHOT_ISOLATION");
+        Properties serProps = new Properties();
+        serProps.setProperty(config.Config.CHECKER_ISOLATION, "SERIALIZABLE");
         Checker ssm = new SMTCheckerSI<Long, Long>(p);
+        Checker ssmSer = new checker.VeriStrong_SER.SMTCheckerSER<Long, Long>(serProps);
         Checker poly = new PolySI<Long, Long>(p);
+        Checker polySer = new checker.PolySI.PolySER<Long, Long>(serProps);
         Checker viper = new Viper<Long, Long>(p);
+        Checker elle = new checker.elle.Elle(p);
 
         assertTrue(IsolatedCheckerRunner.shouldIsolate(ssm, "text", 1000));
         assertTrue(IsolatedCheckerRunner.shouldIsolate(ssm, "TEXT", 1000));
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(ssm, "elle", 1000));
         assertFalse(IsolatedCheckerRunner.shouldIsolate(ssm, "text", 0));
         assertFalse(IsolatedCheckerRunner.shouldIsolate(ssm, "text", -1));
-        assertFalse(IsolatedCheckerRunner.shouldIsolate(ssm, "elle", 1000));
-        assertFalse(IsolatedCheckerRunner.shouldIsolate(poly, "text", 1000));
+        assertFalse(IsolatedCheckerRunner.shouldIsolate(ssm, "doctor-duty", 1000));
+
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(ssmSer, "text", 1000));
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(ssmSer, "elle", 1000));
+
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(poly, "text", 1000));
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(poly, "elle", 1000));
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(poly, "doctor-duty", 1000));
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(poly, "stock-level", 1000));
+        assertFalse(IsolatedCheckerRunner.shouldIsolate(poly, "range", 1000));
+
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(polySer, "text", 1000));
+        assertTrue(IsolatedCheckerRunner.shouldIsolate(polySer, "doctor-duty", 1000));
+        assertFalse(IsolatedCheckerRunner.shouldIsolate(polySer, "elle", 1000));
+
         assertFalse(IsolatedCheckerRunner.shouldIsolate(viper, "text", 1000));
+        assertFalse(IsolatedCheckerRunner.shouldIsolate(elle, "elle", 1000));
         assertFalse(IsolatedCheckerRunner.shouldIsolate(null, "text", 1000));
+
+        String key = "isovista.checker.dedicatedJvm";
+        String previous = System.getProperty(key);
+        System.setProperty(key, "true");
+        try {
+            assertFalse(IsolatedCheckerRunner.shouldIsolate(ssm, "text", 1000),
+                    "already-isolated worker JVM must not nest another worker");
+            assertFalse(IsolatedCheckerRunner.shouldIsolate(poly, "doctor-duty", 1000),
+                    "already-isolated worker JVM must not nest another worker for predicates");
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
     }
 
     @Test

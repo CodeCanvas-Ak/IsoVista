@@ -10,9 +10,13 @@ import workload.PredicateType;
 import lombok.extern.slf4j.Slf4j;
 import util.RuntimeInfoRecorder;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.Callable;
@@ -53,14 +57,33 @@ public final class CheckerRunner {
         } catch (ReflectiveOperationException | LinkageError e) {
             return constructionFailure(checkerClass, isolation, isolationConfig, historySha256, e);
         }
-        return run(checker, isolation, isolationConfig, history, historyType, historySha256, timeoutMs);
+        return run(checker, isolation, isolationConfig, config, history, historyType, historySha256, timeoutMs, null);
     }
 
     public static CheckerResult run(Checker checker, IsolationLevel isolation,
                                     String isolationConfig, History history,
                                     String historyType, String historySha256, long timeoutMs) {
+        return run(checker, isolation, isolationConfig, null, history, historyType, historySha256, timeoutMs, null);
+    }
+
+    /**
+     * Generic register run. JNI checkers (MonoSAT / SMT native) with a positive timeout run inside a
+     * dedicated worker JVM so an uninterruptible native solve can be hard-killed; non-JNI checkers and
+     * timeoutMs=0 runs keep the existing in-process execution. When historySource is non-null its raw
+     * file bytes are supplied to the worker (preserving elle :fail/abortedWrites).
+     */
+    public static CheckerResult run(Checker checker, IsolationLevel isolation,
+                                    String isolationConfig, Properties config, History history,
+                                    String historyType, String historySha256, long timeoutMs,
+                                    Path historySource) {
+        String limitation = PredicateHistory.handles(historyType) ? "Use a typed predicate history" : null;
+        if (limitation == null && checker != null && IsolatedCheckerRunner.shouldIsolate(checker, historyType, timeoutMs)) {
+            IsolatedCheckerRunner.IsolatedRun isolated = IsolatedCheckerRunner.runIsolated(checker, isolation,
+                    isolationConfig, config, history, historyType, historySha256, timeoutMs, historySource);
+            return finishIsolated(isolated);
+        }
         return execute(checker, isolation, isolationConfig, historyType, historySha256, timeoutMs,
-                PredicateHistory.handles(historyType) ? "Use a typed predicate history" : null, () -> checker.verify(history));
+                limitation, () -> checker.verify(history));
     }
 
     public static CheckerResult runRange(Checker<?, ?> checker, IsolationLevel isolation, String selection,
@@ -77,8 +100,15 @@ public final class CheckerRunner {
                                              PredicateHistory<?> history, String sha, long timeoutMs, Path archive) {
         try {
             var type = PredicateType.of(history);
+            String limitation = type.limitation(checker, history);
+            if (limitation == null && IsolatedCheckerRunner.shouldIsolate(checker, type.id, timeoutMs)) {
+                IsolatedCheckerRunner.IsolatedRun isolated = IsolatedCheckerRunner.runIsolatedPredicate(
+                        checker, isolation, selection, history, type.id, sha, timeoutMs, archive);
+                // Worker's runPredicate already appended type.assumption once.
+                return finishIsolated(isolated);
+            }
             var result = execute(checker, isolation, selection, type.id, sha, timeoutMs,
-                    type.limitation(checker, history), () -> type.verify(checker, history, archive));
+                    limitation, () -> type.verify(checker, history, archive));
             result.getAssumptions().add(type.assumption);
             return result;
         } catch (RuntimeException e) {
@@ -144,9 +174,19 @@ public final class CheckerRunner {
     }
 
     /**
-     * Archives the counterexample produced by a rejected verification.
+     * Archives the counterexample produced by a rejected verification. When verification ran in an
+     * isolated worker JVM, copies the artifact already produced by the worker's own checker instance,
+     * so callers do not need a live in-process verifier on their prototype checker.
      */
     public static String archiveCounterexample(CheckerResult result, Checker checker, Path bugDirectory) {
+        IsolatedCheckerRunner.IsolatedRun isolated = takeRetainedIsolatedRun(result);
+        if (isolated != null) {
+            try {
+                return isolated.copyCounterexampleTo(bugDirectory);
+            } finally {
+                isolated.close();
+            }
+        }
         try {
             result.setCounterexampleRef(null);
             if ("dot".equals(result.getCounterexampleFormat())) {
@@ -229,6 +269,55 @@ public final class CheckerRunner {
             if (!task.isDone()) {
                 task.cancel(true);
                 RuntimeInfoRecorder.destroyRegisteredProcesses(worker);
+            }
+        }
+    }
+
+    private static final List<RetainedIsolatedRun> RETAINED_ISOLATED = new ArrayList<>();
+
+    private static final class RetainedIsolatedRun {
+        final WeakReference<CheckerResult> resultRef;
+        final IsolatedCheckerRunner.IsolatedRun isolated;
+
+        RetainedIsolatedRun(CheckerResult result, IsolatedCheckerRunner.IsolatedRun isolated) {
+            this.resultRef = new WeakReference<>(result);
+            this.isolated = isolated;
+        }
+    }
+
+    private static CheckerResult finishIsolated(IsolatedCheckerRunner.IsolatedRun isolated) {
+        CheckerResult result = isolated.getResult();
+        if (result != null && result.getStatus() == CheckerStatus.REJECT) {
+            synchronized (RETAINED_ISOLATED) {
+                pruneRetainedLocked();
+                RETAINED_ISOLATED.add(new RetainedIsolatedRun(result, isolated));
+            }
+        } else {
+            isolated.close();
+        }
+        return result;
+    }
+
+    private static IsolatedCheckerRunner.IsolatedRun takeRetainedIsolatedRun(CheckerResult result) {
+        synchronized (RETAINED_ISOLATED) {
+            pruneRetainedLocked();
+            for (Iterator<RetainedIsolatedRun> it = RETAINED_ISOLATED.iterator(); it.hasNext(); ) {
+                RetainedIsolatedRun entry = it.next();
+                if (entry.resultRef.get() == result) {
+                    it.remove();
+                    return entry.isolated;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static void pruneRetainedLocked() {
+        for (Iterator<RetainedIsolatedRun> it = RETAINED_ISOLATED.iterator(); it.hasNext(); ) {
+            RetainedIsolatedRun entry = it.next();
+            if (entry.resultRef.get() == null) {
+                entry.isolated.close();
+                it.remove();
             }
         }
     }

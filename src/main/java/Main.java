@@ -3,7 +3,6 @@ import checker.CheckerCatalog;
 import checker.IsolationLevel;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
-import checker.result.IsolatedCheckerRunner;
 import collector.Collector;
 import collector.Capture;
 import collector.DutyCollector;
@@ -330,22 +329,14 @@ public class Main implements Callable<Integer> {
                     RuntimeStageRecorder.updateStage(ConfigParser.getCheckerIsolationAbbreviation(checkerAndIsolation.getRight()) + " Verification");
                     Checker checkerInstance = null;
                     CheckerResult result;
-                    IsolatedCheckerRunner.IsolatedRun isolatedRun = null;
                     try {
                         checkerInstance = checker.getDeclaredConstructor(Properties.class).newInstance(checkerConfig);
-                        if (predicate == null && IsolatedCheckerRunner.shouldIsolate(checkerInstance, historyType, checkerTimeoutMs)) {
-                            isolatedRun = IsolatedCheckerRunner.runIsolated(checkerInstance, isolation,
-                                    checkerAndIsolation.getRight(), checkerConfig, history, historyType,
-                                    historySha256, checkerTimeoutMs);
-                            result = isolatedRun.getResult();
-                            checkerInstance = null;
-                        } else {
-                            result = predicate == null
-                                    ? CheckerRunner.run(checkerInstance, isolation, checkerAndIsolation.getRight(),
-                                            history, historyType, historySha256, checkerTimeoutMs)
-                                    : CheckerRunner.runPredicate(checkerInstance, isolation, checkerAndIsolation.getRight(),
-                                            predicate, historySha256, checkerTimeoutMs, currentDirectory);
-                        }
+                        result = predicate == null
+                                ? CheckerRunner.run(checkerInstance, isolation, checkerAndIsolation.getRight(),
+                                        checkerConfig, history, historyType, historySha256, checkerTimeoutMs,
+                                        historySource)
+                                : CheckerRunner.runPredicate(checkerInstance, isolation, checkerAndIsolation.getRight(),
+                                        predicate, historySha256, checkerTimeoutMs, currentDirectory);
                     } catch (ReflectiveOperationException | LinkageError e) {
                         result = CheckerRunner.constructionFailure(checker, isolation, checkerAndIsolation.getRight(),
                                 historySha256, e);
@@ -379,9 +370,7 @@ public class Main implements Callable<Integer> {
                                 }
                             } else {
                                 outputBugHistory(history, checkerConfig, bugDir);
-                                counterexample = isolatedRun != null
-                                        ? isolatedRun.copyCounterexampleTo(bugDir)
-                                        : CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
+                                counterexample = CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
                             }
                             writeBugMetadata(bugDir, result, counterexample, historySha256);
                             break;
@@ -393,9 +382,6 @@ public class Main implements Callable<Integer> {
                             break;
                         default:
                             log.warn("Checker {} ended with status {}: {}", tag, result.getStatus(), result.getError());
-                    }
-                    if (isolatedRun != null) {
-                        isolatedRun.close();
                     }
                 }
             }

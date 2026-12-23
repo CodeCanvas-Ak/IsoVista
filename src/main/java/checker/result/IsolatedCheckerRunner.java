@@ -3,13 +3,19 @@ package checker.result;
 import checker.Checker;
 import checker.IsolationLevel;
 import checker.NativeSMTChecker;
+import checker.PolySI.PolySI;
+import checker.PolySI.PolySER;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
 import history.History;
-import history.loader.TextHistoryLoader;
+import history.Operation;
+import history.PredicateHistory;
+import history.loader.ElleHistoryLoader;
 import history.serializer.HistorySerializer;
+import javafx.util.Pair;
 import lombok.extern.slf4j.Slf4j;
+import util.HistoryLoaderFactory;
 import util.HistorySerializerFactory;
 import util.RuntimeInfoRecorder;
 
@@ -33,6 +39,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
@@ -40,61 +47,124 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * Runs JNI-backed native checkers (NativeSMTChecker on text histories) in a dedicated worker JVM
- * when a checker timeout is configured, so that an uninterruptible native solver blocked inside
- * libmonosat can be hard-killed together with its process tree without touching the main JVM,
- * other parallel checkers, or processes owned by other threads.
+ * Runs JNI-backed checkers (SMT_SI / SMT_SER via libmonosat+smtchecker, PolySI / PolySER via MonoSAT)
+ * in a dedicated worker JVM when a positive timeout is configured, so that an uninterruptible native
+ * solve can be hard-killed together with its process tree without touching the caller JVM.
+ *
+ * Cross-JVM contract:
+ * <ul>
+ *   <li>text: canonical TextHistorySerializer input (or verbatim source file bytes when supplied).</li>
+ *   <li>elle: verbatim source snapshot bytes when supplied; otherwise ElleHistorySerializer plus
+ *       explicit :fail lines for abortedWrites so no aborted-write evidence is lost.</li>
+ *   <li>predicate: PredicateHistory.JSON serialization reloaded via PredicateHistory.load(type.id, path),
+ *       keeping type.id, assumption, limitation and projection archive side files (*_versions.txt).</li>
+ * </ul>
  */
 @Slf4j
 public final class IsolatedCheckerRunner {
 
+    /** Set on worker/check-executor JVMs that are already dedicated isolated processes. */
+    public static final String DEDICATED_JVM_PROPERTY = "isovista.checker.dedicatedJvm";
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String COUNTEREXAMPLE_DIR = "counterexample";
+    private static final String ARCHIVE_DIR = "archive";
     private static final String RESULT_FILE = "result.json";
     private static final String META_FILE = "meta.properties";
     private static final String CONFIG_FILE = "config.properties";
-    private static final String HISTORY_FILE = "history.txt";
     private static final long KILL_CONFIRM_TIMEOUT_MS = 5000L;
+
+    /** All live worker temp directories; removed on close and cleaned on normal JVM shutdown. */
+    private static final Set<Path> LIVE_WORK_DIRS = ConcurrentHashMap.newKeySet();
+
+    static {
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                for (Path dir : LIVE_WORK_DIRS) {
+                    deleteQuietly(dir);
+                }
+            }, "isolated-checker-cleanup"));
+        } catch (IllegalStateException ignored) {
+            // JVM already shutting down
+        }
+    }
 
     private IsolatedCheckerRunner() {
     }
 
-    /** Only isolate native JNI checkers on plain text histories with a positive timeout. */
+    /** True for checkers that invoke JNI native code (libmonosat / smtchecker) in-process. */
+    public static boolean isJniChecker(Checker<?, ?> checker) {
+        return checker != null && isJniCheckerClass(checker.getClass());
+    }
+
+    public static boolean isJniCheckerClass(Class<?> type) {
+        return type != null && (NativeSMTChecker.class.isAssignableFrom(type)
+                || PolySI.class.isAssignableFrom(type)
+                || PolySER.class.isAssignableFrom(type));
+    }
+
+    /** Isolate JNI checkers for supported history formats when timeoutMs > 0 and not already in a worker. */
     public static boolean shouldIsolate(Checker<?, ?> checker, String historyType, long timeoutMs) {
-        return checker instanceof NativeSMTChecker
-                && timeoutMs > 0
-                && "text".equalsIgnoreCase(historyType);
+        if (timeoutMs <= 0 || Boolean.getBoolean(DEDICATED_JVM_PROPERTY)
+                || !isJniChecker(checker) || historyType == null) {
+            return false;
+        }
+        try {
+            return checker.supportsHistoryType(historyType);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     public static IsolatedRun runIsolated(Checker checker, IsolationLevel isolation,
                                           String isolationConfig, Properties config, History history,
                                           String historyType, String historySha256, long timeoutMs) {
-        String format = "dot";
-        try {
-            format = checker.counterexampleFormat();
-        } catch (RuntimeException | Error ignored) {
-            // keep default dot format for timeout reporting
-        }
-        return runIsolated(checker.getClass(), isolation, isolationConfig, config, history,
-                historyType, historySha256, timeoutMs, format);
+        return runIsolated(checker, isolation, isolationConfig, config, history, historyType,
+                historySha256, timeoutMs, null);
+    }
+
+    /** Non-predicate isolated run; historySource (if non-null) supplies verbatim source file bytes. */
+    public static IsolatedRun runIsolated(Checker checker, IsolationLevel isolation,
+                                          String isolationConfig, Properties config, History history,
+                                          String historyType, String historySha256, long timeoutMs,
+                                          Path historySource) {
+        String format = safeCounterexampleFormat(checker);
+        Class<? extends Checker> checkerClass = checker.getClass().asSubclass(Checker.class);
+        return runIsolatedCore(checkerClass, checker, isolation, isolationConfig, config, history, null,
+                historyType, historySha256, timeoutMs, format, historySource, null);
     }
 
     public static IsolatedRun runIsolated(Class<? extends Checker> checkerClass, IsolationLevel isolation,
                                           String isolationConfig, Properties config, History history,
                                           String historyType, String historySha256, long timeoutMs) {
-        return runIsolated(checkerClass, isolation, isolationConfig, config, history,
-                historyType, historySha256, timeoutMs, "dot");
+        return runIsolatedCore(checkerClass, null, isolation, isolationConfig, config, history, null,
+                historyType, historySha256, timeoutMs, "dot", null, null);
+    }
+
+    /** Predicate isolated run preserving type.id, assumption, limitation and archive side files. */
+    public static IsolatedRun runIsolatedPredicate(Checker checker, IsolationLevel isolation,
+                                                   String selection, PredicateHistory<?> history,
+                                                   String historyType, String historySha256,
+                                                   long timeoutMs, Path archive) {
+        Class<? extends Checker> checkerClass = checker.getClass().asSubclass(Checker.class);
+        String format = safeCounterexampleFormat(checker);
+        return runIsolatedCore(checkerClass, checker, isolation, selection, null, null, history,
+                historyType, historySha256, timeoutMs, format, null, archive);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static IsolatedRun runIsolated(Class<? extends Checker> checkerClass, IsolationLevel isolation,
-                                           String isolationConfig, Properties config, History history,
-                                           String historyType, String historySha256, long timeoutMs,
-                                           String timeoutCounterexampleFormat) {
+    private static IsolatedRun runIsolatedCore(Class<? extends Checker> checkerClass, Checker<?, ?> checkerInstance,
+                                               IsolationLevel isolation,
+                                               String isolationConfig, Properties config, History history,
+                                               PredicateHistory<?> predicate, String historyType,
+                                               String historySha256, long timeoutMs,
+                                               String timeoutCounterexampleFormat, Path historySource,
+                                               Path archive) {
         long startedAt = System.nanoTime();
         Path workDir;
         try {
             workDir = Files.createTempDirectory("isovista-checker-jvm-");
+            LIVE_WORK_DIRS.add(workDir);
         } catch (IOException e) {
             CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
                     timeoutCounterexampleFormat, startedAt);
@@ -108,21 +178,35 @@ public final class IsolatedCheckerRunner {
             Path tmpDir = Files.createDirectories(workDir.resolve("tmp"));
             Path resultDir = Files.createDirectories(workDir.resolve("result"));
             Path ceDir = Files.createDirectories(resultDir.resolve(COUNTEREXAMPLE_DIR));
-            Path inputHistory = workDir.resolve(HISTORY_FILE);
+            Path workerArchiveDir = Files.createDirectories(resultDir.resolve(ARCHIVE_DIR));
 
-            HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer("text");
-            serializer.serializeHistory(history, inputHistory.toString());
-
-            Properties workerConfig = new Properties();
-            if (config != null) {
-                workerConfig.putAll(config);
+            Properties meta = new Properties();
+            boolean predicateMode = predicate != null;
+            if (predicateMode) {
+                Path jsonInput = workDir.resolve("history_input.json");
+                PredicateHistory.JSON.writeValue(jsonInput.toFile(), predicate);
+                meta.setProperty("input_file", jsonInput.getFileName().toString());
+                meta.setProperty("is_predicate", "true");
+            } else {
+                String suffix = "elle".equalsIgnoreCase(historyType) ? ".edn" : ".txt";
+                Path inputHistory = workDir.resolve("history_input" + suffix);
+                if (historySource != null && Files.isRegularFile(historySource)) {
+                    Files.copy(historySource, inputHistory, StandardCopyOption.REPLACE_EXISTING);
+                } else if ("elle".equalsIgnoreCase(historyType)) {
+                    writeElleInput(history, inputHistory);
+                } else {
+                    HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer("text");
+                    serializer.serializeHistory(history, inputHistory.toString());
+                }
+                meta.setProperty("input_file", inputHistory.getFileName().toString());
+                meta.setProperty("is_predicate", "false");
             }
-            workerConfig.setProperty(Config.HISTORY_TYPE, historyType);
+
+            Properties workerConfig = buildWorkerConfig(checkerClass, checkerInstance, isolation, config, historyType);
             try (OutputStream out = Files.newOutputStream(workDir.resolve(CONFIG_FILE))) {
                 workerConfig.store(out, "isolated checker config");
             }
 
-            Properties meta = new Properties();
             meta.setProperty("checker_class", checkerClass.getName());
             meta.setProperty("isolation", isolation == null ? "" : isolation.name());
             meta.setProperty("isolation_config", isolationConfig == null ? "" : isolationConfig);
@@ -136,6 +220,8 @@ public final class IsolatedCheckerRunner {
             boolean windows = isWindows();
             command.add(Paths.get(System.getProperty("java.home"), "bin",
                     windows ? "java.exe" : "java").toString());
+            command.add("-Dfile.encoding=UTF-8");
+            command.add("-D" + DEDICATED_JVM_PROPERTY + "=true");
             command.add("-Djava.io.tmpdir=" + tmpDir);
             String libraryPath = System.getProperty("java.library.path");
             if (libraryPath != null && !libraryPath.isEmpty()) {
@@ -159,6 +245,8 @@ public final class IsolatedCheckerRunner {
                     process.destroyForcibly();
                     process.waitFor(KILL_CONFIRM_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 }
+                // Projection side files are written before solving; keep them like in-process runs do.
+                syncArchiveBestEffort(workerArchiveDir, archive);
                 CheckerResult timeout = baseResult(checkerClass, isolation, isolationConfig, historySha256,
                         timeoutCounterexampleFormat, startedAt);
                 timeout.setStatus(CheckerStatus.TIMEOUT);
@@ -176,13 +264,15 @@ public final class IsolatedCheckerRunner {
                     if (restored.getChecker() == null || restored.getStatus() == null) {
                         throw new IOException("incomplete result.json from isolated worker");
                     }
+                    copyArchiveFiles(workerArchiveDir, archive);
                     return new IsolatedRun(restored, workDirForCleanup);
                 } catch (Exception e) {
-                    log.warn("Cannot parse isolated worker result.json: {}", e.toString());
+                    log.warn("Cannot restore isolated worker result.json: {}", e.toString());
                 }
             }
 
             String logTail = tailOfLog(workDir.resolve("worker.log"));
+            syncArchiveBestEffort(workerArchiveDir, archive);
             CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
                     timeoutCounterexampleFormat, startedAt);
             failed.setStatus(CheckerStatus.ERROR);
@@ -195,7 +285,7 @@ public final class IsolatedCheckerRunner {
             CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
                     timeoutCounterexampleFormat, startedAt);
             failed.setStatus(CheckerStatus.ERROR);
-            failed.setError("isolated worker launch failed: " + unwrap(e));
+            failed.setError("isolated worker execution failed: " + unwrap(e));
             return new IsolatedRun(failed, null);
         }
     }
@@ -224,15 +314,29 @@ public final class IsolatedCheckerRunner {
             String isolationName = emptyToNull(meta.getProperty("isolation"));
             IsolationLevel isolation = isolationName == null ? null : IsolationLevel.valueOf(isolationName);
             String historySha256 = emptyToNull(meta.getProperty("history_sha256"));
+            Path inputPath = workDir.resolve(meta.getProperty("input_file", "history_input.txt"));
+            Path workerArchive = workDir.resolve("result").resolve(ARCHIVE_DIR);
+            Files.createDirectories(workerArchive);
+            boolean predicateMode = Boolean.parseBoolean(meta.getProperty("is_predicate", "false"));
 
             Class<?> rawClass = Class.forName(meta.getProperty("checker_class"));
             Class<? extends Checker> checkerClass = (Class<? extends Checker>) rawClass;
             CheckerResult result;
             try {
                 Checker checker = checkerClass.getDeclaredConstructor(Properties.class).newInstance(config);
-                History history = new TextHistoryLoader().loadHistory(workDir.resolve(HISTORY_FILE).toString());
-                result = CheckerRunner.run(checker, isolation, isolationConfig, history,
-                        historyType, historySha256, 0L);
+                if (predicateMode) {
+                    PredicateHistory<?> history = PredicateHistory.load(historyType, inputPath);
+                    if (!historyType.equalsIgnoreCase(workload.PredicateType.of(history).id)) {
+                        throw new IOException("Loaded predicate type does not match requested type " + historyType);
+                    }
+                    result = CheckerRunner.runPredicate(checker, isolation, isolationConfig, history,
+                            historySha256, 0L, workerArchive);
+                } else {
+                    History history = HistoryLoaderFactory.getHistoryLoader(historyType.toLowerCase(Locale.ROOT))
+                            .loadHistory(inputPath.toString());
+                    result = CheckerRunner.run(checker, isolation, isolationConfig, history,
+                            historyType, historySha256, 0L);
+                }
                 if (result.getStatus() == CheckerStatus.REJECT) {
                     Path ceDir = workDir.resolve("result").resolve(COUNTEREXAMPLE_DIR);
                     Files.createDirectories(ceDir);
@@ -259,6 +363,7 @@ public final class IsolatedCheckerRunner {
     public static final class IsolatedRun implements AutoCloseable {
         public final CheckerResult result;
         private final Path workDir;
+        private boolean closed;
 
         private IsolatedRun(CheckerResult result, Path workDir) {
             this.result = result;
@@ -292,6 +397,7 @@ public final class IsolatedCheckerRunner {
                 }
                 Files.createDirectories(bugDirectory);
                 Files.copy(source, bugDirectory.resolve(ref), StandardCopyOption.REPLACE_EXISTING);
+                result.setCounterexampleRef(ref);
                 return ref;
             } catch (IOException e) {
                 result.setCounterexampleRef(null);
@@ -301,10 +407,128 @@ public final class IsolatedCheckerRunner {
         }
 
         @Override
-        public void close() {
-            if (workDir != null) {
+        public synchronized void close() {
+            if (!closed) {
+                closed = true;
                 deleteQuietly(workDir);
             }
+        }
+    }
+
+    private static Properties buildWorkerConfig(Class<? extends Checker> checkerClass, Checker<?, ?> checkerInstance,
+                                                IsolationLevel isolation,
+                                                Properties config, String historyType) {
+        Properties workerConfig = new Properties();
+        if (checkerInstance instanceof PolySI) {
+            Properties instanceConfig = ((PolySI<?, ?>) checkerInstance).getConfig();
+            if (instanceConfig != null) {
+                workerConfig.putAll(instanceConfig);
+            }
+        } else if (checkerInstance instanceof NativeSMTChecker) {
+            Properties instanceConfig = ((NativeSMTChecker<?, ?>) checkerInstance).getConfig();
+            if (instanceConfig != null) {
+                workerConfig.putAll(instanceConfig);
+            }
+        }
+        if (config != null) {
+            workerConfig.putAll(config);
+        }
+        workerConfig.setProperty(Config.HISTORY_TYPE, historyType);
+        String checkerIsolation = isolation != null ? isolation.name() : null;
+        if (checkerIsolation == null) {
+            String existing = workerConfig.getProperty(Config.CHECKER_ISOLATION);
+            try {
+                checkerIsolation = IsolationLevel.valueOf(existing).name();
+            } catch (RuntimeException e) {
+                checkerIsolation = PolySER.class.isAssignableFrom(checkerClass)
+                        ? IsolationLevel.SERIALIZABLE.name() : IsolationLevel.SNAPSHOT_ISOLATION.name();
+            }
+        }
+        workerConfig.setProperty(Config.CHECKER_ISOLATION, checkerIsolation);
+        return workerConfig;
+    }
+
+    private static void writeElleInput(History<?, ?> history, Path target) throws IOException {
+        // ElleHistoryLoader.parseEvent requires the inner ']' immediately after the value/list
+        // (no trailing space); ElleHistorySerializer's "[ ... ]" cannot be parsed back by it.
+        List<String> lines = new ArrayList<>();
+        history.getTransactions().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(entry -> {
+                    List<String> events = new ArrayList<>();
+                    for (Operation<?, ?> op : entry.getValue().getOps()) {
+                        Object value = op.getValue();
+                        if (value instanceof ElleHistoryLoader.ElleValue) {
+                            String edn = ((ElleHistoryLoader.ElleValue) value).toEdn();
+                            if ("null".equals(edn)) {
+                                continue; // null sentinel init write, rebuilt by withElleInitialization
+                            }
+                            if (op.getType() == Operation.Type.READ) {
+                                String listEdn = (edn.startsWith("[") || "nil".equals(edn)) ? edn : "[" + edn + "]";
+                                events.add("[:r " + op.getKey() + " " + listEdn + "]");
+                            } else {
+                                events.add("[:append " + op.getKey() + " " + edn + "]");
+                            }
+                        } else {
+                            events.add("[:append " + op.getKey() + " " + value + "]");
+                        }
+                    }
+                    if (!events.isEmpty()) {
+                        StringBuilder line = new StringBuilder("{:type :ok, :process ")
+                                .append(entry.getValue().getSession().getId()).append(", :value [ ");
+                        line.append(String.join(" ", events)).append("]}");
+                        lines.add(line.toString());
+                    }
+                });
+        Set<?> aborted = history.getAbortedWrites();
+        if (aborted != null) {
+            for (Object item : aborted) {
+                if (!(item instanceof Pair)) {
+                    continue;
+                }
+                Pair<?, ?> pair = (Pair<?, ?>) item;
+                Object value = pair.getValue();
+                String valueEdn = value instanceof ElleHistoryLoader.ElleValue
+                        ? ((ElleHistoryLoader.ElleValue) value).toEdn() : String.valueOf(value);
+                lines.add("{:type :fail, :process 0, :value [ [:append "
+                        + pair.getKey() + " " + valueEdn + "]]}");
+            }
+        }
+        Files.write(target, lines, StandardCharsets.UTF_8);
+    }
+
+    private static void copyArchiveFiles(Path workerArchive, Path callerArchive) throws IOException {
+        if (callerArchive == null || !Files.isDirectory(workerArchive)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(workerArchive)) {
+            for (Path source : paths.filter(Files::isRegularFile).collect(Collectors.toList())) {
+                Path target = callerArchive.resolve(workerArchive.relativize(source));
+                Files.createDirectories(target.getParent());
+                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            throw new IOException("copying isolated predicate archive files failed: " + e, e);
+        }
+    }
+
+    private static void syncArchiveBestEffort(Path workerArchive, Path callerArchive) {
+        if (callerArchive == null) {
+            return;
+        }
+        try {
+            copyArchiveFiles(workerArchive, callerArchive);
+        } catch (Exception e) {
+            log.warn("Could not copy isolated timeout archive side files: {}", e.toString());
+        }
+    }
+
+    private static String safeCounterexampleFormat(Checker<?, ?> checker) {
+        try {
+            String format = checker.counterexampleFormat();
+            return format == null ? "dot" : format;
+        } catch (RuntimeException | Error e) {
+            return "dot";
         }
     }
 
@@ -395,7 +619,7 @@ public final class IsolatedCheckerRunner {
                     .getCodeSource().getLocation().toURI()).toAbsolutePath().normalize();
             addUnique(codeLocation, entries);
             Path sibling = codeLocation.resolveSibling("classes");
-            if (Files.isDirectory(sibling)) {
+            if (Files.isDirectory(codeLocation) && Files.isDirectory(sibling)) {
                 addUnique(sibling, entries);
             }
         } catch (URISyntaxException | SecurityException ignored) {
@@ -444,8 +668,8 @@ public final class IsolatedCheckerRunner {
                 return "";
             }
             String content = Files.readString(logFile, StandardCharsets.UTF_8).trim();
-            if (content.length() > 300) {
-                content = content.substring(content.length() - 300);
+            if (content.length() > 600) {
+                content = content.substring(content.length() - 600);
             }
             return content.replace('\n', ' ').replace('\r', ' ').trim();
         } catch (IOException e) {
@@ -454,7 +678,11 @@ public final class IsolatedCheckerRunner {
     }
 
     private static void deleteQuietly(Path dir) {
-        if (dir == null || !Files.exists(dir)) {
+        if (dir == null) {
+            return;
+        }
+        LIVE_WORK_DIRS.remove(dir);
+        if (!Files.exists(dir)) {
             return;
         }
         try (Stream<Path> walk = Files.walk(dir)) {

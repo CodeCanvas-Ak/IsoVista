@@ -34,6 +34,11 @@ public class PolySI<VarType, ValType> implements Checker<VarType, ValType> {
         }
     }
 
+    /** Constructor configuration of this instance (used to configure isolated worker instances). */
+    public Properties getConfig() {
+        return config;
+    }
+
     @Override
     public boolean verify(History<VarType, ValType> history) {
         return audit(history);
