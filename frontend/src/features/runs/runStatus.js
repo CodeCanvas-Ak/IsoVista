@@ -15,3 +15,17 @@ export function runStatus(run) {
         ? { label: 'Incomplete', type: 'warning' }
         : { label: 'All checks accepted', type: 'success' }
 }
+
+export function checkerDetails(check) {
+    if (!check) {
+        return ''
+    }
+    if (check.error || check.skipped_reason) {
+        return check.error || check.skipped_reason
+    }
+    if (check.status === 'reject' && !check.counterexample_ref) {
+        const reason = check.counterexample_note ? ': ' + check.counterexample_note : ''
+        return 'Rejected, but counterexample graph is unavailable' + reason
+    }
+    return ''
+}

@@ -640,6 +640,64 @@ class BackendMainTest(unittest.TestCase):
             self.assertEqual({"checker": "PolySI", "isolation": "SNAPSHOT_ISOLATION",
                               "run_uid": "run_1", "bug_uid": "run_1:bug_0"}, result["context"])
 
+    def test_rejected_bug_without_dot_reports_unavailable_with_reason_and_run_details(self):
+        from fastapi.encoders import jsonable_encoder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = self.write_run(root)
+            metadata_path = run_dir / "metadata.json"
+            run_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
+            note = "checker produced a non-empty DOT file with no graph statements"
+            run_meta["checker_results"] = [{
+                "checker": "PolySER", "isolation": "SERIALIZABLE", "status": "reject",
+                "duration_ms": 12, "counterexample_ref": None,
+                "counterexample_format": "dot", "counterexample_note": note,
+            }]
+            metadata_path.write_text(json.dumps(run_meta), encoding="utf-8")
+            bug_dir = run_dir / "bug_0"
+            (bug_dir / "bug.json").write_text(json.dumps({
+                "checker": "PolySER", "isolation": "SERIALIZABLE", "status": "reject",
+                "counterexample": None, "counterexample_format": "dot", "counterexample_note": note,
+            }), encoding="utf-8")
+
+            bug_store = self.main.BugStore(str(root))
+            bug_store.scan()
+            run_store = self.main.RunStore(str(root))
+            run_store.scan()
+
+            with mock.patch.object(self.main, "bug_store", bug_store), \
+                 mock.patch.object(self.main, "run_store", run_store), \
+                 mock.patch.dict(self.main.active_runs, {}, clear=True):
+                view_json = jsonable_encoder(asyncio.run(self.main.view_bug("run_1:bug_0")))
+                run_json = jsonable_encoder(asyncio.run(self.main.get_run("run_1")))
+
+            self.assertEqual([], view_json["nodes"])
+            self.assertEqual([], view_json["edges"])
+            self.assertNotIn("counterexample", view_json)
+            self.assertIn("not available", view_json["message"])
+            self.assertIn(note, view_json["message"])
+            self.assertEqual("reject", run_json["checker_results"][0]["status"])
+            self.assertIn(note, run_json["checker_results"][0]["counterexample_note"])
+            self.assertIsNone(run_json["checker_results"][0]["counterexample_ref"])
+
+    def test_unparseable_dot_appends_reason_when_present_without_breaking_legacy_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = self.write_run(root)
+            bug_dir = run_dir / "bug_0"
+            (bug_dir / "conflict.dot").write_text("digraph {", encoding="utf-8")
+            (bug_dir / "bug.json").write_text(json.dumps({
+                "checker": "PolySER", "isolation": "SERIALIZABLE", "status": "reject",
+                "counterexample_note": "solver conflicts had no consistent cycle",
+            }), encoding="utf-8")
+            store = self.main.BugStore(str(root))
+            store.scan()
+            with mock.patch.object(self.main, "bug_store", store):
+                result = asyncio.run(self.main.view_bug("run_1:bug_0"))
+            self.assertIn("could not be parsed", result["message"])
+            self.assertIn("solver conflicts had no consistent cycle", result["message"])
+
     def test_view_reports_svg_without_treating_it_as_dot(self):
         with tempfile.TemporaryDirectory() as tmp:
             plot = Path(tmp) / "conflict-1.svg"

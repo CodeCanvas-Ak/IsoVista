@@ -291,30 +291,54 @@ public class Utils {
             if (edgeList == null || edgeList.isEmpty()) {
                 return "";
             }
-            var builder = new StringBuilder();
+            List<String> refs = new ArrayList<>();
             for (var edge : edgeList) {
-                builder.append(String.format("%s -> %s, ", edge.source(), edge.target()));
+                refs.add(String.format("%s -> %s", edge.source(), edge.target()));
             }
-            builder.delete(builder.length() - 2, builder.length());
-            return builder.toString();
+            Collections.sort(refs);
+            return String.join(", ", refs);
         };
+
+        Comparator<Transaction<KeyType, ValueType>> txnCmp = Comparator
+                .comparingLong((Transaction<KeyType, ValueType> t) -> t.getId())
+                .thenComparingLong(t -> t.getSession() == null ? -1L : t.getSession().getId());
+        Comparator<EndpointPair<Transaction<KeyType, ValueType>>> pairCmp = (a, b) -> {
+            int c = Long.compare(a.source().getId(), b.source().getId());
+            if (c != 0) return c;
+            c = Long.compare(a.target().getId(), b.target().getId());
+            if (c != 0) return c;
+            long sa = a.source().getSession() == null ? -1L : a.source().getSession().getId();
+            long sb = b.source().getSession() == null ? -1L : b.source().getSession().getId();
+            return Long.compare(sa, sb);
+        };
+        Comparator<Edge<KeyType>> edgeCmp = (a, b) -> {
+            int c = a.getType().name().compareTo(b.getType().name());
+            return c != 0 ? c : String.valueOf(a.getKey()).compareTo(String.valueOf(b.getKey()));
+        };
+
+        List<Transaction<KeyType, ValueType>> orderedTxns = new ArrayList<>(transactions);
+        orderedTxns.sort(txnCmp);
 
         var builder = new StringBuilder();
         builder.append("digraph ").append(anomaly).append(" {\n");
 
-        for (var txn : transactions) {
+        for (var txn : orderedTxns) {
             boolean inCycle = mainCycle.stream().anyMatch(p -> p.getKey().source().equals(txn) || p.getKey().target().equals(txn));
             builder.append(String.format("\"%s\" [id=\"%s\" ops=\"%s\" relate_to=\"%s\" in_cycle=%s];\n",
                     txn, txn, txn.getOps(), edgesToStr.apply(txnRelateToMap.get(txn)), inCycle));
         }
 
-        for (var e : edges.entrySet()) {
+        List<Map.Entry<EndpointPair<Transaction<KeyType, ValueType>>, Collection<Edge<KeyType>>>> orderedEdges =
+                new ArrayList<>(edges.entrySet());
+        orderedEdges.sort(Map.Entry.comparingByKey(pairCmp));
+        for (var e : orderedEdges) {
             var pair = e.getKey();
-            var keys = e.getValue();
+            List<Edge<KeyType>> sortedKeys = new ArrayList<>(e.getValue());
+            sortedKeys.sort(edgeCmp);
             var label = new StringBuilder();
             boolean inCycle = mainCycle.stream().anyMatch(p -> p.getKey().equals(pair));
 
-            for (var k : keys) {
+            for (var k : sortedKeys) {
                 if (k.getType() != EdgeType.SO) {
                     label.append(String.format("%s %s\\n", k.getType(), k.getKey()));
                 } else {
@@ -326,12 +350,16 @@ public class Utils {
                     pair.source(), pair.target(), pair.source(), pair.target(), label, edgesToStr.apply(edgeRelateToMap.get(pair)), inCycle));
         }
 
-        for (var e : oppositeEdges.entrySet()) {
+        List<Map.Entry<EndpointPair<Transaction<KeyType, ValueType>>, Collection<Edge<KeyType>>>> orderedOpp =
+                new ArrayList<>(oppositeEdges.entrySet());
+        orderedOpp.sort(Map.Entry.comparingByKey(pairCmp));
+        for (var e : orderedOpp) {
             var pair = e.getKey();
-            var keys = e.getValue();
+            List<Edge<KeyType>> sortedKeys = new ArrayList<>(e.getValue());
+            sortedKeys.sort(edgeCmp);
             var label = new StringBuilder();
 
-            for (var k : keys) {
+            for (var k : sortedKeys) {
                 if (k.getType() != EdgeType.SO) {
                     label.append(String.format("%s %s\\n", k.getType(), k.getKey()));
                 } else {

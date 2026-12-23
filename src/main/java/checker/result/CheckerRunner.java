@@ -175,6 +175,12 @@ public final class CheckerRunner {
                 result.setCounterexampleNote("checker produced an empty DOT file");
                 return null;
             }
+            String dotText = new String(java.nio.file.Files.readAllBytes(dot), java.nio.charset.StandardCharsets.UTF_8);
+            if (!hasGraphStatements(dotText)) {
+                java.nio.file.Files.delete(dot);
+                result.setCounterexampleNote("checker produced a non-empty DOT file with no graph statements");
+                return null;
+            }
             result.setCounterexampleRef("conflict.dot");
             return "conflict.dot";
         }
@@ -211,6 +217,16 @@ public final class CheckerRunner {
                 RuntimeInfoRecorder.destroyRegisteredProcesses(worker);
             }
         }
+    }
+
+    private static boolean hasGraphStatements(String content) {
+        if (content == null) return false;
+        String text = content.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("(?m)//.*$", " ");
+        int graphIdx = text.indexOf("digraph");
+        int open = graphIdx >= 0 ? text.indexOf('{', graphIdx) : -1;
+        int close = open >= 0 ? text.lastIndexOf('}') : -1;
+        if (open < 0 || close <= open) return false;
+        return !text.substring(open + 1, close).replace(";", " ").trim().isEmpty();
     }
 
     private static CheckerResult fail(CheckerResult result, Throwable cause, String message) {

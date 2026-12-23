@@ -30,7 +30,7 @@ import {
   get_run_profile,
   get_runtime_info, get_runtime_stage,
 } from "@/api/api.js";
-import {runStatus} from './runStatus.js';
+import {checkerDetails, runStatus} from './runStatus.js';
 
 const props = defineProps({
   run_id: {
@@ -600,7 +600,7 @@ onUnmounted(() => {
           <el-table-column prop="status" label="Status" width="140" />
           <el-table-column prop="duration_ms" label="Duration (ms)" width="150" />
           <el-table-column label="Details">
-            <template #default="{ row }">{{ row.error || row.skipped_reason }}</template>
+            <template #default="{ row }">{{ checkerDetails(row) }}</template>
           </el-table-column>
         </el-table>
       </template>

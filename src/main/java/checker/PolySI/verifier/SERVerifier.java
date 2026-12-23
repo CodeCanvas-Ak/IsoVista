@@ -113,7 +113,11 @@ public class SERVerifier<KeyType, ValueType> {
             return;
         }
 
-        var dotOutputStr = AnomalyInterpreter.interpretSER(history);
+        // Reuse this verifier's first-round UNSAT evidence before launching another full solve.
+        String dotOutputStr = conflicts != null ? AnomalyInterpreter.interpretConflictsEvidence(conflicts) : "";
+        if (dotOutputStr.isEmpty()) {
+            dotOutputStr = AnomalyInterpreter.interpretSERFallback(history);
+        }
         Files.writeString(Path.of(path), dotOutputStr);
     }
 

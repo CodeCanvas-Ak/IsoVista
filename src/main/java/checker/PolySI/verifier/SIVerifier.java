@@ -118,7 +118,11 @@ public class SIVerifier<KeyType, ValueType> {
             Files.writeString(Path.of(path), dotOutputStr);
             return;
         }
-        var dotOutputStr = AnomalyInterpreter.interpretSI(history, elleHistory);
+        // Reuse this verifier's first-round UNSAT evidence before launching another full solve.
+        String dotOutputStr = conflicts != null ? AnomalyInterpreter.interpretConflictsEvidence(conflicts) : "";
+        if (dotOutputStr.isEmpty()) {
+            dotOutputStr = AnomalyInterpreter.interpretSIFallback(history, elleHistory);
+        }
         Files.writeString(Path.of(path), dotOutputStr);
     }
 

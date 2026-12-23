@@ -748,20 +748,29 @@ def get_bug(bug_id):
 @app.get("/view/{bug_id}")
 async def view_bug(bug_id: str):
     bug = get_bug(bug_id)
+    metadata = load_bug_metadata(bug.bug_dir)
     counterexample = bug.counterexample_path()
+    note = metadata.get("counterexample_note")
+    has_note = isinstance(note, str) and bool(note.strip())
     if counterexample == bug.dot_path:
         response = await run_in_threadpool(read_dot, counterexample)
+        if not response.get("nodes") and has_note:
+            response["message"] = (response.get("message") or "Conflict graph is not available.") + f" Reason: {note.strip()}."
     elif counterexample:
         response = graph_response(
             counterexample={"format": "svg", "ref": os.path.basename(counterexample)},
             message="This checker archives its counterexample as an SVG plot. Download the bug archive to open it.",
         )
+    elif metadata.get("status") == "reject" or has_note:
+        reason = f" Reason: {note.strip()}." if has_note else ""
+        response = graph_response(
+            message="Rejected, but counterexample graph is not available." + reason
+                    + " Download the archived history from the bug archive.",
+        )
     else:
         response = graph_response(
             message="Conflict graph is not available for this checker. Download the archived history from the bug archive.",
         )
-
-    metadata = load_bug_metadata(bug.bug_dir)
     response["context"] = {
         "checker": metadata.get("checker"),
         "isolation": bug.checker_isolation,
