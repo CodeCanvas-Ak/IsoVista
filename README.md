@@ -2,7 +2,7 @@
 
 IsoVista is a black-box database isolation checking system. It generates or loads transaction histories, executes workloads on supported databases, checks histories with multiple algorithms, and visualizes counterexamples and runtime profiles.
 
-Start with the [upload walkthrough](docs/guides/use-cases.md#demonstrate-si-with-uploaded-histories) or browse the [documentation index](docs/README.md). The [code map](ROADMAP.md) lists current features and limitations. The [implementation roadmap](docs/plans/11-roadmap.md) covers future work.
+Start with the [upload walkthrough](docs/guides/use-cases.md#demonstrate-si-with-uploaded-histories) or browse the [documentation index](docs/README.md). The [code map](ROADMAP.md) lists current features and limitations. The [implementation roadmap](docs/plans/11-roadmap.md) records milestone acceptance criteria and remaining items (M1–M7 acceptance records are in [ROADMAP.md](ROADMAP.md)).
 
 ## Run this checkout with Docker
 

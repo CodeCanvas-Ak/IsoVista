@@ -32,6 +32,6 @@
 | Find code, configuration, test commands or known limitations | [Code map](../ROADMAP.md) · [Contributing](../CONTRIBUTING.md) |
 | Extend the Java pipeline | [Add a checker](development/how-to-implement-a-new-checker.md) · [Add a database](development/how-to-check-a-new-database.md) |
 | Work on the UI or run browser tests | [Frontend](../frontend/README.md) |
-| Choose the next implementation task | [Milestones](plans/11-roadmap.md) · [Platform goals and design](plans/README.md) |
+| Review milestone acceptance criteria, remaining items, and platform design | [Milestones](plans/11-roadmap.md) · [Platform goals and design](plans/README.md) |
 
 Keep runtime archives under `result/` and private notes under `.local/`. Both are excluded from version control.
