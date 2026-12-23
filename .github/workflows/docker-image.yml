@@ -112,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "${LOCAL_IMAGE_ID}" ]]; then
-            gunzip -c /tmp/isovista-image/isovista-image.tar.gz | docker load
+            gunzip -c /tmp/isovista-image/isovista-ci-image.tar.gz | docker load
             ref="${LOCAL_IMAGE_ID}"
             test "$(docker image inspect --format '{{.Id}}' "${ref}")" = "${LOCAL_IMAGE_ID}"
           else
@@ -168,7 +168,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "${LOCAL_IMAGE_ID}" ]]; then
-            gunzip -c /tmp/isovista-image/isovista-image.tar.gz | docker load
+            gunzip -c /tmp/isovista-image/isovista-ci-image.tar.gz | docker load
             image="${LOCAL_IMAGE_ID}"
             pull_policy="never"
           else
