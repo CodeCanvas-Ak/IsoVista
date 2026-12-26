@@ -25,6 +25,15 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 public class Utils {
+    static List<Lit> orderedAssumptions(Collection<Lit> known, Collection<Lit> constraints) {
+        // Lit uses identity hashing. HashMap iteration order can change which conflict MonoSAT returns.
+        var assumptions = new ArrayList<Lit>(known.size() + constraints.size());
+        assumptions.addAll(known);
+        assumptions.addAll(constraints);
+        assumptions.sort(Comparator.comparingInt(Lit::toInt));
+        return assumptions;
+    }
+
     public static <KeyType, ValueType> Transaction<KeyType, ValueType> verifyInternalConsistency(History<KeyType, ValueType> history) {
         var writes = new HashMap<Pair<KeyType, ValueType>, Pair<Operation<KeyType, ValueType>, Integer>>();
         var txnWrites = new HashMap<Pair<Transaction<KeyType, ValueType>, KeyType>, ArrayList<Integer>>();

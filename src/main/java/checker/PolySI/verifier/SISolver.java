@@ -24,8 +24,6 @@ import util.Profiler;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 @SuppressWarnings("UnstableApiUsage")
 class SISolver<KeyType, ValueType> {
@@ -42,10 +40,7 @@ class SISolver<KeyType, ValueType> {
 
     boolean solve() {
         var profiler = Profiler.getInstance();
-        var lits = Stream
-                .concat(knownLiterals.keySet().stream(),
-                        constraintLiterals.keySet().stream())
-                .collect(Collectors.toList());
+        var lits = Utils.orderedAssumptions(knownLiterals.keySet(), constraintLiterals.keySet());
 
         profiler.startTick("SI_SOLVER_SOLVE");
         var result = solver.solve(lits);
