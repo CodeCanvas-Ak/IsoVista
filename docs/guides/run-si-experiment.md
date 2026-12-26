@@ -35,6 +35,19 @@ For known cases, `summary.csv` computes statistics on expected verdicts with ver
 
 Viper algorithm 6 accumulates time across bounded passes. `Solving` measures MonoSAT's `Solve()` calls and `Encoding` measures constraint encoding. The per-pass times in `console.log` include these phases. Adding the two sets of timings would double-count work. Compare individual runs before attributing variability to a phase.
 
+### Compare Viper input order
+
+To repeat the same hash ordering on trusted fixtures, copy the preset and set the optional top-level field `viper_hash_seed`. The following commands keep the original baseline and use a separate archive.
+
+```bash
+python -c "from pathlib import Path; p=Path('result/viper-seeded.yaml'); p.parent.mkdir(exist_ok=True); p.open('x').write(Path('benchmarks/experiments/viper-tail.yaml').read_text() + '\nviper_hash_seed: 1\n')"
+python scripts/experiments/run.py result/viper-seeded.yaml --output result/viper-seeded
+```
+
+Use an integer from 1 through 4294967295 and include Viper in `checkers`. Only Viper job containers receive the override. The driver checks `PYTHONHASHSEED` before starting Java and records it in `limits.txt`. Offline analysis checks completed runs against the frozen config and manifest. A blank `viper_hash_seed` in `measurements.csv` means no override was recorded. Omitting the option preserves the image default.
+
+Viper iterates Python sets containing edge types. Their order can affect the topological ranking used for pruning as well as the order of edges passed to MonoSAT. A fixed Python hash seed can stabilize this order within the same image. It does not set a MonoSAT seed or guarantee faster checks. Choose the seed before collecting data, compare verdicts and report both median and P95 alongside the baseline. Keep the same image ID, history hashes, budget and repeat count across the two archives.
+
 ## Check sparse transaction IDs
 
 For the sparse-ID regression, run the two native checkers in the built image.

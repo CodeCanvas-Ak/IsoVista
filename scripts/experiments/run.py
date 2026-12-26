@@ -16,7 +16,7 @@ import yaml
 
 from analyze import analyze, sha256, validate_measurement, verify_limits
 
-from protocol import CAPABILITIES, CHECKERS, check_group, verify_checker
+from protocol import CAPABILITIES, CHECKERS, check_group, verify_checker, viper_hash_seed
 
 JAR = "/app/DBTest-1.0-SNAPSHOT-shaded.jar"
 MIB = 1024 ** 2
@@ -46,6 +46,8 @@ def load_config(path):
     if type(version) is not int or version not in (1, 2):
         raise ValueError("Expected schema_version 1 (import) or 2 (capture)")
     keys = ["schema_version", "image", "budget", "repeats", "checkers", "cases"]
+    if "viper_hash_seed" in config:
+        keys.append("viper_hash_seed")
     fields(config, keys + (["capture"] if version == 2 else []), "experiment")
     if not isinstance(config["image"], str) or not config["image"]:
         raise ValueError("Expected a Docker image")
@@ -54,6 +56,7 @@ def load_config(path):
     if not all(map(positive, budget.values())) or not positive(config["repeats"]):
         raise ValueError("All limits and repeats must be positive integers")
     check_group(config["checkers"], capture=version == 2)
+    viper_hash_seed(config)
     seen = set()
     if not isinstance(config["cases"], list) or not config["cases"]:
         raise ValueError("cases must be a non-empty list")
@@ -140,6 +143,8 @@ def prepare(config_path, config, archive, resume):
         "runner_sha256": RUNNER_SHA256, "driver_sha256": hashlib.sha256(DRIVER).hexdigest(),
     }
     manifest = archive / "manifest.json"
+    if "viper_hash_seed" in config:
+        plan["viper_hash_seed"] = config["viper_hash_seed"]
     by_capture = config["schema_version"] == 2
     if by_capture:
         import capture
@@ -204,13 +209,15 @@ def run_job(plan, case, job, archive, folder):
         "db.type=NONE\nworkload.skipgeneration=true\nhistory.type=text\nhistory.path=/input.txt\n"
         f"checker.isolation={CHECKERS[job['checker']]}\noutput.path=/job\n"
         "output.run_id=run_check\nprofiler.enable=true\n", encoding="ascii")
-    command = ["docker", "create", "--name", name, "--network", "none", "--init",
+    seed = plan.get("viper_hash_seed") if job["checker"] == "Viper" else None
+    seed_env = ["--env", f"PYTHONHASHSEED={seed}"] if seed is not None else []
+    command = ["docker", "create", "--name", name, "--network", "none", "--init", *seed_env,
                "--memory", memory, "--memory-swap", memory, "--cpus", str(limits["cpus"]),
                "--env", "ISOVISTA_ROOT=/app", "--workdir", "/tmp", "--entrypoint", "timeout",
                "--mount", mount(folder, "/job"), "--mount", mount(archive / case["history"], "/input.txt", True),
                plan["image_id"], "-k", "1s", deadline, "bash", "-c",
                DRIVER.decode("utf-8").replace("\r\n", "\n"), "measure",
-               str(limits["cpus"]), JAR, memory]
+               str(limits["cpus"]), JAR, memory, str(seed) if seed is not None else ""]
     wall_ms = None
     timed_out = False
     attach_exit = None

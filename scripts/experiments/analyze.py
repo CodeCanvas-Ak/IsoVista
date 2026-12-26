@@ -11,7 +11,7 @@ from pathlib import Path
 import matplotlib
 import yaml
 
-from protocol import CAPABILITIES, check_group, verify_checker
+from protocol import CAPABILITIES, check_group, verify_checker, viper_hash_seed
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -113,6 +113,9 @@ def verify_experiment(archive, manifest):
         raise ValueError("Experiment configuration changed")
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     check_group(config["checkers"], capture=config["schema_version"] == 2)
+    seed = manifest.get("viper_hash_seed")
+    if viper_hash_seed(config) != seed or (seed is not None and type(seed) is not int):
+        raise ValueError("Experiment Viper hash seed changed")
     if config["schema_version"] != manifest["schema_version"] or config["budget"] != manifest["budget"]:
         raise ValueError("Experiment schema or budget changed")
     for source, case in zip(config["cases"], manifest["cases"], strict=True):
@@ -152,6 +155,9 @@ def collect(archive, manifest):
                 limits = (source.parent / "limits.txt").read_text(encoding="ascii").splitlines()
                 if row["limits"] != {key: int(value) for key, value in (line.split("=") for line in limits)}:
                     raise ValueError(f"Raw limits mismatch: {job['id']}")
+                seed = manifest.get("viper_hash_seed") if job["checker"] == "Viper" else None
+                if row["limits"].get("viper_hash_seed") != seed:
+                    raise ValueError(f"Viper hash seed mismatch: {job['id']}")
                 usage = (source.parent / "usage.txt").read_text(encoding="ascii").splitlines()
                 raw = {key: int(value) for key, value in (line.split("=") for line in usage)}
                 if (row["peak_cgroup_bytes"] != raw.get("peak_bytes")
@@ -165,7 +171,8 @@ def collect(archive, manifest):
             row.update(status="not_scheduled", detail=case["capture_error"])
         point = parameters.get(case["id"], {})
         requested = point["sessions"] * point["transactions"] if "sessions" in point and "transactions" in point else None
-        row.update(expected=case["expected"], transactions=case["transactions"], requested=requested,
+        row.update(viper_hash_seed=row.get("limits", {}).get("viper_hash_seed"),
+                   expected=case["expected"], transactions=case["transactions"], requested=requested,
                    seed=point.get("seed"), keys=point.get("keys"), ops_per_txn=point.get("operations"),
                    db_isolation=case.get("db_isolation"), plan_sha256=case.get("plan_sha256"),
                    record=f"../runs/{job['id']}/measurement.json")
@@ -339,6 +346,8 @@ def report(directory, manifest, rows, summary, stages):
         f"Parsed fingerprint conflicts — {', '.join(mismatches) or 'none'}.",
         "", "## Protocol", "",
         f"- Docker image `{manifest['image_id']}`. Image revision `{manifest['image_revision']}`.",
+        *([f"- Viper containers use `PYTHONHASHSEED={manifest['viper_hash_seed']}`."]
+          if "viper_hash_seed" in manifest else []),
         f"- Shared budget of {limits['timeout_ms']} ms wall time, {limits['memory_mib']} MiB resident cgroup limit, "
         f"{limits['cpus']} CPU quota and zero swap. Actual caps verified for every run: {all_verified}.",
         "- Serial runs on the same Docker engine with rotating checker order between repeats.",
@@ -424,7 +433,7 @@ def analyze(archive):
     save_csv(directory / "measurements.csv", ["id", "case", "checker", "repeat", "transactions", "expected",
              "status", "limits_verified", "wall_ms", "checker_ms", "peak_cgroup_bytes", "cpu_ms", "history_sha256", "detail",
              "parsed_sha256", "input_mismatch", "db_isolation", "plan_sha256", "requested", "seed", "keys", "ops_per_txn",
-             "started_at", "ended_at", "record"], rows)
+             "started_at", "ended_at", "record", "viper_hash_seed"], rows)
     if any(row["expected"] == "unknown" for row in rows):
         columns = ["case", "checker", "verdict", "count", "transactions", "seed"] + [
             metric + "_" + stat for metric in METRICS

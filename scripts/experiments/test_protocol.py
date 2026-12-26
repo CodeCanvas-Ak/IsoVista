@@ -6,10 +6,38 @@ from pathlib import Path
 import yaml
 
 from protocol import CAPABILITIES, CATALOG, CHECKERS, register_capabilities, verify_checker
+from analyze import sha256, verify_experiment
 from run import ROOT, expand, load_config
 
 
 class CheckerProtocolTest(unittest.TestCase):
+    def test_viper_seed_is_optional_and_bound_to_archive(self):
+        config = load_config(ROOT / "benchmarks/experiments/viper-tail.yaml")
+        self.assertNotIn("viper_hash_seed", config)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "experiment.yaml"
+            for seed in (1, 4294967295):
+                path.write_text(yaml.safe_dump(dict(config, viper_hash_seed=seed)), encoding="utf-8")
+                loaded = load_config(path)
+                cases, jobs = expand(loaded)
+                manifest = dict(loaded, cases=cases, jobs=jobs, config_sha256=sha256(path))
+                verify_experiment(path.parent, manifest)
+                for changed in (None, True, 2):
+                    with self.assertRaisesRegex(ValueError, "Viper hash seed"):
+                        verify_experiment(path.parent, dict(manifest, viper_hash_seed=changed))
+
+    def test_invalid_or_unused_viper_seed_fails_before_docker(self):
+        config = load_config(ROOT / "benchmarks/experiments/viper-tail.yaml")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "experiment.yaml"
+            for checker, seed in [("PolySI", 1)] + [("Viper", s) for s in
+                                                    (None, True, "1", 1.5, -1, 0, 4294967296)]:
+                with self.subTest(checker=checker, seed=seed):
+                    path.write_text(yaml.safe_dump(dict(config, checkers=[checker], viper_hash_seed=seed)),
+                                    encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "viper_hash_seed"):
+                        load_config(path)
+
     def test_imported_ser_matrix_and_legacy_si_names(self):
         self.assertEqual({
             "PolySI": "SNAPSHOT_ISOLATION", "SMT_SI": "POLYSI+_SNAPSHOT_ISOLATION",

@@ -190,6 +190,12 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-26 P1-5 [Viper 哈希顺序对照](docs/guides/run-si-experiment.md#compare-viper-input-order)。实验 YAML 可选 `viper_hash_seed`（1–4294967295），仅为 Viper 任务容器设置 `PYTHONHASHSEED`。驱动在启动 Java 前核验，记录于 `limits.txt`，分析时交叉核对配置、清单和完成任务的实测值，并在 `measurements.csv` 中单列。省略时保留镜像默认值。Java、Web、固定回归和第三方代码未改。
+
+与下方基线使用相同镜像、输入和预算。固定种子 1 后，10/10 判定一致，零超时。Dgraph 5 次墙钟中位数从 25.281 升至 41.250 秒，样本 P95 从 87.985 降至 44.656 秒。MonoSAT 求解中位数 / P95 为 21.196 / 22.703 秒。可用于复现实验，未观察到普遍加速。混合运行 PolySI、SMT_SI、Viper 仅后者记录种子，实验脚本 83 项通过。
+
+独立诊断用同一份 Dgraph 序列化日志，交替启动 3 个固定种子和 3 个随机种子的 Python 进程。剪枝前规范化后均为相同的 4,946 条已知边和 14,283 组约束。随机组产生 3 种拓扑排名，固定组仅 1 种。按算法 6 的 11 个阈值分别回放 `k_bounded_constraints`，前 9 个阈值的剪枝结果随排名变化，最后 2 个恢复完整图。将排名替换为首个固定进程的排名后，6 × 11 组已知边和剩余约束的规范化摘要逐阈值一致。诊断在第一次 `Solve()` 前结束，只验证剪枝与首轮编码。耗时和判定来自独立完整复测，尚不能将全部耗时差异归因于拓扑排名。
+
 2026-12-26 P1-4 / P1-5 性能基线。[Viper 长尾实验](docs/guides/run-si-experiment.md#measure-viper-tail-latency)在本地 Docker Desktop（i5-1340P、cgroup v1）使用同一本地运行时镜像，装入 `e5e5248` 打包的 JAR。每次启动独立容器，1 核配额、2 GiB、零交换、240 秒限时。交替导入小型正例和 Dgraph 拒绝历史各 5 次，10/10 符合预期，零超时。Dgraph 墙钟中位数 / P95 为 25.281 / 87.985 秒，容器 CPU 为 25.078 / 87.549 秒，峰值内存为 535.6 / 543.3 MiB。Viper 算法 6 的 MonoSAT 求解累计耗时为 6.835 / 69.628 秒。逐轮扣除求解时间后，墙钟剩余仅在 17.689–18.516 秒之间。此次长尾集中在求解阶段。5 个样本的最近秩 P95 等于最大值，不能外推总体分位数。未修改求解策略或第三方代码。
 
 2026-12-26 P0-5 跨 JVM 反例选环（Linux JDK 11）。`SISolver` 和 `SERSolver` 通过 `Utils.orderedAssumptions` 合并已知边与约束假设，按 `Lit.toInt()` 升序传给 MonoSAT。原先 `HashMap` 按对象身份散列，遍历顺序会影响冲突选择。在 `43b0ea1` 的 4 轮诊断中，`si-dgraph-reject` 的 8 个独立 JVM 产生相同的 24,226 个假设编号和两种排列。交替回放两种排列各 3 次，每种都稳定重现各自的环。仅增加排序后，原测试 `smtRejectWitnessesMatchAcrossIndependentJvms` 连跑 12/12 通过，逐轮比较 SI 和 SER 的拒绝判定、环边、推导来源与事务操作。新增 `AssumptionOrderTest` 直接核对两组乱序输入的合并顺序和成员。最终代码在 Linux JDK 11 容器中通过非原生 145/145、原生 44/44（均零跳过）、打包与独立 JAR 严格回归 73/73。容器使用 UTF-8 locale，进程树测试使用 Docker `--init` 回收退出的子进程，固定回归需备齐 Viper 子模块。

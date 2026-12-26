@@ -20,6 +20,13 @@ fi
 
 printf 'memory_bytes=%s\nswap_bytes=%s\ncpu_quota=%s\ncpu_period=%s\n' \
     "$memory" "$swap" "$quota" "$period" > /job/limits.next
+if [[ -n "${4:-}" ]]; then
+    if [[ "${PYTHONHASHSEED:-}" != "$4" ]]; then
+        echo "Unexpected Viper PYTHONHASHSEED" >&2
+        exit 1
+    fi
+    printf 'viper_hash_seed=%s\n' "$PYTHONHASHSEED" >> /job/limits.next
+fi
 mv /job/limits.next /job/limits.txt
 if [[ "$memory" != "$3" || "$swap" != 0 || "$quota" == max ]] || (( quota != $1 * period )); then
     echo "The cgroup does not match the requested experiment budget" >&2

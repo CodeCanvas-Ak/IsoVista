@@ -48,6 +48,15 @@ def check_group(checkers, *, capture=False):
         raise ValueError("Capture cases currently require snapshot isolation checkers")
 
 
+def viper_hash_seed(config):
+    if "viper_hash_seed" not in config:
+        return None
+    seed = config["viper_hash_seed"]
+    if "Viper" not in config["checkers"] or type(seed) is not int or not 1 <= seed <= 4294967295:
+        raise ValueError("viper_hash_seed requires Viper and an integer from 1 to 4294967295")
+    return seed
+
+
 def verify_checker(record, job):
     checks = record["checker_results"]
     expected = CAPABILITIES[job["checker"]]
