@@ -3,11 +3,38 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from analyze import analyze
+from analyze import analyze, phase_table, summarize, table_stats
 from run import classify, expand, load_config, verify_limits, write_json
 
 
 class ExperimentTest(unittest.TestCase):
+    def test_phase_percentiles_stay_separate_by_verdict_and_ignore_missing_phases(self):
+        rows = [dict(id=str(i), status=status) for i, status in enumerate(["accept", "reject", "accept"])]
+        stages = [dict(id=str(i), case="free", checker="Viper", stage="Solving", ms=ms)
+                  for i, ms in enumerate([0, 100])]
+        lines = phase_table(stages, rows)
+        self.assertIn("| free | Viper | accept | Solving | 1 | 0 | 0 |", lines)
+        self.assertIn("| free | Viper | reject | Solving | 1 | 100 | 100 |", lines)
+
+    def test_nearest_rank_counts_only_measured_values(self):
+        rows = [{"cpu_ms": n} for n in range(20, 0, -1)] + [{}, {"cpu_ms": None}]
+        stats = table_stats(rows, "cpu_ms")
+        self.assertEqual((20, 10.5, 19, 20), (stats["cpu_ms_count"], stats["cpu_ms_median"],
+                                             stats["cpu_ms_p95"], stats["cpu_ms_max"]))
+        self.assertEqual(20, table_stats(rows[:5], "cpu_ms")["cpu_ms_p95"])
+        self.assertIsNone(table_stats(rows, "absent")["absent_p95"])
+
+    def test_tail_excludes_timeouts_mismatches_and_unverified_limits(self):
+        base = dict(case="fixture", checker="Viper", transactions=2, expected="reject",
+                    status="reject", wall_ms=240000, limits_verified=True)
+        rows = [dict(base, wall_ms=100, cpu_ms=90), dict(base, wall_ms=200),
+                dict(base, status="timeout"), dict(base, status="accept"),
+                dict(base, limits_verified=False), dict(base, input_mismatch=True)]
+        summary, _ = summarize(rows)
+        row = summary[0]
+        self.assertEqual((6, 2, 1), (row["total"], row["eligible"], row["timeouts"]))
+        self.assertEqual((150, 200, 1), (row["wall_ms_median"], row["wall_ms_p95"], row["cpu_ms_count"]))
+
     def test_matrix_rotates_checker_order_and_keeps_input_identity(self):
         config = load_config(Path("benchmarks/experiments/si-comparison.yaml"))
         cases, jobs = expand(config)
@@ -58,6 +85,7 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(1, analyze(root))
             first = {p.name: p.read_bytes() for p in (root / "analysis").iterdir()}
             self.assertIn(b"accept=1, missing=1, timeout=1", first["report.md"])
+            self.assertIn(b"| test | PolySI | 1/3 | 1 | 90.0 / 90.0 | 30.0 / 30.0 |", first["report.md"])
             self.assertIn(b"Untracked,10", first["stages.csv"])
             self.assertEqual(1, analyze(root))
             self.assertEqual(first, {p.name: p.read_bytes() for p in (root / "analysis").iterdir()})

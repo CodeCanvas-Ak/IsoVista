@@ -17,6 +17,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 VERDICTS = {"accept", "reject"}
+METRICS = ("wall_ms", "checker_ms", "peak_cgroup_bytes", "cpu_ms")
 STATUSES = VERDICTS | {"timeout", "oom", "error", "skipped"}
 
 
@@ -71,9 +72,14 @@ def save_csv(path, columns, rows):
 
 
 def table_stats(group, field):
-    values = [row[field] for row in group if row[field] is not None]
-    return {f"{field}_{key}": function(values) if values else None
-            for key, function in (("median", statistics.median), ("min", min), ("max", max))}
+    values = sorted(row[field] for row in group if row.get(field) is not None)
+    # Nearest rank, ceil(0.95 * n), converted to a zero-based index.
+    rank = (95 * len(values) - 1) // 100
+    return {f"{field}_median": statistics.median(values) if values else None,
+            f"{field}_min": values[0] if values else None,
+            f"{field}_max": values[-1] if values else None,
+            f"{field}_p95": values[rank] if values else None,
+            f"{field}_count": len(values)}
 
 
 def verify_evidence(archive, case):
@@ -148,7 +154,8 @@ def collect(archive, manifest):
                     raise ValueError(f"Raw limits mismatch: {job['id']}")
                 usage = (source.parent / "usage.txt").read_text(encoding="ascii").splitlines()
                 raw = {key: int(value) for key, value in (line.split("=") for line in usage)}
-                if row["peak_cgroup_bytes"] != raw.get("peak_bytes") or raw.get("oom_kill", 0):
+                if (row["peak_cgroup_bytes"] != raw.get("peak_bytes")
+                        or row.get("cpu_ms") != raw.get("cpu_ms") or raw.get("oom_kill", 0)):
                     raise ValueError(f"Raw cgroup usage mismatch: {job['id']}")
         else:
             row = {**job, "status": "missing", "limits_verified": False, "detail": "Measurement missing",
@@ -184,7 +191,7 @@ def observed_summary(rows):
     for (case, checker, verdict), group in groups.items():
         item = {"case": case, "checker": checker, "verdict": verdict, "count": len(group),
                 "transactions": group[0]["transactions"], "seed": group[0].get("seed")}
-        for metric in ("wall_ms", "checker_ms", "peak_cgroup_bytes"):
+        for metric in METRICS:
             item.update(table_stats(group, metric))
         yield item
 
@@ -197,8 +204,8 @@ def size_summary(observed):
     for (size, checker, verdict), group in sorted(groups.items()):
         result = {"transactions": size, "checker": checker, "verdict": verdict, "captures": len(group),
                   "checks": sum(item["count"] for item in group)}
-        for metric in ("wall_ms", "checker_ms", "peak_cgroup_bytes"):
-            values = [{metric: item[metric + "_median"]} for item in group]
+        for metric in METRICS:
+            values = [{metric: item.get(metric + "_median")} for item in group]
             result.update(table_stats(values, metric))
         yield result
 
@@ -216,8 +223,8 @@ def summarize(rows):
         counts = Counter(row["status"] for row in group)
         result = {"case": case, "checker": checker, "transactions": group[0]["transactions"], "expected": expected,
                   "outcomes": ", ".join(f"{key}={count}" for key, count in sorted(counts.items())),
-                  "completed": sum(map(completed, group)), "eligible": len(valid), "total": len(group)}
-        for metric in ("wall_ms", "checker_ms", "peak_cgroup_bytes"):
+                  "timeouts": counts["timeout"], "completed": sum(map(completed, group)), "eligible": len(valid), "total": len(group)}
+        for metric in METRICS:
             result.update(table_stats(valid, metric))
         summary.append(result)
         for row in (filter(completed, group) if unknown_only else valid):
@@ -285,6 +292,25 @@ def stage_plot(directory, rows):
     save_plot(directory, "stages.svg", figure)
 
 
+def phase_table(stages, rows):
+    verdicts = {row["id"]: row["status"] for row in rows}
+    groups = {}
+    for stage in stages:
+        key = stage["case"], stage["checker"], verdicts[stage["id"]], stage["stage"]
+        groups.setdefault(key, []).append(stage)
+    if not groups:
+        return []
+    lines = ["", "## Phase timings", "",
+             "Each phase uses its own available samples. Phases may overlap. Untracked is the residual "
+             "when reported phases sum to at most the checker duration.", "",
+             "| Case | Checker | Verdict | Phase | Samples | Median (ms) | P95 (ms) |",
+             "| --- | --- | --- | --- | ---: | ---: | ---: |"]
+    for key, group in sorted(groups.items()):
+        stats = table_stats(group, "ms")
+        lines.append("| " + " | ".join(key) + f" | {stats['ms_count']} | {stats['ms_median']} | {stats['ms_p95']} |")
+    return lines
+
+
 def report(directory, manifest, rows, summary, stages):
     limits = manifest["budget"]
     all_verified = all(row["limits_verified"] for row in rows)
@@ -318,6 +344,7 @@ def report(directory, manifest, rows, summary, stages):
         "- Serial runs on the same Docker engine with rotating checker order between repeats.",
         "- Wall time covers Docker start through process exit, or the deadline at timeout. It includes JVM, "
         "tool startup, history loading, solving and archiving.",
+        "- CPU time sums cgroup activity across processes and cores. Unavailable counters are blank.",
         "- Memory is the container cgroup peak, including child processes and charged caches. Missing peaks "
         "are blank. This metric does not isolate algorithm heap use.",
         "- Curves use matched, budget-verified runs. Points show medians and ranges. Case sizes describe "
@@ -334,6 +361,24 @@ def report(directory, manifest, rows, summary, stages):
         matched = row['eligible'] if row["expected"] != "unknown" else "—"
         lines.append(f"| {row['case']} | {row['checker']} | {row['expected']} | {row['outcomes']} "
                      f"| {row['completed']}/{row['total']} | {matched} |")
+    if known:
+        lines += ["", "## Matched runs", "",
+                  "Each cell shows median / P95. Times are in milliseconds. P95 uses nearest rank, so for "
+                  "fewer than 20 samples it equals the maximum. Timeouts are counted separately. "
+                  "Missing metrics are excluded individually. See summary.csv for sample counts.", "",
+                  "| Case | Checker | Matched | Timeouts | Wall | Checker time | CPU | Peak MiB |",
+                  "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+        for row in summary:
+            if row["expected"] == "unknown":
+                continue
+            cells = []
+            for metric in ("wall_ms", "checker_ms", "cpu_ms", "peak_cgroup_bytes"):
+                scale = 1024 ** 2 if metric == "peak_cgroup_bytes" else 1
+                cells.append(" / ".join(f"{row[metric + suffix] / scale:.1f}" for suffix in ("_median", "_p95"))
+                             if row[metric + "_count"] else "—")
+            lines.append(f"| {row['case']} | {row['checker']} | {row['eligible']}/{row['total']} | "
+                         f"{row['timeouts']} | " + " | ".join(cells) + " |")
+    lines += phase_table(stages, rows)
     if manifest.get("schema_version") == 2:
         lines += ["", "## Capture evidence", "",
                   "| Case | JDBC isolation | Reads | History or failure |",
@@ -352,7 +397,7 @@ def report(directory, manifest, rows, summary, stages):
                   "Java intervals use timestamped CLI records. Missing intervals are omitted. Completion counts all planned jobs.",
                   "", "![Java intervals and completion](timeline.svg)"]
     lines += ["", "## Measurements", "", "- [Per-run verdict and resource table](measurements.csv)",
-              "- [Median, minimum and maximum](summary.csv)", "- [Phase data](stages.csv)",
+              "- [Median, P95, range and sample counts](summary.csv)", "- [Phase data](stages.csv)",
               f"- Missing peaks: {sum(row['peak_cgroup_bytes'] is None for row in rows)}. "
               f"Missing phase data: {sum(not row['stages_ms'] for row in rows)}. "
               f"Runs with overlapping phases: {len({row['id'] for row in stages if row['overlap']})}.",
@@ -377,13 +422,13 @@ def analyze(archive):
     directory = archive / "analysis"
     directory.mkdir(exist_ok=True)
     save_csv(directory / "measurements.csv", ["id", "case", "checker", "repeat", "transactions", "expected",
-             "status", "limits_verified", "wall_ms", "checker_ms", "peak_cgroup_bytes", "history_sha256", "detail",
+             "status", "limits_verified", "wall_ms", "checker_ms", "peak_cgroup_bytes", "cpu_ms", "history_sha256", "detail",
              "parsed_sha256", "input_mismatch", "db_isolation", "plan_sha256", "requested", "seed", "keys", "ops_per_txn",
              "started_at", "ended_at", "record"], rows)
     if any(row["expected"] == "unknown" for row in rows):
         columns = ["case", "checker", "verdict", "count", "transactions", "seed"] + [
-            metric + "_" + stat for metric in ("wall_ms", "checker_ms", "peak_cgroup_bytes")
-            for stat in ("median", "min", "max")]
+            metric + "_" + stat for metric in METRICS
+            for stat in ("median", "min", "max", "p95", "count")]
         observed = list(observed_summary(rows))
         save_csv(directory / "observed.csv", columns, observed)
     save_csv(directory / "summary.csv", list(summary[0]), summary)

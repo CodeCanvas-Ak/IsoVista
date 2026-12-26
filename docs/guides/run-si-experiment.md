@@ -12,6 +12,31 @@ The example runs PolySI, SMT_SI and Viper on the same two text histories. It sch
 
 The runner snapshots each input and pins the Docker image by ID. It creates a fresh container and JVM for each check and records the limits read from the container's cgroup. If a run exceeds its wall budget, Docker stops the whole container. Docker OOM signals and cgroup OOM kills are recorded separately. The wall metric includes process startup, loading, verification and archiving. The kernel cgroup memory peak covers Java, checker subprocesses and cgroup-charged caches. On forced shutdown the terminal peak may be unavailable. Checker durations and individually reported phase timings are retained separately.
 
+## Measure Viper tail latency
+
+The [Viper preset](../../benchmarks/experiments/viper-tail.yaml) alternates a small positive control and the Dgraph rejection fixture for five rounds. Each run gets a fresh container, one CPU quota, 2 GiB of memory, zero swap and a 240 s wall deadline. The Dgraph input is an archived history. No database server runs during the comparison.
+
+```bash
+docker tag isovista:matrix isovista:viper-tail
+python scripts/experiments/run.py benchmarks/experiments/viper-tail.yaml --output result/viper-tail
+python scripts/experiments/analyze.py result/viper-tail
+```
+
+Read `analysis/report.md` alongside `measurements.csv` and `stages.csv` in the same directory. Rebuilding the report requires only the archive. An incomplete experiment returns a nonzero exit code and retains its recorded outcomes.
+
+| Metric | Interpretation |
+| --- | --- |
+| `wall_ms` | Elapsed time from container start through exit, including startup and archiving. |
+| `checker_ms` | Java checker duration. Viper includes history conversion and the Python subprocess. |
+| `cpu_ms` | CPU consumed across the container through the post-Java sample. Read from cgroup v2 `usage_usec` or v1 `cpuacct.usage`. Multiple cores can accumulate more CPU time than elapsed time. |
+| `peak_cgroup_bytes` | Whole-container peak, including children and charged caches. The Java profiler's shared `MaxMemory` samples JVM heap use and reported external memory separately, taking a maximum between resets. It cannot attribute peak memory to one concurrent check. |
+
+For known cases, `summary.csv` computes statistics on expected verdicts with verified limits and consistent parsed histories. It also counts timeouts separately. Check every outcome before comparing timings. A timeout is censored and can hide a longer tail. Missing counters, including CPU in older archives or after forced termination, remain blank. Each metric has its own `_count`. The nearest-rank P95 is the value at one-based rank `ceil(0.95 * count)`. With five samples this is the maximum, so use more repeats to estimate a population percentile.
+
+Viper algorithm 6 accumulates time across bounded passes. `Solving` measures MonoSAT's `Solve()` calls and `Encoding` measures constraint encoding. The per-pass times in `console.log` include these phases. Adding the two sets of timings would double-count work. Compare individual runs before attributing variability to a phase.
+
+## Check sparse transaction IDs
+
 For the sparse-ID regression, run the two native checkers in the built image.
 
 ```bash

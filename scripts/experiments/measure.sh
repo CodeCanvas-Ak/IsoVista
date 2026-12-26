@@ -29,6 +29,11 @@ fi
 status=0
 java "-XX:ActiveProcessorCount=$1" -XX:MaxRAMPercentage=75 -jar "$2" /job/check.properties || status=$?
 if [ -r "$peak" ]; then printf 'peak_bytes=%s\n' "$(cat "$peak")"; fi > /job/usage.next
+if [ -r "$cg/cpu.stat" ]; then
+    awk '$1 == "usage_usec" {printf "cpu_ms=%.0f\n", $2 / 1000}' "$cg/cpu.stat" >> /job/usage.next
+elif [ -r "$cg/cpuacct/cpuacct.usage" ]; then
+    awk '{printf "cpu_ms=%.0f\n", $1 / 1000000}' "$cg/cpuacct/cpuacct.usage" >> /job/usage.next
+fi
 awk '$1 == "oom_kill" {print "oom_kill=" $2}' "$oom" >> /job/usage.next
 mv /job/usage.next /job/usage.txt
 exit "$status"

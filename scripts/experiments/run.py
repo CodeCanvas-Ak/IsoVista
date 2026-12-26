@@ -233,7 +233,8 @@ def run_job(plan, case, job, archive, folder):
         usage = read_metrics(folder / "usage.txt")
         result = {
             **job, "wall_ms": wall_ms, "limits": metrics, "limits_verified": verify_limits(metrics, limits),
-            "peak_cgroup_bytes": usage.get("peak_bytes"), "container_exit": state["ExitCode"],
+            "peak_cgroup_bytes": usage.get("peak_bytes"), "cpu_ms": usage.get("cpu_ms"),
+            "container_exit": state["ExitCode"],
             "attach_exit": attach_exit, "host_deadline_expired": timed_out,
             "docker_oom_killed": state["OOMKilled"], "cgroup_oom_kills": usage.get("oom_kill"),
             "history_sha256": case["sha256"], "result_path": None, "checker_ms": None, "stages_ms": {},
