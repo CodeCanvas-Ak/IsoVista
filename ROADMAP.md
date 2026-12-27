@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-27 · 基于 `0157894` 及本轮反例归档一致性校验。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-27 · 基于 `2f0db21` 及本轮读值差异定位。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -189,6 +189,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-28 [读值差异定位](docs/guides/run-si-experiment.md#locate-changed-reads)。对下述 RC 选中计划另建三库重采，连同首轮共四份历史，12 项检查均接受。四轮均出现五次同会话跨事务读和一次稳定重读。唯一读值差异是会话 2 事务 13 第 1 步读键 7。两次读 1 时事务 4 已确认提交，两次读 0 时客户端读取与提交区间重叠。另复核旧 RR 扫描 6 对执行，其中 3 对各有一处变化。报告保留双方最终提交尝试、读事务首操作、读值来源、提交区间及轨迹行号。客户端时间无法确定服务端快照时刻。
 
 2026-12-27 复现工具增加反例元数据和规范历史核对。在独立副本中向 `bug_hist.txt` 追加一行，旧工具仍报告匹配，修复后拒绝。三份原始重采仍匹配 3/3。原归档未记录 DOT 文件摘要，不能仅凭本次计算的摘要证明图从未被替换。
 

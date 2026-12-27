@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from analyze import load, sha256
+from read_changes import differences, load_trace
 from reduce import witness_path
 from verify_delivery import compare, inspect
 from witnesses import evidence
@@ -76,6 +77,13 @@ def report(paths):
                 if case[field] != archive[2][name][field]:
                     raise ValueError(f"Changed {field}: {name}")
         baseline, *trials = [observation(path, archive, name) for path, archive in zip(paths, archives)]
+        reference = None
+        for path, trial in zip(paths[1:], trials, strict=True):
+            trial["read_changes"] = []
+            if trial["history"] != baseline["history"]:
+                if reference is None:
+                    reference = load_trace(paths[0], name)
+                trial["read_changes"] = differences(reference, load_trace(path, name))
         results[name] = dict(plan=case["plan_sha256"], isolation=case["db_isolation"],
                              schedule=case["evidence"].get(f"plans/{name}/schedule.json"),
                              database=case["database_version"], driver=case["driver_version"],

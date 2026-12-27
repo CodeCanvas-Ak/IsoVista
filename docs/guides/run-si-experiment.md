@@ -193,3 +193,17 @@ python scripts/experiments/register_coverage.py result/si-captured result/sweep/
 ```
 
 Evaluation recomputes the selection from the same baseline paths and checks the configuration, plan hashes and trace freshness. It reports observed gains, missed predictions and remaining gaps. Include the probe archive in the next baseline. The selector stops when no new eligible plan has evidence for a remaining gap. It does not synthesize operations or guarantee that a prior interleaving will recur.
+
+## Locate changed reads
+
+Compare repeated **database executions** in one version 2 archive. Use a sweep with at least two executions per plan. For comparisons across archives, the [reproduction report](run-history-reduction.md#compare-marked-cycles) includes the same `read_changes` entries.
+
+```sh
+python scripts/experiments/read_changes.py result/sweep/experiment
+```
+
+The command verifies the archive, groups by plan hash, isolation, driver, database version and schedule hash, and compares each later case with the lexicographically first case in its group. Singleton groups contribute no pairs. The output includes equal histories. A byte difference without a changed read can reflect writes or transaction outcomes.
+
+Each entry identifies a session, transaction, operation and key. A null side means the read was absent from that committed history. Follow one-based line numbers in each case's `captures/<case>/trace.jsonl`. Only final committed attempts contribute. For each observed nonzero value, the report looks up the unique writer of that key and value on each side where it committed. The source flag marks the version actually read. Zero denotes initialization.
+
+Compare the first operation, the read and the writer's commit request and acknowledgement **within one trace**. Times are client nanoseconds. An acknowledgement strictly before the read and a request strictly after it are distinguished from overlap or tied endpoints. Missing request times can leave the order unknown. These intervals do not identify a server commit instant or snapshot boundary. A changed read alone does not establish a violation.
