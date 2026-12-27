@@ -29,3 +29,18 @@ The reducer starts with two independent baseline checks. It tries contiguous chu
 With the same input, budget and conclusive checker responses, candidate order and the attempt log are deterministic. Runtime measurements and the raw witness chosen by the checker can vary. The search returns the smallest history it encountered within its configured deletion schedule. This is offline history reduction. Database replay and global minimality are outside the current contract.
 
 The [mutual read-from regression](../../benchmarks/reduction/si-mutual-wr.txt) is a synthetic three-transaction cycle. With a budget of 12 attempts the search found no smaller matching candidate, and the final archive retained its six original operations.
+
+## Compare marked cycles
+
+Run these offline commands from the repository root. Supply PolySI register DOT files only. The first command groups candidates and retains the original paths and SHA-256 hashes. The second takes a baseline followed by one or more [fresh recaptures](run-si-experiment.md#verify-replay-and-recapture). Both print JSON.
+
+```sh
+python scripts/experiments/witnesses.py result/first/counterexample.dot result/second/counterexample.dot
+python scripts/experiments/reproduction.py result/si-captured result/recaptured-1 result/recaptured-2
+```
+
+A candidate describes one directed cycle of up to 512 marked edges. Edge positions start at zero. Each list in `keys` describes one key through its edge positions and dependency types. The comparison ignores transaction IDs, key names, rotation and label order. It retains direction, session order, repeated keys and label multiplicity. Unmarked context, operations and values require manual review. Unsupported shapes stay separate. This parser expects the current exporter format and does not validate arbitrary DOT or establish the origin of a supplied graph.
+
+Each case contributes one observation per complete recapture. The baseline and checker repeats are excluded from the denominator. Compare `rejects` and `same_candidate` separately against `captures`. A null match count means the baseline lacks an unambiguous candidate. Missing explanations, unsupported graphs and disagreements across repeated explanations count as unresolved rejects. A referenced but missing DOT fails the comparison.
+
+Use the same PostgreSQL and driver versions. The delivery checks still apply, including known expectations. Incomplete or unexpected runs stop the report. Keep failed attempts separately and report them alongside any rate calculated from complete captures. Reused trace bytes fail validation. Distinct traces alone cannot prove independent execution. Keep database provisioning records and review the original graphs before drawing conclusions.

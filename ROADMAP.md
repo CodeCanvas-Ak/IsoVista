@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-27 · 基于 `fac1797` 及本轮归档重放与重采验收工具。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-27 · 基于 `dc66378` 及本轮反例分组与复现工具。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -189,6 +189,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-27 [反例候选与复现](docs/guides/run-history-reduction.md#compare-marked-cycles)。7 份 PolySI DOT 分为 3 组，含双读、双向 WR 和 Dgraph 归约样本。沿用交付验证的 a9b355f 镜像和冻结计划，另建并销毁三个 PostgreSQL 16.16 实例，驱动 42.7.2。四组计划各重采三次，每次运行三个 SI 检查器，36 项判定与基线一致。受控 RC 双读均为 0、1，PolySI 拒绝且同键 WR/RW 环匹配 3/3。RR 双读均为 0、0，两组自由并发也均接受。基线和离线重放不计入三次重采。重复轨迹和离线重放归档均被复现工具拒绝。分组只筛选候选，不能证明根因相同。
 
 2026-12-27 [归档交付验证](docs/guides/run-si-experiment.md#verify-replay-and-recapture)。在已有 Linux 运行环境中装入 `a9b355f` 的 JAR 和后端，固定同一镜像 ID。从 `si-captured.yaml` 取四组计划，每种检查器各运行一次。第一套 PostgreSQL 16.16 采集后销毁数据库，以归档输入离线重放，再在全新 PostgreSQL 实例从归档计划和调度重采。每份归档 12 项，三份共 36 项均给出明确判定，输入哈希和判定逐项一致。受控双读在 RR 读到 0、0，PolySI、SMT_SI 和 Viper 均 accept；RC 读到 0、1，三者均 reject。自由并发两例本次均 accept，无预设判定。另在副本中分别改动 trace、改动输入、移走测量记录均被拒绝，恢复后通过。未把本轮单次测量用于性能排名。
 
