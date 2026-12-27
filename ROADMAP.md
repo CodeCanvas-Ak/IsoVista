@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-27 · 基于 `c7e79bb` 及本轮寄存器行为覆盖分析。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-27 · 基于 `0157894` 及本轮反例归档一致性校验。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -189,6 +189,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-27 复现工具增加反例元数据和规范历史核对。在独立副本中向 `bug_hist.txt` 追加一行，旧工具仍报告匹配，修复后拒绝。三份原始重采仍匹配 3/3。原归档未记录 DOT 文件摘要，不能仅凭本次计算的摘要证明图从未被替换。
 
 2026-12-27 [寄存器行为覆盖](docs/guides/run-si-experiment.md#register-behaviour-coverage)。从既有扫描 12 份和三轮新库 12 份采集统计九类行为，按隔离分别计数。RR 18 份覆盖七类，RC 6 份覆盖五类。按缺项从 RR 选取 seed 43、双会话各八笔事务的冻结计划，在新 PostgreSQL 16.16 实例用 RC 执行。观察到五次同会话跨事务读和一次稳定重读，RC 增至七类。RR 曾发生的重试本次未出现。三种 SI 检查均接受，预期未知。样本跨批次，仅说明行为覆盖，不用于比较两种隔离的发生率。
 

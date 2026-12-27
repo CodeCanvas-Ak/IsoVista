@@ -3,10 +3,29 @@ import argparse
 import json
 from pathlib import Path
 
-from analyze import load
+from analyze import load, sha256
 from reduce import witness_path
 from verify_delivery import compare, inspect
 from witnesses import evidence
+
+
+def verified_dot(folder, parsed):
+    check = load(folder / "run.json")["checker_results"][0]
+    reference = check.get("counterexample_ref")
+    fmt = check.get("counterexample_format")
+    if fmt == "none" and not reference:
+        return None
+    if reference != "conflict.dot" or fmt != "dot":
+        raise ValueError(f"Unexpected PolySI graph reference in {folder}")
+    path = witness_path(folder)
+    bug = load(path.with_name("bug.json"))
+    expected = dict(checker="PolySI", isolation="SNAPSHOT_ISOLATION", status="reject",
+                    counterexample=reference, counterexample_format=fmt, history_sha256=parsed)
+    if any(bug.get(key) != value for key, value in expected.items()):
+        raise ValueError(f"Counterexample metadata mismatch in {folder}")
+    if sha256(path.with_name("bug_hist.txt")) != parsed:
+        raise ValueError(f"Counterexample history mismatch in {folder}")
+    return evidence(path)
 
 
 def observation(root, archive, name):
@@ -16,13 +35,13 @@ def observation(root, archive, name):
     for job in manifest["jobs"]:
         if job["checker"] != "PolySI" or job["case"] != name:
             continue
-        _, verdict = checks[name, "PolySI", job["repeat"]]
+        parsed, verdict = checks[name, "PolySI", job["repeat"]]
         sample = dict(job=job["id"], verdict=verdict)
         if verdict == "reject":
             folder = root / "runs" / job["id"] / "run_check"
-            check = load(folder / "run.json")["checker_results"][0]
-            if check.get("counterexample_ref") == "conflict.dot" and check.get("counterexample_format") == "dot":
-                sample["dot"] = evidence(witness_path(folder))
+            dot = verified_dot(folder, parsed)
+            if dot is not None:
+                sample["dot"] = dot
         samples.append(sample)
     if not samples or len({sample["verdict"] for sample in samples}) != 1:
         raise ValueError(f"Missing or inconsistent PolySI checks: {name}")

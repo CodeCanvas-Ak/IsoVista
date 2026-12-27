@@ -1,9 +1,10 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reproduction import observation, summarize
+from reproduction import observation, sha256, summarize, verified_dot
 from witnesses import canonical_cycle as parse_dot, group
 
 
@@ -66,10 +67,36 @@ class WitnessTest(unittest.TestCase):
         jobs = [dict(id=str(i), checker="PolySI", case="rc", repeat=i) for i in (1, 2)]
         case = dict(sha256="h", evidence={"captures/rc/trace.jsonl": "t"})
         checks = {("rc", "PolySI", i): ("parsed", "reject") for i in (1, 2)}
-        check = dict(counterexample_ref="conflict.dot", counterexample_format="dot")
-        with patch("reproduction.load", return_value={"checker_results": [check]}), \
-                patch("reproduction.witness_path"), \
-                patch("reproduction.evidence", side_effect=[dict(candidate="x"), dict(candidate="y")]):
+        with patch("reproduction.verified_dot", side_effect=[dict(candidate="x"), dict(candidate="y")]):
             sample = observation(Path("."), (dict(jobs=jobs), {}, dict(rc=case), checks), "rc")
         self.assertIsNone(sample["candidate"])
         self.assertEqual(2, len(sample["samples"]))
+
+    def test_graph_requires_matching_bug_record_and_canonical_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "bug_0"
+            folder.mkdir()
+            history = folder / "bug_hist.txt"
+            history.write_bytes(b"w(1,0,0,0)\n")
+            digest = sha256(history)
+            (folder / "conflict.dot").write_text(graph(edge(1, 1, "WR 1")))
+            check = dict(counterexample_ref="conflict.dot", counterexample_format="dot")
+            (root / "run.json").write_text(json.dumps(dict(checker_results=[check])))
+            bug = dict(checker="PolySI", isolation="SNAPSHOT_ISOLATION", status="reject",
+                       counterexample="conflict.dot", counterexample_format="dot", history_sha256=digest)
+            (folder / "bug.json").write_text(json.dumps(bug))
+            self.assertIn("candidate", verified_dot(root, digest))
+            history.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "history mismatch"):
+                verified_dot(root, digest)
+            (folder / "bug.json").write_text(json.dumps(dict(bug, checker="SMT_SI")))
+            with self.assertRaisesRegex(ValueError, "metadata mismatch"):
+                verified_dot(root, digest)
+
+    def test_absent_explanation_is_distinct_from_broken_reference(self):
+        with patch("reproduction.load", return_value=dict(checker_results=[dict(counterexample_format="none")])):
+            self.assertIsNone(verified_dot(Path("."), "parsed"))
+        with patch("reproduction.load", return_value=dict(checker_results=[dict(counterexample_format="dot")])):
+            with self.assertRaisesRegex(ValueError, "reference"):
+                verified_dot(Path("."), "parsed")
