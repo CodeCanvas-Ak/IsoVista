@@ -173,3 +173,23 @@ python scripts/experiments/verify_delivery.py result/si-captured --verify result
 ```
 
 The last command works offline. It rechecks measurements, resource limits, hashes, JDBC traces, plans and schedules. Missing or inconclusive checks fail verification. Replay requires identical source bytes, parsed fingerprints and verdicts per checker and repeat. Recapture compares plan and isolation, verifies controlled reads and reports histories that changed. A new interleaving can change a free-running history. When input bytes match, the parsed fingerprints and verdicts must match too. Timing and graph layout are not compared. Verification checks consistency and cannot independently establish how a supplied archive was produced.
+
+## Register behaviour coverage
+
+For complete version 2 PostgreSQL archives, count captures that exhibit each behaviour. A checker repeat never adds a capture. The report rejects duplicate trace hashes and uses the delivery checks above. It pools observations by isolation and retains archive paths, versions and hashes for review. Supply comparable environments when interpreting differences.
+
+```sh
+python scripts/experiments/register_coverage.py result/si-captured result/sweep/experiment
+```
+
+The four read sources are initialization, the reading transaction, a different transaction in the same session and another session. Compare consecutive reads of a key within one transaction only when it has no intervening write to that key. Count keys written by multiple committed sessions once per capture. These counts use the committed history. Retry counts use completed attempts after the first, and final aborts count transactions whose last attempt aborted. Neither shared keys nor retries establish an isolation violation. Missing behaviours can be impossible under a given isolation or workload.
+
+The examples list greedily selects captures covering the most remaining behaviours. To try a missing behaviour, select untried free-running plans observed at the other isolation. Keep all input archives in place. The first target observation in sorted path and case order supplies the image ID, connection reference, budget and checker settings. The generated experiment uses unknown expectations. Inspect the selection before running it against a disposable database with the connection variables above.
+
+```sh
+python scripts/experiments/register_coverage.py result/si-captured result/sweep/experiment --target TRANSACTION_READ_COMMITTED --prepare result/proposal
+python scripts/experiments/run.py result/proposal/experiment.yaml --output result/probe
+python scripts/experiments/register_coverage.py result/si-captured result/sweep/experiment --target TRANSACTION_READ_COMMITTED --evaluate result/probe
+```
+
+Evaluation recomputes the selection from the same baseline paths and checks the configuration, plan hashes and trace freshness. It reports observed gains, missed predictions and remaining gaps. Include the probe archive in the next baseline. The selector stops when no new eligible plan has evidence for a remaining gap. It does not synthesize operations or guarantee that a prior interleaving will recur.

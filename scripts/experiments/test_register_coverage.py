@@ -1,0 +1,67 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from register_coverage import FEATURES, count_events, evaluate, propose, summarize
+from reduce import TextHistory
+
+
+def row(plan, *features, scheduled=False):
+    return dict(archive="archive", case=plan, trace=plan, plan=plan, scheduled=scheduled,
+                events={key: int(key in features) for key in FEATURES})
+
+
+class CoverageTest(unittest.TestCase):
+    def test_sources_and_rereads_ignore_intervening_local_writes(self):
+        history = TextHistory(b"w(1,0,0,0)\nr(1,0,1,1)\nr(1,0,1,1)\nw(1,1,1,1)\nr(1,1,1,1)\n"
+                              b"r(1,1,1,2)\nr(1,2,1,2)\nw(1,2,2,3)\n")
+        counts = count_events(history, [])
+        self.assertEqual(2, counts["initial_read"])
+        for key in ("own_write_read", "same_session_read", "other_session_read",
+                    "stable_reread", "changed_reread", "multi_session_write"):
+            self.assertEqual(1, counts[key])
+
+    def test_retries_and_terminal_abort(self):
+        trace = [dict(record_type="transaction", txn_id=tid, attempt=i, status=status)
+                 for tid, i, status in [(1, 0, "aborted"), (1, 1, "aborted"), (1, 2, "committed"),
+                                        (2, 0, "aborted")]]
+        counts = count_events(TextHistory(b"w(1,0,0,0)\nr(1,0,1,1)\n"), trace)
+        self.assertEqual(2, counts["retry"])
+        self.assertEqual(1, counts["final_abort"])
+
+    def test_different_executions_of_one_plan_can_cover_different_behaviours(self):
+        result = summarize([row("a", "retry"), row("a", "changed_reread")])
+        self.assertEqual(2, len(result["examples"]))
+        self.assertEqual(1, result["hits"]["retry"])
+
+    @patch("register_coverage.inspect", return_value=({"image_id": "fixed"}, {}, {}, {}))
+    def test_probe_excludes_scheduled_and_already_tried_plans(self, _):
+        results = {"rc": summarize([row("a")]), "rr": summarize([
+            row("b", "retry", "final_abort", scheduled=True), row("a", "retry"), row("c", "stable_reread")])}
+        config, selection = propose(results, "rc")
+        self.assertEqual(["c"], [pick["plan"] for pick in selection["picks"]])
+        self.assertEqual("unknown", config["cases"][0]["expected"])
+        self.assertEqual("fixed", config["image"])
+        results["rc"] = summarize([row("a"), row("c")])
+        with self.assertRaisesRegex(ValueError, "No untried"):
+            propose(results, "rc")
+
+    def test_gain_requires_fresh_trace_and_matching_plan(self):
+        results = {"rc": summarize([row("a")])}
+        config = {"cases": [{"id": "probe-1"}]}
+        pick = dict(plan="b", adds=["retry"])
+        selection = dict(missing=["retry", "stable_reread"], picks=[pick])
+        probe = dict(row("b", "stable_reread"), case="probe-1")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("register_coverage.propose", return_value=(config, selection)), \
+                patch("register_coverage.report", return_value={"rc": {"observations": [probe]}}):
+            root = Path(tmp)
+            (root / "experiment.yaml").write_text("cases: [{id: probe-1}]")
+            result = evaluate(results, "rc", root)
+            self.assertEqual(["stable_reread"], result["gained"])
+            self.assertEqual(["retry"], result["remaining"])
+            for plan, trace in [("c", "b"), ("b", "a")]:
+                probe.update(plan=plan, trace=trace)
+                with self.assertRaisesRegex(ValueError, "plan or reused"):
+                    evaluate(results, "rc", root)
