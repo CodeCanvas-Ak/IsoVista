@@ -105,6 +105,8 @@ function graphModels(view, keepPositions) {
       target: nodeKey(edge.target),
       label: edge.label.length > 38 ? edge.label.slice(0, 37) + '…' : edge.label,
       fullLabel: edge.label,
+      // Keep labels off the arrows in compact two-transaction witnesses.
+      labelCfg: {refY: view.nodes.length === 2 ? 10 : 0},
       lineStyle: edge.style,
       style: {
         stroke: color,
@@ -127,7 +129,7 @@ function layoutOptions(type, count) {
     const side = Math.ceil(Math.sqrt(count)) * 140
     return {type, width: side, height: side, preventOverlap: true}
   }
-  return {type, preventOverlap: true, linkDistance: 150, maxIteration: 150, animate: false}
+  return {type, preventOverlap: true, linkDistance: count === 2 ? 255 : 150, maxIteration: 150, animate: false}
 }
 
 function selectItem(key) {
@@ -192,7 +194,7 @@ function updatePreview(fit, keepPositions) {
     resizeObserver.observe(canvas.value)
     graph.read(models)
   } else {
-    if (layoutType !== type || type === 'grid') {
+    if (layoutType !== type || type === 'grid' || graph.getNodes().length !== view.nodes.length) {
       graph.updateLayout({...options, disableTriggerLayout: true})
     }
     graph.changeData(models, false)
