@@ -105,6 +105,8 @@ class ActiveRun:
 
 
 run_lock = threading.RLock()
+# Serialize index writers and tag edits. Never wait for this lock while holding run_lock.
+archive_lock = threading.Lock()
 active_runs = {}
 run_queue = queue.Queue()
 run_order = count(1)
@@ -298,11 +300,22 @@ def verify_archived_run(result_dir, source_input):
 
 
 def refresh_archives(run):
-    with run_lock:
-        excluded = set(active_runs) - {run.run_uid}
+    with archive_lock:
         try:
-            refresh_indexes(bug_store, run_store, excluded)
-        finally:
+            # Freeze candidates before checking active IDs. Later submissions create new directories.
+            names = os.listdir(run_store.directory)
+            with run_lock:
+                excluded = set(active_runs) - {run.run_uid}
+            bugs = BugStore(bug_store.directory)
+            runs = RunStore(run_store.directory)
+            refresh_indexes(bugs, runs, excluded, names=names)
+        except Exception:
+            with run_lock:
+                active_runs.pop(run.run_uid, None)
+            raise
+        with run_lock:
+            bug_store.publish(bugs)
+            run_store.publish(runs)
             active_runs.pop(run.run_uid, None)
 
 
@@ -575,11 +588,11 @@ def execute_run(run):
             run.process = None
             run.ended_at = time.time()
             run.archive_completed = True
-            try:
-                refresh_archives(run)
-            except Exception as error:
-                print(f"Failed to refresh run results: {error}")
-                active_runs.pop(run.run_uid, None)
+        try:
+            refresh_archives(run)
+        except Exception as error:
+            print(f"Failed to refresh run results: {error}")
+        finally:
             run.done_event.set()
 
 
@@ -637,7 +650,9 @@ async def stop_run(run: Optional[str] = None):
             target.error = error
             target.ended_at = time.time()
             target.archive_completed = True
-            refresh_archives(target)
+        try:
+            await run_in_threadpool(refresh_archives, target)
+        finally:
             target.done_event.set()
     return {"message": "Stop requested", "run_uid": target.run_uid}
 
@@ -830,7 +845,13 @@ async def change_bug_tag(request: Request):
     data = await request.json()
     tags = {"tag_name": data["tag_name"], "tag_type": data["tag_type"]}
     with run_lock:
-        bug = get_bug(data["bug_id"])
+        uid = get_bug(data["bug_id"]).bug_uid
+    await run_in_threadpool(save_bug_tag, uid, tags)
+
+
+def save_bug_tag(uid, tags):
+    with archive_lock:
+        bug = get_bug(uid)
         write_json(Path(bug.bug_dir) / "tags.json", tags)
         bug.tag_name = tags["tag_name"]
         bug.tag_type = tags["tag_type"]

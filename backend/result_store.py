@@ -1,6 +1,6 @@
 """Filesystem indexes for persisted runs and counterexamples."""
 
-import glob
+import fnmatch
 import json
 import os
 import tempfile
@@ -77,7 +77,7 @@ def load_run_metadata(metadata_path):
     try:
         with open(metadata_path, encoding="utf-8") as f:
             metadata = json.load(f)
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:
         print(f"Skip invalid run metadata {metadata_path}: {error}")
         return None
     if not isinstance(metadata, dict):
@@ -86,6 +86,10 @@ def load_run_metadata(metadata_path):
     missing_fields = REQUIRED_METADATA_FIELDS - metadata.keys()
     if missing_fields:
         print(f"Skip incomplete run metadata {metadata_path}: missing {sorted(missing_fields)}")
+        return None
+    if any(type(metadata[key]) is not int or metadata[key] < 0
+           for key in ("timestamp", "history_count", "bug_count")):
+        print(f"Skip invalid run metadata {metadata_path}: invalid timestamp or count")
         return None
     return metadata
 
@@ -98,27 +102,35 @@ def load_bug_metadata(bug_dir):
     try:
         with open(path, encoding="utf-8") as f:
             metadata = json.load(f)
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:
         print(f"Skip invalid bug metadata {path}: {error}")
         return {}
     return metadata if isinstance(metadata, dict) else {}
 
 
-def scan_metadata(directory, exclude):
-    """Share one metadata snapshot between the two indexes for this refresh only."""
-    for name in os.listdir(directory):
-        if name.startswith("run_") and name not in exclude:
-            metadata = load_run_metadata(os.path.join(directory, name, "metadata.json"))
-            if metadata is not None:
-                yield name, metadata
+def scan_metadata(directory, exclude, names=None):
+    """Read metadata and directory entries once per run, without caching across refreshes."""
+    for name in os.listdir(directory) if names is None else names:
+        if not name.startswith("run_") or name in exclude:
+            continue
+        path = os.path.join(directory, name)
+        metadata = load_run_metadata(os.path.join(path, "metadata.json"))
+        if metadata is None:
+            continue
+        try:
+            files = os.listdir(path)
+        except OSError as error:
+            print(f"Skip unavailable run {path}: {error}")
+            continue
+        yield name, metadata, files
 
 
-def refresh_indexes(bugs, runs, exclude=()):
+def refresh_indexes(bugs, runs, exclude=(), *, names=None):
     if bugs.directory != runs.directory:
         bugs.scan(exclude)
         runs.scan(exclude)
         return
-    snapshot = list(scan_metadata(runs.directory, exclude))
+    snapshot = list(scan_metadata(runs.directory, exclude, names))
     bugs.scan(snapshot=snapshot)
     runs.scan(snapshot=snapshot)
 
@@ -139,18 +151,18 @@ class BugStore:
         hist_count = 0
         if snapshot is None:
             snapshot = scan_metadata(self.directory, exclude)
-        for run_dir, run_meta in snapshot:
-            metadata_path = os.path.join(self.directory, run_dir, "metadata.json")
-            config_path = os.path.join(self.directory, run_dir, "config.properties")
-            log_path = os.path.join(self.directory, run_dir, "output.log")
+        for run_dir, run_meta, files in snapshot:
             bug_count += run_meta["bug_count"]
             hist_count += run_meta["history_count"]
-            for bug_dir in os.listdir(os.path.join(self.directory, run_dir)):
+            for bug_dir in files:
                 if not bug_dir.startswith("bug_"):
                     continue
                 bug_path = os.path.join(self.directory, run_dir, bug_dir)
                 if not os.path.isdir(bug_path):
                     continue
+                metadata_path = os.path.join(self.directory, run_dir, "metadata.json")
+                config_path = os.path.join(self.directory, run_dir, "config.properties")
+                log_path = os.path.join(self.directory, run_dir, "output.log")
                 bug_meta = load_bug_metadata(bug_path)
                 tags = load_tags(bug_path)
                 tag_name = tags.get("tag_name", run_meta.get("tag_name", ""))
@@ -169,6 +181,10 @@ class BugStore:
         self.bug_uid_map = {bug.bug_uid: bug for bug in bug_list}
         self.bug_map = {bug.bug_id: bug for bug in bug_list}
 
+    def publish(self, fresh):
+        self.bug_count, self.hist_count = fresh.bug_count, fresh.hist_count
+        self.bug_map, self.bug_uid_map = fresh.bug_map, fresh.bug_uid_map
+
     def get(self, bug_id):
         if isinstance(bug_id, str):
             if not bug_id.isascii() or not bug_id.isdecimal():
@@ -179,7 +195,8 @@ class BugStore:
 
 class Run:
     def __init__(self, run_id, db_type, db_isolation, checker_isolation, timestamp, hist_count, bug_count,
-                 dir_path, status="Finished", percentage=100, error='', run_uid=None, checker_results=None):
+                 dir_path, status="Finished", percentage=100, error='', run_uid=None, checker_results=None,
+                 *, files=None):
         self.run_id = run_id
         self.db_type = db_type
         self.db_isolation = db_isolation
@@ -193,17 +210,16 @@ class Run:
         self.error = error
         self.run_uid = run_uid or os.path.basename(str(dir_path))
         self.checker_results = checker_results
-        self.profile_path_list = glob.glob(os.path.join(dir_path, "*-profile.csv"))
-        runtime_info_path = os.path.join(dir_path, "runtime_info.csv")
-        if os.path.exists(runtime_info_path):
-            self.runtime_info_path = runtime_info_path
-        else:
-            self.runtime_info_path = None
-        runtime_stage_path = os.path.join(dir_path, "runtime_stage.csv")
-        if os.path.exists(runtime_stage_path):
-            self.runtime_stage_path = runtime_stage_path
-        else:
-            self.runtime_stage_path = None
+        if files is None:
+            try:
+                files = os.listdir(dir_path) if dir_path else []
+            except OSError:
+                files = []
+        self.profile_path_list = [os.path.join(dir_path, name) for name in fnmatch.filter(files, "*-profile.csv")
+                                  if not name.startswith(".")]
+        names = {os.path.normcase(name) for name in files}
+        self.runtime_info_path = os.path.join(dir_path, "runtime_info.csv") if "runtime_info.csv" in names else None
+        self.runtime_stage_path = os.path.join(dir_path, "runtime_stage.csv") if "runtime_stage.csv" in names else None
 
     def zip(self, filename):
         with zipfile.ZipFile(filename, 'w', zipfile.ZIP_DEFLATED) as zipf:
@@ -226,20 +242,24 @@ class RunStore:
         run_list = []
         if snapshot is None:
             snapshot = scan_metadata(self.directory, exclude)
-        for run_dir, run_meta in snapshot:
+        for run_dir, run_meta, files in snapshot:
             run_list.append(Run(0, run_meta["db_type"], run_meta["db_isolation"],
                                 run_meta["checker_isolation"], run_meta["timestamp"],
                                 run_meta["history_count"], run_meta["bug_count"],
                                 os.path.join(self.directory, run_dir),
                                 status=run_meta.get("status", "Finished"),
                                 error=run_meta.get("error", ""),
-                                checker_results=run_meta.get("checker_results")))
+                                checker_results=run_meta.get("checker_results"), files=files))
         run_list.sort(key=lambda run: (run.timestamp, run.run_uid))
         for index, run in enumerate(run_list):
             run.run_id = index + 1
         self.run_count = len(run_list)
         self.run_uid_map = {run.run_uid: run for run in run_list}
         self.run_map = {run.run_id: run for run in run_list}
+
+    def publish(self, fresh):
+        self.run_count = fresh.run_count
+        self.run_map, self.run_uid_map = fresh.run_map, fresh.run_uid_map
 
     def get(self, run_id):
         if isinstance(run_id, str):

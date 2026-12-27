@@ -586,6 +586,79 @@ class BackendMainTest(unittest.TestCase):
             self.assertEqual(0, runs.run_count)
             self.assertEqual(0, bugs.bug_count)
 
+    def test_refresh_shares_directory_listing_and_observes_changes(self):
+        from backend import result_store
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            first = self.write_run(root)
+            other = self.write_run(root, "run_2")
+            bugs, runs = result_store.BugStore(folder), result_store.RunStore(folder)
+            for name in ("a-profile.csv", ".hidden-profile.csv", "runtime_info.csv", "runtime_stage.csv"):
+                (first / name).touch()
+            with mock.patch.object(os, "listdir", wraps=os.listdir) as listing:
+                result_store.refresh_indexes(bugs, runs)
+                self.assertEqual(3, listing.call_count)
+            record = runs.get("run_1")
+            self.assertEqual([str(first / "a-profile.csv")], record.profile_path_list)
+            self.assertEqual(str(first / "runtime_info.csv"), record.runtime_info_path)
+            self.assertEqual(str(first / "runtime_stage.csv"), record.runtime_stage_path)
+            (first / "bug_0" / "tags.json").write_text('{"tag_name":"edited"}')
+            (first / "runtime_stage.csv").unlink()
+            shutil.rmtree(other)
+            result_store.refresh_indexes(bugs, runs)
+            self.assertEqual("edited", bugs.get(1).tag_name)
+            self.assertIsNone(runs.get(1).runtime_stage_path)
+            self.assertEqual((1, 1, 2), (runs.run_count, bugs.bug_count, bugs.hist_count))
+            for invalid in (b'\xff', b'{broken'):
+                (first / "metadata.json").write_bytes(invalid)
+                result_store.refresh_indexes(bugs, runs)
+                self.assertEqual((0, 0, 0), (runs.run_count, bugs.bug_count, bugs.hist_count))
+
+    def test_refresh_keeps_queue_responsive_and_serializes_tag_edits(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from backend import result_store
+        main = self.main
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.write_run(root, timestamp=2)
+            bugs, runs = result_store.BugStore(folder), result_store.RunStore(folder)
+            result_store.refresh_indexes(bugs, runs)
+            self.write_run(root, "run_2", timestamp=1)
+            self.write_run(root, "run_3", timestamp=3)
+            first, second = (main.ActiveRun(name, "", "", str(root / name)) for name in ("run_2", "run_3"))
+            active = {r.run_uid: r for r in (first, second)}
+            ready, release = threading.Event(), threading.Event()
+            original = result_store.load_tags
+
+            def pause_after_read(path):
+                tags = original(path)
+                if Path(path).parent.name == "run_1":
+                    ready.set()
+                    self.assertTrue(release.wait(5))
+                return tags
+
+            with mock.patch.multiple(main, active_runs=active, bug_store=bugs, run_store=runs), \
+                    mock.patch.object(result_store, "load_tags", pause_after_read), ThreadPoolExecutor(3) as pool:
+                refresh = pool.submit(main.refresh_archives, first)
+                try:
+                    self.assertTrue(ready.wait(5))
+                    self.assertTrue(main.run_lock.acquire(timeout=1))
+                    try:
+                        self.assertEqual(["run_1"], list(runs.run_uid_map))
+                        self.assertEqual(3, len(asyncio.run(main.get_run_list())))
+                    finally:
+                        main.run_lock.release()
+                    tag = pool.submit(main.save_bug_tag, bugs.get(1).bug_uid, {"tag_name": "new", "tag_type": "x"})
+                    later = pool.submit(main.refresh_archives, second)
+                finally:
+                    release.set()
+                for task in (refresh, tag, later):
+                    task.result(timeout=5)
+            self.assertEqual({}, active)
+            self.assertEqual(["run_2", "run_1", "run_3"], list(runs.run_uid_map))
+            self.assertEqual("new", bugs.get("run_1:bug_0").tag_name)
+            self.assertEqual("", bugs.get(1).tag_name)
+
     def test_invalid_metadata_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

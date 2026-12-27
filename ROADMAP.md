@@ -92,7 +92,7 @@ PolySI、PolySER 和 SMT 的读来源推断要求同键写值唯一。重复写�
 | `PUT /stop?run=<uid>` | 可停止排队或执行中的任务；Linux 终止进程组，Windows 用 `KILL_ON_JOB_CLOSE` Job Object 兜底整棵进程树（`taskkill` 失败或超时仍清理全部子孙进程）。锁内仅标记状态，终止与归档收尾在线程池完成且不阻塞事件循环，返回前归档 `metadata.json` 与 `run.json` 已一致落盘。主动停止归档为 `Stopped`，准备或执行异常为 `Failed`；Java 已完整产出合法 `Finished` 归档时不被迟到停止覆盖 |
 | `GET /view/{bug_id}` | 版本 1 返回 `name`、`nodes`、`edges`、`warnings` 和 `context`，可附 `message` 与 `counterexample`。`in_cycle` 为布尔值，`style` 默认 `solid`，平行边各有 ID，`relate_to` 指向边 ID |
 | 图预览和下载 | 聚焦标记环，可展开推导、切完整图、导出 PNG/TikZ。超过 100 个节点或 250 条边时使用网格。解析失败、DOT 超过 4 MiB 或仅有 SVG 时给出说明。`GET /download_dot/{bug_id}` 下载归档原字节 |
-| 存储 | `RunStore`、`BugStore` 重建索引时记录并跳过损坏的 metadata。ZIP 按请求独立创建，下载名为 `run-<id>.zip` 或 `bug-<id>.zip`。前端保存配置前移除 `db.password`，后端归档也清洗 URL |
+| 存储 | `RunStore`、`BugStore` 每次刷新共享目录清单和元数据，损坏记录单独跳过。后台线程在队列锁外构建索引，发布时同步移除已完成任务。标签写入按稳定 UID 与刷新串行执行。ZIP 按请求独立创建，下载名为 `run-<id>.zip` 或 `bug-<id>.zip`。前端保存配置前移除 `db.password`，后端归档也清洗 URL |
 | 环境 | `ISOVISTA_MAX_PARALLEL_RUNS` 默认 1。`ISOVISTA_ROOT` 指向外部工具资产根目录。浏览器通过 `VITE_BACKEND_URL` 访问 API，默认 `http://127.0.0.1:8000/` |
 
 ## 2. 配置与运行
@@ -189,6 +189,9 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-27 归档索引。Windows Python 3.12 同机对照 `3bbbdf3`。复制 SmallBank Balance 实际归档，每 5 份包含 1 份有两个反例的归档和 4 份无反例归档，另放 1 份损坏的 metadata。1,000 份有效归档全量刷新 20 次，中位数 / 最近秩 P95 从 263.05 / 289.06 ms 降到 204.21 / 225.98 ms。另在首次读取 metadata 时并发请求本机 Uvicorn `/run_list`，10 次含 JSON 解析的中位数从 326.69 降至 92.64 ms。删除、同时间戳损坏再恢复、反例下载和标签持久化均已核验。刷新仍逐目录读取，不缓存跨轮结果。刷新期间列表可读取上一版索引，标签写入会等待刷新完成。
+
 
 2026-12-26 P1-5 [Viper 哈希顺序对照](docs/guides/run-si-experiment.md#compare-viper-input-order)。实验 YAML 可选 `viper_hash_seed`（1–4294967295），仅为 Viper 任务容器设置 `PYTHONHASHSEED`。驱动在启动 Java 前核验，记录于 `limits.txt`，分析时交叉核对配置、清单和完成任务的实测值，并在 `measurements.csv` 中单列。省略时保留镜像默认值。Java、Web、固定回归和第三方代码未改。
 
