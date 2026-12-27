@@ -1,0 +1,39 @@
+budget:
+  cpus: 1
+  memory_mib: 2048
+  timeout_ms: 240000
+capture:
+  connection_ref: pg_test
+  db_type: POSTGRES-SAVE
+cases:
+- db_isolation: TRANSACTION_READ_COMMITTED
+  expected: unknown
+  id: opposite-1
+  plan: examples/plans/opposite-writes.json
+- db_isolation: TRANSACTION_READ_COMMITTED
+  expected: unknown
+  id: same-1
+  plan: examples/plans/same-order-writes.json
+- db_isolation: TRANSACTION_READ_COMMITTED
+  expected: unknown
+  id: same-2
+  plan: examples/plans/same-order-writes.json
+- db_isolation: TRANSACTION_READ_COMMITTED
+  expected: unknown
+  id: opposite-2
+  plan: examples/plans/opposite-writes.json
+- db_isolation: TRANSACTION_READ_COMMITTED
+  expected: unknown
+  id: opposite-3
+  plan: examples/plans/opposite-writes.json
+- db_isolation: TRANSACTION_READ_COMMITTED
+  expected: unknown
+  id: same-3
+  plan: examples/plans/same-order-writes.json
+checkers:
+- PolySI
+- SMT_SI
+- Viper
+image: isovista:matrix
+repeats: 1
+schema_version: 2

@@ -14,7 +14,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Manifest contract for benchmarks/regression (73 checks across explicit case IDs).
+ * Manifest contract for benchmarks/regression (76 checks across explicit case IDs).
  * Adding or removing a regression case or check requires an explicit update to the
  * constants below so accidental deletions cannot silently shrink the regression suite.
  */
@@ -48,6 +48,7 @@ class RegressionManifestContractTest {
             "ser-pg-reject",
             "ser-valid-accept",
             "si-dgraph-reject",
+            "si-lost-update",
             "si-sparse-accept",
             "si-valid-accept",
             "stock-stable",
@@ -116,6 +117,9 @@ class RegressionManifestContractTest {
             "si-dgraph-reject|PolySI|SNAPSHOT_ISOLATION|reject",
             "si-dgraph-reject|SMT_SI|POLYSI+_SNAPSHOT_ISOLATION|reject",
             "si-dgraph-reject|Viper|VIPER_SNAPSHOT_ISOLATION|reject",
+            "si-lost-update|PolySI|SNAPSHOT_ISOLATION|reject",
+            "si-lost-update|SMT_SI|POLYSI+_SNAPSHOT_ISOLATION|reject",
+            "si-lost-update|Viper|VIPER_SNAPSHOT_ISOLATION|reject",
             "si-sparse-accept|SMT_SER|SERIALIZABLE|accept",
             "si-sparse-accept|SMT_SI|POLYSI+_SNAPSHOT_ISOLATION|accept",
             "si-valid-accept|PolySI|SNAPSHOT_ISOLATION|accept",

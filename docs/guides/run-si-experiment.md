@@ -207,3 +207,21 @@ The command verifies the archive, groups by plan hash, isolation, driver, databa
 Each entry identifies a session, transaction, operation and key. A null side means the read was absent from that committed history. Follow one-based line numbers in each case's `captures/<case>/trace.jsonl`. Only final committed attempts contribute. For each observed nonzero value, the report looks up the unique writer of that key and value on each side where it committed. The source flag marks the version actually read. Zero denotes initialization.
 
 Compare the first operation, the read and the writer's commit request and acknowledgement **within one trace**. Times are client nanoseconds. An acknowledgement strictly before the read and a request strictly after it are distinguished from overlap or tied endpoints. Missing request times can leave the order unknown. These intervals do not identify a server commit instant or snapshot boundary. A changed read alone does not establish a violation.
+
+## Exercise conflicting register writes
+
+With a disposable PostgreSQL server and the four connection variables above, run the two free-running plans three times each. This workload can produce deadlocks and retries. Each capture runs three SI checkers once.
+
+```sh
+python scripts/experiments/run.py benchmarks/experiments/si-write-conflicts.yaml --output result/write-conflicts
+python scripts/experiments/register_coverage.py result/write-conflicts
+python scripts/experiments/read_changes.py result/write-conflicts
+```
+
+The general generator produced 64 plans with seed 43, two sessions, one transaction per session, eight operations, two uniform keys and read proportion 0.5. Plan 17 first writes keys in opposite orders. Plan 42 first writes them in the same order. They differ in other operations too. Both run at READ COMMITTED without scheduled waits. Outcomes depend on interleaving, so the experiment leaves expectations unknown.
+
+For a retry, inspect the abort SQLSTATE, rollback and subsequent attempt in trace.jsonl. Only committed attempts enter history.txt. For lost updates, look for two committed transactions that read the same version of one key before both updating it. SI forbids overlapping writers of that key. If they were serialized, the second could no longer read that same predecessor under the unique-version assumption. This is an SI check on an RC history.
+
+The [fixed five-operation history](../../benchmarks/regression/si-lost-update/history.txt) isolates that constraint. The SMT_SI register adapter checks a more general condition after internal consistency and before calling the native solver. Suppose A and B both read versions from S. A writes a key B read from S, and B writes a key A read from S. Neither can have finished before the other started. If they also share a write key, SI forbids both commits. Without that shared key, write skew can be admissible. The check uses actual version sources and gives no special ordering to transaction ID zero.
+
+A rejection here can have no native solve time. The raw library alone accepted this example with pruning both enabled and disabled. The adapter check does not cover all possible solver discrepancies.

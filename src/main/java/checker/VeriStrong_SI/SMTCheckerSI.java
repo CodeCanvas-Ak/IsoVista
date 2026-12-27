@@ -14,6 +14,15 @@ public class SMTCheckerSI<K, V> extends NativeSMTChecker<K, V> {
     }
 
     @Override
+    protected boolean violatesRegisterIsolation(History<K, V> input) {
+        if (RegisterWriteConflict.exists(input)) {
+            System.err.println("SMT_SI: mutually stale readers share a write key");
+            return true;
+        }
+        return false;
+    }
+
+    @Override
     protected boolean solve(String path, String historyType, String profilePath) {
         return LibSMTCheckerSI.INSTANCE.verify(path, "info", true, "acyclic-minisat", historyType, true, profilePath);
     }

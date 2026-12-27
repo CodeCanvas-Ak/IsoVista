@@ -37,6 +37,10 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
 
     protected abstract String explain(History<VarType, ValType> input, boolean elle);
 
+    protected boolean violatesRegisterIsolation(History<VarType, ValType> input) {
+        return false;
+    }
+
     @Override
     @SneakyThrows
     public final boolean verify(History<VarType, ValType> history) {
@@ -56,7 +60,7 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
                 new TextHistorySerializer().serializeForNative((History<Long, Long>) history, input.toString());
             }
             satisfyINT = Utils.verifyInternalConsistency(this.history);
-            if (satisfyINT != null) {
+            if (satisfyINT != null || (!elle && violatesRegisterIsolation(this.history))) {
                 return false;
             }
             System.loadLibrary("monosat");

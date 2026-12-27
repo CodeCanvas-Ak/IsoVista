@@ -1,0 +1,25 @@
+schema_version: 1
+id: si-lost-update
+kind: regression
+model: kv-rw
+history: history.txt
+source:
+  type: handcrafted
+  reference: benchmarks/regression/si-lost-update/history.txt
+  description: Two committed transactions read the same version before overwriting the same key
+anomalies: [snapshot-isolation-violation]
+assumptions: [complete-wr, unique-write-value]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]
+  - checker: SMT_SI
+    isolation: POLYSI+_SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]
+  - checker: Viper
+    isolation: VIPER_SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [python3, viper]
+notes: Neither writer can see the other's update. Snapshot isolation rules out both commits.
