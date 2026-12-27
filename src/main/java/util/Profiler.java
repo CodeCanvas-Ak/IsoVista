@@ -13,6 +13,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -28,21 +29,49 @@ public class Profiler {
     private final List<String> tags = new ArrayList<>();
     private final HashMap<String, Long> memory = new HashMap<>();
 
-    private static final AtomicLong MaxMemory = new AtomicLong();
+    // Each tick gets a new cell. Late samples cannot reach a later tick with the same name.
+    private final HashMap<String, AtomicLong> activePeaks = new HashMap<>();
+    private LongConsumer parentSamples = bytes -> {};
     private static final String timeUnit = "ms";
     private static final String memoryUnit = "KB";
 
-    private static void updateMemory() {
+    private void sampleHeap() {
         var runtime = Runtime.getRuntime();
-        var currentMax = runtime.totalMemory() - runtime.freeMemory();
-        MaxMemory.updateAndGet(oldMax -> Long.max(oldMax, currentMax));
+        recordSample(runtime.totalMemory() - runtime.freeMemory());
     }
 
-    public static void updateMemory(long memory) {
-//        var runtime = Runtime.getRuntime();
-//        var currentMax = runtime.totalMemory() - runtime.freeMemory();
-//        MaxMemory.updateAndGet(oldMax -> Long.max(oldMax, currentMax + memory));
-        MaxMemory.updateAndGet(oldMax -> Long.max(oldMax, memory));
+    private synchronized void recordSample(long bytes) {
+        activePeaks.values().forEach(peak -> peak.accumulateAndGet(bytes, Math::max));
+        parentSamples.accept(bytes);
+    }
+
+    public static void updateMemory(long bytes) {
+        getInstance().recordSample(bytes);
+    }
+
+    /** Capture only the currently open ticks, before starting a process monitor. */
+    public synchronized LongConsumer memorySampler() {
+        var peaks = List.copyOf(activePeaks.values());
+        var parent = parentSamples;
+        return bytes -> {
+            peaks.forEach(peak -> peak.accumulateAndGet(bytes, Math::max));
+            parent.accept(bytes);
+        };
+    }
+
+    /** Forward samples from a timeout worker without sharing its timers or maps. */
+    public Runnable withMemorySampling(Runnable work) {
+        var samples = memorySampler();
+        return () -> {
+            var worker = getInstance();
+            var previous = worker.parentSamples;
+            worker.parentSamples = samples;
+            try {
+                work.run();
+            } finally {
+                worker.parentSamples = previous;
+            }
+        };
     }
 
     public static Profiler getInstance() {
@@ -57,6 +86,7 @@ public class Profiler {
         totalTime.clear();
         counter.clear();
         memory.clear();
+        activePeaks.clear();
         tags.clear();
     }
 
@@ -66,6 +96,7 @@ public class Profiler {
         totalTime.remove(tag);
         counter.remove(tag);
         memory.remove(tag);
+        activePeaks.remove(tag);
     }
 
     public synchronized void startTick(String tag) {
@@ -83,7 +114,8 @@ public class Profiler {
         // start the tick!
         startTime.put(tag, System.nanoTime());
         log.debug("Tag {} stat tick.", tag);
-        updateMemory();
+        activePeaks.put(tag, new AtomicLong());
+        sampleHeap();
     }
 
     public synchronized long endTick(String tag) {
@@ -93,14 +125,13 @@ public class Profiler {
             // update the counter, total_time and used memory
             totalTime.put(tag, (totalTime.get(tag) + duration));
             counter.put(tag, (counter.get(tag) + 1));
-            memory.put(tag, getMaxMemory());
-            MaxMemory.set(0);
+            sampleHeap();
+            memory.merge(tag, activePeaks.remove(tag).get(), Math::max);
 
             // rm the tick
             startTime.remove(tag);
             log.debug("Tag {} end tick after {} ms.", tag, duration);
 
-            updateMemory();
             return duration;
         } else {
             // FIXME: shouldn't be here
@@ -134,14 +165,6 @@ public class Profiler {
 
     public synchronized List<String> getTags() {
         return tags;
-    }
-
-    public long getMaxMemory() {
-        return MaxMemory.get();
-    }
-
-    public void resetMaxMemory() {
-        MaxMemory.set(0);
     }
 
     public synchronized Collection<Pair<String, Long>> getDurations() {

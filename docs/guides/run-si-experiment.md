@@ -29,7 +29,11 @@ Read `analysis/report.md` alongside `measurements.csv` and `stages.csv` in the s
 | `wall_ms` | Elapsed time from container start through exit, including startup and archiving. |
 | `checker_ms` | Java checker duration. Viper includes history conversion and the Python subprocess. |
 | `cpu_ms` | CPU consumed across the container through the post-Java sample. Read from cgroup v2 `usage_usec` or v1 `cpuacct.usage`. Multiple cores can accumulate more CPU time than elapsed time. |
-| `peak_cgroup_bytes` | Whole-container peak, including children and charged caches. The Java profiler's shared `MaxMemory` samples JVM heap use and reported external memory separately, taking a maximum between resets. It cannot attribute peak memory to one concurrent check. |
+| `peak_cgroup_bytes` | Whole-container peak, including children and charged caches. |
+
+The CLI profile CSV serves a different purpose. Its `memory(KB)` column uses 1024-byte units. Each checker window retains the largest observed sample from JVM heap use at timer boundaries or the individual Viper or Elle process RSS reported by its monitor. Nested stages also contribute to their parent. For repeated checks at the same sweep point the column takes the maximum across checks, while time is averaged. The column order is unchanged. Older archives can contain only the last check's value and can reflect interference from other timers.
+
+JVM heap readings include other threads. Native allocations and an isolated JNI worker's heap are outside this measurement. The separate `runtime_info.csv` timeline samples the JVM heap plus registered child RSS. Use independent containers and `peak_cgroup_bytes` to compare whole jobs.
 
 For known cases, `summary.csv` computes statistics on expected verdicts with verified limits and consistent parsed histories. It also counts timeouts separately. Check every outcome before comparing timings. A timeout is censored and can hide a longer tail. Missing counters, including CPU in older archives or after forced termination, remain blank. Each metric has its own `_count`. The nearest-rank P95 is the value at one-based rank `ceil(0.95 * count)`. With five samples this is the maximum, so use more repeats to estimate a population percentile.
 

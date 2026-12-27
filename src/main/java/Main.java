@@ -345,7 +345,6 @@ public class Main implements Callable<Integer> {
                     if (enableProfile) {
                         profiler.endTick(tag);
                         profileInfo.put(tag, result.getStagesMs());
-                        profiler.resetMaxMemory();
                         System.gc();
                     }
                     switch (result.getStatus()) {

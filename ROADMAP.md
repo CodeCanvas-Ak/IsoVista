@@ -190,6 +190,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-27 P1-4 画像采样。基线 `cea6a84` 上并发同名检查、嵌套阶段两项峰值断言均失败。修复后 JDK 11 定向测试 25/25，非 native 测试 150/150，native 测试 44/44，固定回归 73/73，均无跳过。用打包后的 JAR 启用 60 秒限时，后端从 Viper 和 Elle 的 CSV 分别读到 70,492 和 329,352 KiB。另在同一 JVM（`-Xmx128m`）用两个线程、同名计时和结束屏障并发运行 Viper（`si-valid-accept`）与 Elle（`elle-list-append-accept`），均为 accept，分别记录 78,524,416 和 330,174,464 字节。两次实测用于验证采样归属，数值随运行环境变化。
+
 2026-12-27 归档索引。Windows Python 3.12 同机对照 `3bbbdf3`。复制 SmallBank Balance 实际归档，每 5 份包含 1 份有两个反例的归档和 4 份无反例归档，另放 1 份损坏的 metadata。1,000 份有效归档全量刷新 20 次，中位数 / 最近秩 P95 从 263.05 / 289.06 ms 降到 204.21 / 225.98 ms。另在首次读取 metadata 时并发请求本机 Uvicorn `/run_list`，10 次含 JSON 解析的中位数从 326.69 降至 92.64 ms。删除、同时间戳损坏再恢复、反例下载和标签持久化均已核验。刷新仍逐目录读取，不缓存跨轮结果。刷新期间列表可读取上一版索引，标签写入会等待刷新完成。
 
 
@@ -261,7 +263,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 - **比较范围有限。** 同预算比较限于 text 寄存器历史，三个 SI 实现和两个 SER 实现各自成组。寄存器实验采集和扫描仍限 PostgreSQL RC、RR 与 SI 检查。范围实验只对照正确性。按实际判定汇总未知预期，另列已知预期且符合的耗时。多维扫描由 Python 展开，每个组合单独调用 Java 生成计划。小规模样例用于验证流程，耗时含启动成本，无法据此判断算法扩展性。
 - **模型与方言有别。** PostgreSQL 两个策略的初态、值域、写入方式和等待不同。Vue 只列 MYSQL、POSTGRES、MARIA。Elle 的 list-append EDN 与 C4 的寄存器 text 不可混用。范围双读限单表、一个写者、一次新键插入和相同主键区间的两次完整读取。两次都遗漏同一初始行时，RangeSnapshot 拒绝，Viper 跳过。Stock-Level 固定地区和订单，只更新库存。YCSB Scan 限单表字符串主键、一个字段和一次新键插入。SmallBank Balance 仅覆盖固定客户和一个转账事务。RUBiS 只含一次公开出价，不含代理竞价或结拍。Twitter 限固定关注图和一个写者，关注变化与发帖可在同一事务提交。医生值班限固定班次、两至三名初始在岗医生和两笔不同目标的更新。未覆盖一般 SQL、订单并发变动和任意删除。
 - **外部工具限制。** SMT 原生输入压紧稀疏事务号，保留零起始和会话内递增校验。回归与对照每项独立 JVM，避免原生库重载。PolySI 与 SMT 可输出 DOT，Elle 绘制 SVG 依赖 Graphviz，Viper 无反例图。
-- **性能统计口径。** 实验归档 `measurements.csv` 增加容器累计 `cpu_ms`，`summary.csv` 单列超时和每项指标的有效样本数、中位数、最近秩 P95、最小值与最大值。旧归档缺失的 CPU 计数留空。跨任务比较用独立容器的 `peak_cgroup_bytes`，包含子进程与计费缓存。Java `Profiler.MaxMemory` 在 JVM 内共享，取重置间隔内堆用量与外部上报值的最大值，无法分摊给并发任务。Java 性能 CSV 与 Web 接口不变。
+- **性能统计口径。** 实验归档 `measurements.csv` 增加容器累计 `cpu_ms`，`summary.csv` 单列超时和每项指标的有效样本数、中位数、最近秩 P95、最小值与最大值。旧归档缺失的 CPU 计数留空。跨任务比较用独立容器的 `peak_cgroup_bytes`，包含子进程与计费缓存。Java `*-profile.csv` 的 `memory(KB)` 以 1024 字节为单位，取同一扫描点内该 checker 各次检查的最大采样值。样本来自计时边界处的 JVM 已用堆或所属 Viper、Elle 子进程的单次 RSS。父阶段包含子阶段的采样。JVM 堆仍由所有线程共享，不能从中推算单个线程的独占内存，也不涵盖 JNI 工作进程的堆。旧归档可能仅记录末次检查。独立的 `runtime_info.csv` 记录 JVM 堆与登记子进程 RSS 之和，CSV 列与 Web 接口均未变。
 - **资源共享。** Web 并发仍竞争数据库和机器资源。实验使用串行调度并核验 cgroup，CPU 配额不保证独占核心。前端图与图表保留独立懒加载单元，修改分包时同时验证 Run 和 Bug 路由。
 
 ## 4. 执行路线

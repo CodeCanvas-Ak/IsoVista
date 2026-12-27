@@ -13,6 +13,7 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
 import org.yaml.snakeyaml.Yaml;
+import util.Profiler;
 import util.RuntimeInfoRecorder;
 import util.RuntimePaths;
 import util.utils;
@@ -25,8 +26,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-
-import static util.Profiler.updateMemory;
 
 @Slf4j
 public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
@@ -152,10 +151,11 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
     }
 
     private static Thread memoryMonitor(Process process) {
+        var samples = Profiler.getInstance().memorySampler();
         Thread monitor = new Thread(() -> {
             try {
                 while (process.isAlive()) {
-                    updateMemory(utils.getProcessMemoryUsage(process.pid()) * 1024);
+                    samples.accept(utils.getProcessMemoryUsage(process.pid()) * 1024);
                     Thread.sleep(100);
                 }
             } catch (InterruptedException e) {

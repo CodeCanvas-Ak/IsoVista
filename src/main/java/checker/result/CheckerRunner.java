@@ -8,6 +8,7 @@ import history.RangeHistory;
 import history.PredicateHistory;
 import workload.PredicateType;
 import lombok.extern.slf4j.Slf4j;
+import util.Profiler;
 import util.RuntimeInfoRecorder;
 
 import java.lang.ref.WeakReference;
@@ -245,7 +246,7 @@ public final class CheckerRunner {
     private static Boolean verifyWithTimeout(Callable<Boolean> verify, long timeoutMs)
             throws TimeoutException {
         FutureTask<Boolean> task = new FutureTask<>(verify);
-        Thread worker = new Thread(task, "checker-timeout-guard");
+        Thread worker = new Thread(Profiler.getInstance().withMemorySampling(task), "checker-timeout-guard");
         worker.setDaemon(true);
         worker.start();
         try {

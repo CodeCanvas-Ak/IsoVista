@@ -9,6 +9,7 @@ import history.serializer.ElleHistorySerializer;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
+import util.Profiler;
 import util.RuntimeInfoRecorder;
 import util.RuntimePaths;
 import util.utils;
@@ -25,8 +26,6 @@ import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-
-import static util.Profiler.updateMemory;
 
 @Slf4j
 public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
@@ -52,11 +51,12 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
         RuntimeInfoRecorder.addPid(process.pid());
 
         AtomicBoolean done = new AtomicBoolean(false);
+        var samples = Profiler.getInstance().memorySampler();
         var t = new Thread(() -> {
             log.info("Start a thread to update java memory usage");
             while (!done.get()) {
                 long mem = utils.getProcessMemoryUsage(process.pid());
-                updateMemory(mem * 1024);
+                samples.accept(mem * 1024);
                 try {
                     Thread.sleep(100);
                 } catch (InterruptedException e) {

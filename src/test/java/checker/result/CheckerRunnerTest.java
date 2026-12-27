@@ -99,6 +99,32 @@ class CheckerRunnerTest {
     }
 
     @Test
+    void monitorStartedInsideTimeoutWorkerReportsToCaller() {
+        var profiler = util.Profiler.getInstance();
+        profiler.startTick("guarded");
+        try {
+            var result = run(new StubChecker(true) {
+                @Override public boolean verify(History<Object, Object> history) {
+                    var sampler = util.Profiler.getInstance().memorySampler();
+                    var monitor = new Thread(() -> sampler.accept(Long.MAX_VALUE));
+                    monitor.start();
+                    try {
+                        monitor.join();
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                    return true;
+                }
+            }, 5000);
+            profiler.endTick("guarded");
+            assertEquals(CheckerStatus.ACCEPT, result.getStatus());
+            assertEquals(Long.MAX_VALUE, profiler.getMemory("guarded"));
+        } finally {
+            profiler.removeTag("guarded");
+        }
+    }
+
+    @Test
     void timeoutIsNotReportedAsAVerdict() {
         StubChecker checker = new StubChecker(true);
         checker.sleepMs = 5_000;
