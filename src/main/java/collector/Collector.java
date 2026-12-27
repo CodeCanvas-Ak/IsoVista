@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
@@ -68,13 +69,23 @@ public abstract class Collector<KeyType, ValType> {
         }
         Set<DBClient> activeClients = ConcurrentHashMap.newKeySet();
         Runtime runtime = Runtime.getRuntime();
-        Thread shutdown = new Thread(() -> cleanUpOnShutdown(activeClients), "cleanup-register-table");
+        var cleanupDone = new CompletableFuture<Void>();
+        Thread shutdown = new Thread(() -> {
+            try {
+                cleanUpOnShutdown(activeClients);
+            } finally {
+                cleanupDone.complete(null);
+            }
+        }, "cleanup-register-table");
         runtime.addShutdownHook(shutdown);
         try (AutoCloseable table = () -> {
             try {
                 runtime.removeShutdownHook(shutdown);
             } catch (IllegalStateException stopping) {
-                return; // JVM shutdown owns cleanup now.
+                // Main closes the DDL connection as soon as collect returns. The hook
+                // may still need it, even if its thread hasn't started running yet.
+                cleanupDone.join();
+                return;
             }
             dropDatabase();
         }) {

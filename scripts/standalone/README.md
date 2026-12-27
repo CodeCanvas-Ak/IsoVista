@@ -47,7 +47,9 @@ From the repository root, use Python 3.11 or newer with the backend dependencies
 
 ```sh
 mvn -B -DskipTests package
-python scripts/standalone/stop_jdbc.py target/DBTest-1.0-SNAPSHOT-shaded.jar
+python scripts/standalone/stop_jdbc.py target/DBTest-1.0-SNAPSHOT-shaded.jar --engine all
 ```
 
-The probe starts Uvicorn in a temporary workspace and a disposable PostgreSQL 16 container on loopback ports. It needs no existing database or credentials. It waits for a JDBC UPDATE holding a table write lock before requesting a stop. It checks both archive files, repeat cancellation, workspace removal, session closure and preservation of an unrelated table. A second run must finish on the same database. The container is removed on exit.
+Choose `postgres` (default), `mysql`, `mariadb`, or `all`. The probe starts Uvicorn in a temporary workspace and creates disposable PostgreSQL 16, MySQL 9.3 or MariaDB 11.4 containers on loopback ports. It needs no existing database or credentials. MySQL and MariaDB use a dedicated JDBC user. The probe enables metadata lock instrumentation only in its disposable containers.
+
+PostgreSQL must show a granted RowExclusiveLock with an UPDATE. For InnoDB the probe joins the JDBC session to a granted table write lock and a transaction with modified rows. It then checks both archive files, repeat cancellation, workspace removal, session closure and preservation of an unrelated table. A second run must finish on the same database. Each container is removed after its check.
