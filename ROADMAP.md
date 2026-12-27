@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-26 · 基于 `43b0ea1` 及本轮 MonoSAT 假设排序改动。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-27 · 基于 `7729d38` 及本轮 Windows JDBC 停止与归档改动。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -89,7 +89,7 @@ PolySI、PolySER 和 SMT 的读来源推断要求同键写值唯一。重复写�
 | --- | --- |
 | `POST /upload/`、`POST /run` | multipart 上传返回 `upload_id`，提交时将字节复制进 `workspaces/run_<uid>/`。也支持仓库样例和回归历史。归档写入 `result/run_<uid>/` |
 | `GET /run/{run_id}` | 列表与详情透传 `checker_results`。Vue 以 `run_uid` 定位详情、日志、停止和下载，以 `bug_uid` 定位反例。旧档仍可用数字 ID。实时端点支持 `?run=<uid>` |
-| `PUT /stop?run=<uid>` | 可停止排队或执行中的任务；Linux 终止进程组，Windows 用 `KILL_ON_JOB_CLOSE` Job Object 兜底整棵进程树（`taskkill` 失败或超时仍清理全部子孙进程）。锁内仅标记状态，终止与归档收尾在线程池完成且不阻塞事件循环，返回前归档 `metadata.json` 与 `run.json` 已一致落盘。主动停止归档为 `Stopped`，准备或执行异常为 `Failed`；Java 已完整产出合法 `Finished` 归档时不被迟到停止覆盖 |
+| `PUT /stop?run=<uid>` | 可停止排队或执行中的任务；Linux 终止进程组，Windows 挂接 Job Object 后先通过专用标准输入管道通知 Java 退出，最多等 3 秒让 JDBC 退出钩子运行。仍在运行则用 `taskkill /T /F`，Job Object 兜底清理子孙进程。挂接失败时直接走强制停止。锁内仅标记状态，终止与归档收尾在线程池完成且不阻塞事件循环，返回前归档 `metadata.json` 与 `run.json` 已一致落盘。主动停止归档为 `Stopped`，准备或执行异常为 `Failed`；Java 已完整产出合法 `Finished` 归档时不被迟到停止覆盖 |
 | `GET /view/{bug_id}` | 版本 1 返回 `name`、`nodes`、`edges`、`warnings` 和 `context`，可附 `message` 与 `counterexample`。`in_cycle` 为布尔值，`style` 默认 `solid`，平行边各有 ID，`relate_to` 指向边 ID |
 | 图预览和下载 | 聚焦标记环，可展开推导、切完整图、导出 PNG/TikZ。超过 100 个节点或 250 条边时使用网格。解析失败、DOT 超过 4 MiB 或仅有 SVG 时给出说明。`GET /download_dot/{bug_id}` 下载归档原字节 |
 | 存储 | `RunStore`、`BugStore` 每次刷新共享目录清单和元数据，损坏记录单独跳过。后台线程在队列锁外构建索引，发布时同步移除已完成任务。标签写入按稳定 UID 与刷新串行执行。ZIP 按请求独立创建，下载名为 `run-<id>.zip` 或 `bug-<id>.zip`。前端保存配置前移除 `db.password`，后端归档也清洗 URL |
@@ -190,6 +190,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-27 P0-9 Windows JDBC 停止。[复测步骤](scripts/standalone/README.md#stop-a-running-jdbc-workload)。Windows Python 3.12、JDK 25 运行 JDK 11 构建的 JAR，连接 Docker PostgreSQL 16。基线 `7729d38` 在 UPDATE 持有写锁时强杀，连接释放但留下本次采集表。修复后五轮停止请求耗时 63、62、78、140、109 ms。每轮均确认两份归档状态一致、工作目录清除、重复停止返回 409、JDBC 会话归零、仅保留预置的无关表，紧接着的短任务均完成。另测忽略停止信号的父子进程在 3.31 秒后均退出。模拟 Windows 禁止移动 `output.log` 220 ms，基线归档失败，修复后日志内容完整。仅 Windows 日志移动失败且目标不存在时每隔 100 ms 重试，最多五次。
+
 2026-12-27 P1-4 画像采样。基线 `cea6a84` 上并发同名检查、嵌套阶段两项峰值断言均失败。修复后 JDK 11 定向测试 25/25，非 native 测试 150/150，native 测试 44/44，固定回归 73/73，均无跳过。用打包后的 JAR 启用 60 秒限时，后端从 Viper 和 Elle 的 CSV 分别读到 70,492 和 329,352 KiB。另在同一 JVM（`-Xmx128m`）用两个线程、同名计时和结束屏障并发运行 Viper（`si-valid-accept`）与 Elle（`elle-list-append-accept`），均为 accept，分别记录 78,524,416 和 330,174,464 字节。两次实测用于验证采样归属，数值随运行环境变化。
 
 2026-12-27 归档索引。Windows Python 3.12 同机对照 `3bbbdf3`。复制 SmallBank Balance 实际归档，每 5 份包含 1 份有两个反例的归档和 4 份无反例归档，另放 1 份损坏的 metadata。1,000 份有效归档全量刷新 20 次，中位数 / 最近秩 P95 从 263.05 / 289.06 ms 降到 204.21 / 225.98 ms。另在首次读取 metadata 时并发请求本机 Uvicorn `/run_list`，10 次含 JSON 解析的中位数从 326.69 降至 92.64 ms。删除、同时间戳损坏再恢复、反例下载和标签持久化均已核验。刷新仍逐目录读取，不缓存跨轮结果。刷新期间列表可读取上一版索引，标签写入会等待刷新完成。
@@ -255,6 +257,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 | 数据库 | 2026-12-09 曾验证 MySQL 9.3 并发采集与清理、PostgreSQL 16.16 两个策略、MariaDB 11.4.14。此次 H2 隔离测试已运行，外部数据库未重新验证 |
 
 ## 3. 当前风险
+
+- **Windows 强制停止。** 退出钩子只清理本次采集器创建的私有表。旧版 JAR、无法挂接 Job Object、数据库阻塞或退出钩子未能及时完成时，强制终止仍可能留下表。`Stopped` 表示任务已停止，不保证外部数据库清理成功。本轮实测范围为 PostgreSQL 的 `POSTGRES-SAVE`，其他外部数据库未验证。
 
 - **超时和反例。** JNI checker（`SMT_SI`、`SMT_SER`、`PolySI`、`PolySER`）在 `timeout_ms>0` 且支持对应 `historyType` 时（含谓词与 Elle 路径，以及 CLI、通用 `CheckerRunner` 和 Web 后端 `java -jar` 调用链）统一经 `IsolatedCheckerRunner` 在独立工作 JVM 执行，超时销毁子进程树并清理工作目录，主 JVM 不被 JNI 卡死拖住；`timeout_ms<=0`、非 JNI checker 或不支持该格式时保持原进程内语义（Viper 等外部进程仍走原 `Future.cancel` + 进程登记清理）。固定回归保留逐项独立 JVM（`CheckExecutor` 子 JVM 内设 `isovista.checker.dedicatedJvm=true` 防嵌套）。反例解释优先复用首轮剪枝求解的冲突证据做确定性图重建（0 次二次求解），解释不出时才回退一次未剪枝完整证据求解，且产出前核验真实有向环；无法核验出环或 DOT 无有效图语句时不归档 DOT、保留 `reject` 判定并附原因展示。`SMT_SI`/`SMT_SER` 判定来自原生库布尔返回，DOT 仍分别经 `interpretSI` 和 `interpretSER` 调用 MonoSAT 生成。排序消除了已复现的假设遍历顺序差异。若历史建图时的字面量编号发生变化，或更换求解器版本，不保证仍选到同一环。限次解释失败不能推出历史合法。
 

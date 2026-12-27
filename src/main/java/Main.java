@@ -533,6 +533,18 @@ public class Main implements Callable<Integer> {
 
     @SneakyThrows
     public static void main(String... args) {
+        // The Windows Web worker owns this private pipe. Normal CLI stdin is untouched.
+        if ("1".equals(System.getenv("ISOVISTA_STOP_PIPE"))) {
+            var stop = new Thread(() -> {
+                try {
+                    if (System.in.read() == 'X') System.exit(1); // run JDBC shutdown hooks
+                } catch (IOException ignored) {
+                    // A broken pipe is not a cancellation request.
+                }
+            }, "web-stop");
+            stop.setDaemon(true);
+            stop.start();
+        }
         var main = new Main();
         var cli = new CommandLine(main);
         int exitCode = cli.execute(args);

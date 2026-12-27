@@ -40,3 +40,14 @@ docker compose -f postgres/docker-compose.yml down
 ```
 
 The Compose files currently use `latest` images and named volumes. Pin database versions for reproducible experiments, and reset persistent data explicitly when a clean initial state is required.
+
+## Stop a running JDBC workload
+
+From the repository root, use Python 3.11 or newer with the backend dependencies, Docker, and Java on PATH. Build the shaded JAR with JDK 11. Run this on Windows to exercise the Web worker's private stop pipe and Job Object.
+
+```sh
+mvn -B -DskipTests package
+python scripts/standalone/stop_jdbc.py target/DBTest-1.0-SNAPSHOT-shaded.jar
+```
+
+The probe starts Uvicorn in a temporary workspace and a disposable PostgreSQL 16 container on loopback ports. It needs no existing database or credentials. It waits for a JDBC UPDATE holding a table write lock before requesting a stop. It checks both archive files, repeat cancellation, workspace removal, session closure and preservation of an unrelated table. A second run must finish on the same database. The container is removed on exit.

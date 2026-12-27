@@ -472,6 +472,15 @@ def terminate_run(process, job=None):
                     pass
         elif os.name == "nt" and isinstance(process.pid, int):
             pid = int(process.pid)
+            # Give Java's JDBC shutdown hook a chance to drop its private table.
+            # Without a job, keep the root alive for taskkill to identify descendants.
+            if job is not None and process.stdin is not None and process.poll() is None:
+                try:
+                    process.stdin.write(b"X")
+                    process.stdin.flush()
+                    process.wait(timeout=3)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    pass  # old JAR, exited concurrently, or stalled cleanup
             taskkill_failed = False
             if process.poll() is None:
                 try:
@@ -529,7 +538,10 @@ def execute_run(run):
         print("start running", run.run_uid)
         environment = os.environ.copy()
         environment.setdefault("ISOVISTA_ROOT", str(Path.cwd()))
+        if os.name == "nt":
+            environment["ISOVISTA_STOP_PIPE"] = "1"
         process = subprocess.Popen(["java", "-jar", resolve_jar_path(), str(config_file.resolve())],
+                                   stdin=subprocess.PIPE if os.name == "nt" else None, bufsize=0,
                                    cwd=str(work_dir), env=environment, start_new_session=os.name == "posix")
         job = None
         if os.name == "nt" and isinstance(process.pid, int):
@@ -544,6 +556,8 @@ def execute_run(run):
         if stop_requested_here:
             terminate_run(process, job)
         exit_code = process.wait()
+        if os.name == "nt" and getattr(process, "stdin", None) is not None:
+            process.stdin.close()
         with run_lock:
             run.finalizing = True
         try:

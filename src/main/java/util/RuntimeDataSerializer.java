@@ -12,6 +12,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.FileSystemException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -95,7 +96,18 @@ public class RuntimeDataSerializer {
         for (var sourceFile : sourceFiles) {
             Path targetFile = outputPath.resolve(sourceDirectory.relativize(sourceFile));
             Files.createDirectories(targetFile.getParent());
-            Files.move(sourceFile, targetFile);
+            // On Windows a reader can briefly retain the log after Logback closes it.
+            for (int retries = 0; ; retries++) {
+                try {
+                    Files.move(sourceFile, targetFile);
+                    break;
+                } catch (FileSystemException busy) {
+                    if (java.io.File.separatorChar != '\\' || retries >= 5
+                            || !sourceFile.getFileName().toString().equals("output.log")
+                            || Files.exists(targetFile)) throw busy;
+                    Thread.sleep(100);
+                }
+            }
         }
 
         // serialize config file without credentials; the runtime config remains unchanged

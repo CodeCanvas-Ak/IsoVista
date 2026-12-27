@@ -314,6 +314,34 @@ class BackendMainTest(unittest.TestCase):
                 self.main.execute_run(run)
                 self.assertEqual(first_bytes, metadata_path.read_bytes())
 
+    def test_windows_stop_pipe_and_process_tree_fallback(self):
+        sp = self.main.subprocess
+        for case in ("clean", "timeout", "broken", "no_job"):
+            with self.subTest(case=case), \
+                    mock.patch.object(self.main, "os", SimpleNamespace(name="nt")), \
+                    mock.patch.object(sp, "CREATE_NO_WINDOW", 0, create=True), \
+                    mock.patch.object(sp, "run") as taskkill:
+                process = mock.Mock(pid=123)
+                process.poll.return_value = None
+                job = None if case == "no_job" else mock.Mock()
+                taskkill.return_value.returncode = 0
+                if case == "clean":
+                    process.poll.side_effect = [None, 1]
+                elif case == "timeout":
+                    process.wait.side_effect = [sp.TimeoutExpired("java", 3), 1]
+                elif case == "broken":
+                    process.stdin.write.side_effect = BrokenPipeError()
+                self.main.terminate_run(process, job)
+                if job is None:
+                    process.stdin.write.assert_not_called()
+                else:
+                    process.stdin.write.assert_called_once_with(b"X")
+                    job.terminate.assert_called_once_with()
+                if case == "clean":
+                    taskkill.assert_not_called()
+                else:
+                    self.assertEqual(["taskkill", "/PID", "123", "/T", "/F"], taskkill.call_args.args[0])
+
     def test_stop_does_not_hold_lock_while_terminating_and_writes_consistent_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
