@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-27 · 基于 `7729d38` 及本轮 Windows JDBC 停止与归档改动。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-27 · 基于 `fac1797` 及本轮归档重放与重采验收工具。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -190,6 +190,13 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-27 [归档交付验证](docs/guides/run-si-experiment.md#verify-replay-and-recapture)。在已有 Linux 运行环境中装入 `a9b355f` 的 JAR 和后端，固定同一镜像 ID。从 `si-captured.yaml` 取四组计划，每种检查器各运行一次。第一套 PostgreSQL 16.16 采集后销毁数据库，以归档输入离线重放，再在全新 PostgreSQL 实例从归档计划和调度重采。每份归档 12 项，三份共 36 项均给出明确判定，输入哈希和判定逐项一致。受控双读在 RR 读到 0、0，PolySI、SMT_SI 和 Viper 均 accept；RC 读到 0、1，三者均 reject。自由并发两例本次均 accept，无预设判定。另在副本中分别改动 trace、改动输入、移走测量记录均被拒绝，恢复后通过。未把本轮单次测量用于性能排名。
+
+2026-12-27 三库停止与交付验收。Windows 后端在 JDBC 事务持有写锁时发起停止。MariaDB 复测中曾出现表已删除但连接异常的告警。原实现允许主线程在退出钩子使用 DDL 连接时并发关闭它。`a9b355f` 让主线程等待退出钩子完成后再关闭连接。[三库探针](scripts/standalone/README.md#stop-a-running-jdbc-workload)修复后各三轮，停止请求耗时 PostgreSQL 16 为 156/125/109 ms，MySQL 9.3 为 2218/1891/1672 ms，MariaDB 11.4 为 109/93/109 ms。九次均验证停止归档、工作区、重复停止 409、会话归零、私有表清理、无关表保留与后续任务完成，未再观察到清理告警。数据仅用于功能验证。
+
+核对反射注册和调用方后，`fbbd8c0` 移除未注册的备用 SISolver2 和未使用的 QuadConsumer。清理前后的 checker 注册契约不变。清理后及修正 JDBC 连接关闭顺序后，分别在 JDK 11 容器跑完普通测试 150/150、native 44/44、固定回归 73/73，均无跳过。Windows 后端 39/39，实验脚本 88/88，前端单测 8/8，生产构建浏览器 2/2。实际采集的 PostgreSQL RC 双读历史经 PolySI 离线归约和独立复核，仍为含初态的 3 个事务、5 个操作。浏览器上传后显示两条成环依赖，下载的 DOT 与归档一致。`fac1797` 加大双节点间距并移开标签。
+
+
 2026-12-27 P0-9 Windows JDBC 停止。[复测步骤](scripts/standalone/README.md#stop-a-running-jdbc-workload)。Windows Python 3.12、JDK 25 运行 JDK 11 构建的 JAR，连接 Docker PostgreSQL 16。基线 `7729d38` 在 UPDATE 持有写锁时强杀，连接释放但留下本次采集表。修复后五轮停止请求耗时 63、62、78、140、109 ms。每轮均确认两份归档状态一致、工作目录清除、重复停止返回 409、JDBC 会话归零、仅保留预置的无关表，紧接着的短任务均完成。另测忽略停止信号的父子进程在 3.31 秒后均退出。模拟 Windows 禁止移动 `output.log` 220 ms，基线归档失败，修复后日志内容完整。仅 Windows 日志移动失败且目标不存在时每隔 100 ms 重试，最多五次。
 
 2026-12-27 P1-4 画像采样。基线 `cea6a84` 上并发同名检查、嵌套阶段两项峰值断言均失败。修复后 JDK 11 定向测试 25/25，非 native 测试 150/150，native 测试 44/44，固定回归 73/73，均无跳过。用打包后的 JAR 启用 60 秒限时，后端从 Viper 和 Elle 的 CSV 分别读到 70,492 和 329,352 KiB。另在同一 JVM（`-Xmx128m`）用两个线程、同名计时和结束屏障并发运行 Viper（`si-valid-accept`）与 Elle（`elle-list-append-accept`），均为 accept，分别记录 78,524,416 和 330,174,464 字节。两次实测用于验证采样归属，数值随运行环境变化。
@@ -258,7 +265,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ## 3. 当前风险
 
-- **Windows 强制停止。** 退出钩子只清理本次采集器创建的私有表。旧版 JAR、无法挂接 Job Object、数据库阻塞或退出钩子未能及时完成时，强制终止仍可能留下表。`Stopped` 表示任务已停止，不保证外部数据库清理成功。本轮实测范围为 PostgreSQL 的 `POSTGRES-SAVE`，其他外部数据库未验证。
+- **Windows 强制停止。** 退出钩子只清理本次采集器创建的私有表。旧版 JAR、无法挂接 Job Object、数据库阻塞或退出钩子未能及时完成时，强制终止仍可能留下表。`Stopped` 表示任务已停止，不保证外部数据库清理成功。实测覆盖 PostgreSQL 的 `POSTGRES-SAVE`、MySQL 的 `MYSQL` 和 MariaDB 的 `MARIA`，不推广到其他采集路径。
 
 - **超时和反例。** JNI checker（`SMT_SI`、`SMT_SER`、`PolySI`、`PolySER`）在 `timeout_ms>0` 且支持对应 `historyType` 时（含谓词与 Elle 路径，以及 CLI、通用 `CheckerRunner` 和 Web 后端 `java -jar` 调用链）统一经 `IsolatedCheckerRunner` 在独立工作 JVM 执行，超时销毁子进程树并清理工作目录，主 JVM 不被 JNI 卡死拖住；`timeout_ms<=0`、非 JNI checker 或不支持该格式时保持原进程内语义（Viper 等外部进程仍走原 `Future.cancel` + 进程登记清理）。固定回归保留逐项独立 JVM（`CheckExecutor` 子 JVM 内设 `isovista.checker.dedicatedJvm=true` 防嵌套）。反例解释优先复用首轮剪枝求解的冲突证据做确定性图重建（0 次二次求解），解释不出时才回退一次未剪枝完整证据求解，且产出前核验真实有向环；无法核验出环或 DOT 无有效图语句时不归档 DOT、保留 `reject` 判定并附原因展示。`SMT_SI`/`SMT_SER` 判定来自原生库布尔返回，DOT 仍分别经 `interpretSI` 和 `interpretSER` 调用 MonoSAT 生成。排序消除了已复现的假设遍历顺序差异。若历史建图时的字面量编号发生变化，或更换求解器版本，不保证仍选到同一环。限次解释失败不能推出历史合法。
 
@@ -271,5 +278,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 - **资源共享。** Web 并发仍竞争数据库和机器资源。实验使用串行调度并核验 cgroup，CPU 配额不保证独占核心。前端图与图表保留独立懒加载单元，修改分包时同时验证 Run 和 Bug 路由。
 
 ## 4. 执行路线
+
+[交付复核](docs/guides/run-si-experiment.md#verify-replay-and-recapture)使用 `scripts/experiments/verify_delivery.py` 从完整的 PostgreSQL 实验归档生成两个配置。重放比较原始与解析后输入及判定；重新采集核对计划、调度、实际隔离、尝试轨迹及提交历史，允许自由并发改变交错。
 
 [M7](docs/plans/11-roadmap.md#m7) 已覆盖 12 种独立产品，包含云 NewSQL 和 NoSQL，达到 C4 数量和类别要求。阶段依赖和通过条件只维护在[实施路线图](docs/plans/11-roadmap.md)，长期覆盖见[平台目标](docs/plans/README.md#criteria)。

@@ -155,3 +155,21 @@ python scripts/experiments/analyze.py result/si-captured
 Resume checks the configuration, runner, original plan files, input hashes, image and execution environment. After the manifest has been written, capture runs resume without the database or credentials. An interrupted capture before the manifest requires a new output directory. Older archives can be analyzed offline. Resume skips finalized measurements and retains abandoned directories before retrying an interrupted check. A finalized timeout, OOM or error remains evidence. The runner returns a nonzero status for incomplete measurements, known-case mismatches, conflicting parsed fingerprints or differing verdicts on identical input bytes. Analysis still generates the report, including incomplete and divergent rows.
 
 The archive holds `experiment.yaml`, `manifest.json`, the snapshotted inputs and separate run directories. Each scheduled measurement has a console log, a cgroup record and a normalized `measurement.json`. Completed Java runs attach the original CLI archive. The `analysis/` directory has Markdown, per-run and aggregate CSVs, plus SVG wall-time, memory and phase charts. The analysis reads only the archive and can run with Docker stopped. It excludes missing and nonconclusive measurements from performance aggregates, displays them in the verdict table, and records missing peaks and overlapping phases. Generated archives belong under ignored `result/`.
+
+## Verify replay and recapture
+
+Start with a completed version 2 PostgreSQL archive. Use the same Docker engine with the recorded image ID still available. Run these commands from the repository root, with new output directories. The preparation step checks the archive and writes two configurations using the frozen files instead of the current checkout's examples. Keep the source archive in place.
+
+```sh
+python scripts/experiments/verify_delivery.py result/si-captured --prepare result/verify-configs
+python scripts/experiments/run.py result/verify-configs/replay.yaml --output result/replayed
+```
+
+The replay uses the archived text inputs without a database. For recapture, start a fresh disposable PostgreSQL server and export the four connection variables as in the capture example above. Run the following commands inside that environment before removing the server.
+
+```sh
+python scripts/experiments/run.py result/verify-configs/recapture.yaml --output result/recaptured
+python scripts/experiments/verify_delivery.py result/si-captured --verify result/replayed result/recaptured
+```
+
+The last command works offline. It rechecks measurements, resource limits, hashes, JDBC traces, plans and schedules. Missing or inconclusive checks fail verification. Replay requires identical source bytes, parsed fingerprints and verdicts per checker and repeat. Recapture compares plan and isolation, verifies controlled reads and reports histories that changed. A new interleaving can change a free-running history. When input bytes match, the parsed fingerprints and verdicts must match too. Timing and graph layout are not compared. Verification checks consistency and cannot independently establish how a supplied archive was produced.
