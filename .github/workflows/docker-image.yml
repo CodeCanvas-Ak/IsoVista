@@ -227,7 +227,9 @@ jobs:
           echo "Publishing ${IMAGE_REF} as ${target}"
           docker buildx imagetools create -t "${target}" "${IMAGE_REF}"
           expected_digest="${IMAGE_REF#*@}"
-          published_digest="$(docker buildx imagetools inspect "${target}" | awk '/^Digest:/ {print $2; exit}')"
+          # Consume all output before parsing so pipefail cannot turn a closed reader into a publish failure.
+          published_info="$(docker buildx imagetools inspect "${target}")"
+          published_digest="$(awk '/^Digest:/ {print $2; exit}' <<< "${published_info}")"
           echo "Published :main digest=${published_digest}, tested digest=${expected_digest}"
           test -n "${published_digest}"
           test "${published_digest}" = "${expected_digest}"
