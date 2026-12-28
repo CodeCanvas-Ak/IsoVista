@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-28 · 基于 `9cd9117` 及本轮 SMT_SI 事件顺序复核。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-29 · 基于 `0facf90` 及本轮 SMT_SI 同键更新链复核。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -189,6 +189,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-29 [同键更新链](src/main/java/checker/VeriStrong_SI/SnapshotEvents.java)。在 si-long 两例的键 3 上增加 200 笔连续更新，并让原第一笔更新读取新增链的末版。两例各 210 笔，`0facf90` 的 SMT_SI 误接受违规例。完整更新链改按直接后继限制快照，原预算不变。新版 PolySI、SMT_SI、Viper 共 6 项符合预期。[边界测试](src/test/java/checker/VeriStrong_SI/RegisterUpdateTest.java)覆盖逆序输入的 2,048 笔历史、分叉与断链。另取 4 个双键写者和 3 个只读事务，枚举 4,096 组读值，事件图与提交顺序枚举均接受 64 组，逐项一致。下述 28,529 份合成历史复测零差异、零回退。JDK 11 普通 170 项、原生 49 项、独立严格回归 88 项、实验脚本 111 项通过。两轮 Viper 的 Dgraph 用例分别约 27 秒和 232 秒。
 
 2026-12-28 [大组事件顺序复核](docs/guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance)。[合法链](benchmarks/regression/si-long-accept/history.txt)与[违规链](benchmarks/regression/si-long-reject/history.txt)均为 10 笔事务，只差 T9 对键 2 的一次写入。`9cd9117` 的 SMT_SI 均接受，PolySI 和 Viper 只接受前者。新增 [Java 事件图](src/main/java/checker/VeriStrong_SI/SnapshotEvents.java)保留全部观察者，按读来源、会话顺序与同键写冲突约束开始和提交事件。[独立模型](scripts/experiments/si_cases.py)使用 `--writers 3 --append-writers 12` 生成 28,529 份 16 笔历史。直接调用 Java 复核层，接受 4,712 份，零差异、零预算回退。该批为合成数据，未采集数据库。另取第 5 和 200 号样本，以同一运行时镜像装入本轮 JAR，1 核、2 GiB、零交换、240 秒，三个 SI 适配器 6 项均符合预期。Linux JDK 11 普通 168 项、原生 48 项、独立严格回归 88 项及实验脚本 111 项通过。
 

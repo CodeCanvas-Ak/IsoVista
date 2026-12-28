@@ -3,11 +3,14 @@ package checker.VeriStrong_SI;
 import history.History;
 import history.Operation;
 import history.loader.TextHistoryLoader;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -98,6 +101,49 @@ class RegisterUpdateTest {
         // Transaction zero need not be first for an imported history.
         assertTrue(SnapshotEvents.feasible(load("w(1,1,1,5) r(1,0,1,9)" + observers)
                 .getFlatTransactions()).orElseThrow());
+    }
+
+    @Test
+    void longUpdateChainPreservesSnapshotBoundaries() {
+        var history = new History<Long, Long>();
+        for (long i = 0; i < 2047; i++) {
+            var txn = history.addTransaction(history.addSession(i), i);
+            txn.setSuccess(true);
+            if (i > 0) history.addOperation(txn, Operation.Type.READ, 1L, i - 1);
+            history.addOperation(txn, Operation.Type.WRITE, 1L, i);
+            if (i == 1024) history.addOperation(txn, Operation.Type.WRITE, 2L, i);
+        }
+        var observer = history.addTransaction(history.addSession(2047), 2047);
+        observer.setSuccess(true);
+        history.addOperation(observer, Operation.Type.READ, 1L, 1023L);
+        var group = new ArrayList<>(history.getFlatTransactions());
+        Collections.reverse(group); // write order must come from read sources
+        assertTrue(SnapshotEvents.feasible(group).orElseThrow());
+        // Seeing key 2 forces the snapshot past the first overwrite of version 1023.
+        history.addOperation(observer, Operation.Type.READ, 2L, 1024L);
+        assertFalse(SnapshotEvents.feasible(group).orElseThrow());
+    }
+
+    @Test
+    void incompleteChainsStillCheckCompetingWriters() throws Exception {
+        var fork = load("r(1,0,1,1) w(1,1,1,1) r(1,0,2,2) w(1,2,2,2)");
+        assertFalse(SnapshotEvents.feasible(fork.getFlatTransactions()).orElseThrow());
+        var gap = load("r(1,0,1,1) w(1,1,1,1) w(1,2,1,2) w(2,2,1,2) r(2,2,3,3) r(1,1,3,3)");
+        assertFalse(SnapshotEvents.feasible(gap.getFlatTransactions()).orElseThrow());
+    }
+
+    @Test
+    @Tag("native")
+    void nativeAcceptanceIsRecheckedAfterTwoHundredUpdates() throws Exception {
+        var ops = new StringBuilder("w(3,0,0,0)");
+        for (int i = 1; i <= 206; i++) {
+            ops.append(String.format(" r(3,%d,%d,%d) w(3,%d,%d,%d)", i - 1, i, i, i, i, i));
+        }
+        ops.append(" w(2,206,206,206) r(1,0,207,207) r(3,206,207,207) w(1,207,207,207)")
+                .append(" r(1,207,208,208) w(2,208,208,208) r(2,206,209,209) w(1,209,209,209)");
+        var checker = new SMTCheckerSI<Long, Long>(new Properties());
+        assertTrue(checker.verify(load(ops.toString())));
+        assertFalse(checker.verify(load(ops + " w(2,209,209,209)")));
     }
 
     @Test
