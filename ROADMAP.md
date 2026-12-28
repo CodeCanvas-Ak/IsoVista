@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-29 · 基于 `0facf90` 及本轮 SMT_SI 同键更新链复核。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-29 · 基于 `5e8f4ce` 及本轮 SMT_SI 分段更新复核。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -189,6 +189,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-29 [分段更新复核](docs/guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance)。在下述 210 笔更新链中，把第 101 笔新增事务对键 3 的读取改为读取键 1 的初值，键 3 的更新链分成两段。`5e8f4ce` 的 SMT_SI 对两例都超出复核预算，误接受违规例。新版保留段内读来源，只比较段与段的先后，在相同预算下区分两例。另把 4 个双键写者的第一键拆成两段，3 个只读事务的 4,096 组读值逐项与提交顺序枚举一致，接受 64 组。28,529 份合成历史复测零差异、零回退。210 笔样本首次并行试跑时 PolySI 合法例退出 137，串行重跑三种实现 6 项均通过。JDK 11 普通 171 项、原生 50 项、严格回归 88 项及实验脚本 111 项通过。大量没有已知相邻关系的写者仍可能耗尽预算。
 
 2026-12-29 [同键更新链](src/main/java/checker/VeriStrong_SI/SnapshotEvents.java)。在 si-long 两例的键 3 上增加 200 笔连续更新，并让原第一笔更新读取新增链的末版。两例各 210 笔，`0facf90` 的 SMT_SI 误接受违规例。完整更新链改按直接后继限制快照，原预算不变。新版 PolySI、SMT_SI、Viper 共 6 项符合预期。[边界测试](src/test/java/checker/VeriStrong_SI/RegisterUpdateTest.java)覆盖逆序输入的 2,048 笔历史、分叉与断链。另取 4 个双键写者和 3 个只读事务，枚举 4,096 组读值，事件图与提交顺序枚举均接受 64 组，逐项一致。下述 28,529 份合成历史复测零差异、零回退。JDK 11 普通 170 项、原生 49 项、独立严格回归 88 项、实验脚本 111 项通过。两轮 Viper 的 Dgraph 用例分别约 27 秒和 232 秒。
 

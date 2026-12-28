@@ -133,11 +133,38 @@ class RegisterUpdateTest {
     }
 
     @Test
+    void segmentsCannotInterleaveButReadersCanOverlapTheNextSegment() throws Exception {
+        // T1 ends the first segment. T2 starts the second and T3 extends it.
+        String prefix = "r(1,0,1,1) r(1,0,1,1) w(1,1,1,1) w(2,1,1,1) "
+                + "r(2,1,2,2) w(1,2,2,2) w(2,2,2,2) r(1,2,3,3) w(1,3,3,3)";
+        assertTrue(SnapshotEvents.feasible(load(prefix + " r(1,1,4,4) r(2,1,4,4)")
+                .getFlatTransactions()).orElseThrow());
+        assertFalse(SnapshotEvents.feasible(load(prefix + " r(1,1,4,4) r(2,2,4,4)")
+                .getFlatTransactions()).orElseThrow());
+        var cycle = load("r(1,2,1,1) w(1,1,1,1) r(1,1,2,2) w(1,2,2,2)");
+        assertFalse(SnapshotEvents.feasible(cycle.getFlatTransactions()).orElseThrow());
+        var join = load("w(1,1,1,1) r(1,0,2,2) r(1,1,2,2) w(1,2,2,2)");
+        assertFalse(SnapshotEvents.feasible(join.getFlatTransactions()).orElseThrow());
+    }
+
+    @Test
     @Tag("native")
     void nativeAcceptanceIsRecheckedAfterTwoHundredUpdates() throws Exception {
+        checkUpdateChain(false);
+    }
+
+    @Test
+    @Tag("native")
+    void nativeAcceptanceIsRecheckedAcrossTwoUpdateSegments() throws Exception {
+        checkUpdateChain(true);
+    }
+
+    private void checkUpdateChain(boolean split) throws Exception {
         var ops = new StringBuilder("w(3,0,0,0)");
         for (int i = 1; i <= 206; i++) {
-            ops.append(String.format(" r(3,%d,%d,%d) w(3,%d,%d,%d)", i - 1, i, i, i, i, i));
+            if (split && i == 101) ops.append(" r(1,0,101,101)");
+            else ops.append(String.format(" r(3,%d,%d,%d)", i - 1, i, i));
+            ops.append(String.format(" w(3,%d,%d,%d)", i, i, i));
         }
         ops.append(" w(2,206,206,206) r(1,0,207,207) r(3,206,207,207) w(1,207,207,207)")
                 .append(" r(1,207,208,208) w(2,208,208,208) r(2,206,209,209) w(1,209,209,209)");
