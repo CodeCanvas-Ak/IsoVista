@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-28 · 基于 `4bf1d73` 及本轮 SMT_SI 盲写复核。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-28 · 基于 `9cd9117` 及本轮 SMT_SI 事件顺序复核。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -190,6 +190,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 ### 2.3 已记录验证状态
 
+2026-12-28 [大组事件顺序复核](docs/guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance)。[合法链](benchmarks/regression/si-long-accept/history.txt)与[违规链](benchmarks/regression/si-long-reject/history.txt)均为 10 笔事务，只差 T9 对键 2 的一次写入。`9cd9117` 的 SMT_SI 均接受，PolySI 和 Viper 只接受前者。新增 [Java 事件图](src/main/java/checker/VeriStrong_SI/SnapshotEvents.java)保留全部观察者，按读来源、会话顺序与同键写冲突约束开始和提交事件。[独立模型](scripts/experiments/si_cases.py)使用 `--writers 3 --append-writers 12` 生成 28,529 份 16 笔历史。直接调用 Java 复核层，接受 4,712 份，零差异、零预算回退。该批为合成数据，未采集数据库。另取第 5 和 200 号样本，以同一运行时镜像装入本轮 JAR，1 核、2 GiB、零交换、240 秒，三个 SI 适配器 6 项均符合预期。Linux JDK 11 普通 168 项、原生 48 项、独立严格回归 88 项及实验脚本 111 项通过。
+
 2026-12-28 [盲写扩展反例](benchmarks/regression/si-write-chain-blind/history.txt)。原九行反例追加五笔同键盲写后，`4bf1d73` 的 SMT_SI 误接受，PolySI 和 Viper 拒绝。新增[投影复核](docs/guides/run-si-experiment.md#enumerate-small-si-histories)。给三写者枚举的每份历史追加 12 笔独立会话对键 1 的盲写，值为各自事务号 4 至 15。盲写可以全部排在原执行之后，删除它们也不改变原读来源。直接调用 SnapshotOrder，28,529 份中接受 4,712 份，与独立事件模型零差异。该批次仅验证 Java 复核逻辑。JDK 11 普通测试 160 项、原生测试 47 项、独立严格回归 82 项均通过，新增反例三个 SI 检查器均拒绝。两套回归中 Viper 的 Dgraph 用例分别约 221 秒和 91 秒，仍有长尾。
 
 2026-12-28 [小历史独立枚举](docs/guides/run-si-experiment.md#enumerate-small-si-histories)。三写者、两可变键的 28,529 份合成历史中，`2979a13` 的 SMT_SI 仍误接受 192 份。独立模型枚举开始和提交事件，PolySI 全部一致。新增[九行回归](benchmarks/regression/si-write-chain/history.txt)和[提交顺序复核](src/main/java/checker/VeriStrong_SI/SnapshotOrder.java)。新版 SMT_SI 对 28,529 份三写者、441 份双写者历史分别接受 4,712 和 271 份，逐项与独立模型一致。分别添加独立写事务与只读观察者，总数为 8、9、16 笔的六组反例均拒绝。导出三写者 5、200 两例，三个 SI 实现 6 项判定均符合预期。合成枚举通过本地 JAR 批量调用适配器，未将该批次当作数据库采集或性能对照。最终版 JDK 11 普通 159 项、native 46 项、固定回归 79 项和实验脚本 110 项通过。中间版独立镜像回归曾在 Viper 的 Dgraph 用例上超过 300 秒，最终版原时限下该项约 31 秒。
@@ -281,7 +283,7 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 
 - **Windows 强制停止。** 退出钩子只清理本次采集器创建的私有表。旧版 JAR、无法挂接 Job Object、数据库阻塞或退出钩子未能及时完成时，强制终止仍可能留下表。`Stopped` 表示任务已停止，不保证外部数据库清理成功。实测覆盖 PostgreSQL 的 `POSTGRES-SAVE`、MySQL 的 `MYSQL` 和 MariaDB 的 `MARIA`，不推广到其他采集路径。
 
-- **超时和反例。** JNI checker（`SMT_SI`、`SMT_SER`、`PolySI`、`PolySER`）在 `timeout_ms>0` 且支持对应 `historyType` 时（含谓词与 Elle 路径，以及 CLI、通用 `CheckerRunner` 和 Web 后端 `java -jar` 调用链）统一经 `IsolatedCheckerRunner` 在独立工作 JVM 执行，超时销毁子进程树并清理工作目录，主 JVM 不被 JNI 卡死拖住；`timeout_ms<=0`、非 JNI checker 或不支持该格式时保持原进程内语义（Viper 等外部进程仍走原 `Future.cancel` + 进程登记清理）。固定回归保留逐项独立 JVM（`CheckExecutor` 子 JVM 内设 `isovista.checker.dedicatedJvm=true` 防嵌套）。反例解释优先复用首轮剪枝求解的冲突证据做确定性图重建（0 次二次求解），解释不出时才回退一次未剪枝完整证据求解，且产出前核验真实有向环；无法核验出环或 DOT 无有效图语句时不归档 DOT、保留 `reject` 判定并附原因展示。SMT 适配器先检查内部一致性。`SMT_SI` 对寄存器额外检查两个提交事务从同一来源读取、互相覆盖对方所读的键且存在共同写键的情况，原生 SI 接受后再对按会话与共享键连通且不超过 8 笔事务的组枚举提交顺序，超过 8 笔时先移除只读事务，仍超限再移除没有为保留事务提供读值的纯写事务。只对剩余不超过 8 笔的组枚举。涉及被移除事务的异常和投影后仍超限的组仍可能漏判，DOT 仍分别经 `interpretSI` 和 `interpretSER` 调用 MonoSAT 生成。排序消除了已复现的假设遍历顺序差异。若历史建图时的字面量编号发生变化，或更换求解器版本，不保证仍选到同一环。限次解释失败不能推出历史合法。
+- **超时和反例。** JNI checker（`SMT_SI`、`SMT_SER`、`PolySI`、`PolySER`）在 `timeout_ms>0` 且支持对应 `historyType` 时（含谓词与 Elle 路径，以及 CLI、通用 `CheckerRunner` 和 Web 后端 `java -jar` 调用链）统一经 `IsolatedCheckerRunner` 在独立工作 JVM 执行，超时销毁子进程树并清理工作目录，主 JVM 不被 JNI 卡死拖住；`timeout_ms<=0`、非 JNI checker 或不支持该格式时保持原进程内语义（Viper 等外部进程仍走原 `Future.cancel` + 进程登记清理）。固定回归保留逐项独立 JVM（`CheckExecutor` 子 JVM 内设 `isovista.checker.dedicatedJvm=true` 防嵌套）。反例解释优先复用首轮剪枝求解的冲突证据做确定性图重建（0 次二次求解），解释不出时才回退一次未剪枝完整证据求解，且产出前核验真实有向环；无法核验出环或 DOT 无有效图语句时不归档 DOT、保留 `reject` 判定并附原因展示。SMT 适配器先检查内部一致性。`SMT_SI` 对寄存器额外检查两个提交事务从同一来源读取、互相覆盖对方所读的键且存在共同写键的情况，原生 SI 接受后按会话与共享键分组。至多 8 笔时枚举提交顺序，更大组先检查完整事件图。每组最多 2,048 笔、32,768 个约束计数单位、256 轮拓扑排序和 64 层递归。超限记录复核不完整，检查同会话版本回退后，按需移除只读事务、无保留读来源的纯写事务并重新分组。投影后可行不能证明原历史可行，未发现矛盾时沿用原生接受，仍可能漏判。DOT 仍分别经 `interpretSI` 和 `interpretSER` 调用 MonoSAT 生成。排序消除了已复现的假设遍历顺序差异。若历史建图时的字面量编号发生变化，或更换求解器版本，不保证仍选到同一环。限次解释失败不能推出历史合法。
 
 - **计划边界。** v1 计划记录寄存器操作，跨会话读返回和提交确认由单独的调度文件约束。相同计划可能产生不同的数据库交错和读值。`TpccGenerator` 只生成 Stock-Level 子集的初始行，需显式重载计划。text 导入按首次出现重编号会话，拒绝跨会话重复事务号，加载后普通事务已成功，无法直接用于 JDBC 重放。
 - **采集边界。** 逐事务尝试刷新 trace，硬中断可能丢失未刷新尾部。带 `incomplete` 标记的采集不能用于检查。采集失败时保留 `current/` 供诊断。导入的 `history_source_sha256` 校验原字节，`history_sha256` 校验解析后历史，两者可能不同。

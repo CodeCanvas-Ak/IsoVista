@@ -27,6 +27,18 @@ class RegisterUpdateTest {
     }
 
     @Test
+    void registerAdapterRequiresExplicitUniqueSourcesBeforeConfirmation() throws Exception {
+        Path path = dir.resolve("sources.txt");
+        var checker = new SMTCheckerSI<Long, Long>(new Properties());
+        Files.writeString(path, "r(1,1,0,0)\n");
+        assertFalse(checker.verify(new TextHistoryLoader().loadHistory(path.toString())));
+        Files.writeString(path, "w(1,1,0,0)\nr(1,1,1,1)\nw(1,2,1,2)\nw(1,1,1,3)\n");
+        var duplicate = new TextHistoryLoader().loadHistory(path.toString());
+        var error = assertThrows(IllegalArgumentException.class, () -> checker.verify(duplicate));
+        assertTrue(error.getMessage().contains("unique write values"));
+    }
+
+    @Test
     void snapshotsRespectSessionOrderAndIgnoreLocalReads() throws Exception {
         assertTrue(SnapshotOrder.hasInfeasibleGroup(load("r(1,0,1,5) w(1,1,1,5) r(1,0,1,9)")));
         assertFalse(SnapshotOrder.hasInfeasibleGroup(load("r(1,0,1,5) w(1,1,1,5) r(1,0,2,9)")));
@@ -73,6 +85,61 @@ class RegisterUpdateTest {
                 + " r(2,4,4,10) w(2,10,4,10)";
         assertTrue(SnapshotOrder.hasInfeasibleGroup(load(source + " r(1,0,4,10)" + padding)));
         assertFalse(SnapshotOrder.hasInfeasibleGroup(load(source + " r(1,4,4,10)" + padding)));
+    }
+
+    @Test
+    void eventGraphKeepsObserversAndRespectsSparseSessionOrder() throws Exception {
+        String observers = " r(2,0,2,20) r(2,0,3,30) r(2,0,4,40) r(2,0,5,50) r(2,0,6,60) r(2,0,7,70)";
+        String updates = "r(1,0,1,5) w(1,1,1,5) r(1,1,1,5) w(1,2,1,5)";
+        var stale = load(updates + " r(1,0,1,9)" + observers);
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(stale));
+        assertTrue(SnapshotEvents.feasible(load(updates + " r(1,2,1,9)" + observers)
+                .getFlatTransactions()).orElseThrow());
+        // Transaction zero need not be first for an imported history.
+        assertTrue(SnapshotEvents.feasible(load("w(1,1,1,5) r(1,0,1,9)" + observers)
+                .getFlatTransactions()).orElseThrow());
+    }
+
+    @Test
+    void oversizedWriterPairsFallBackToProjectionWithoutNativeCode() throws Exception {
+        var padding = new StringBuilder();
+        for (int i = 4; i < 260; i++) padding.append(String.format(" w(1,%d,%d,%d)", i, i, i));
+        String chain = "r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) r(2,0,3,3) w(1,3,3,3)";
+        var bad = load(chain + " w(2,3,3,3)" + padding);
+        assertTrue(SnapshotEvents.feasible(bad.getFlatTransactions()).isEmpty());
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(bad));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load(chain + padding)));
+    }
+
+    @Test
+    void projectionRetriesLongChainsAndSplitsGroupsLinkedOnlyByObservers() throws Exception {
+        String chain = "r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) r(2,0,3,3) w(1,3,3,3)";
+        var suffix = new StringBuilder();
+        for (int i = 4; i <= 9; i++) {
+            suffix.append(String.format(" r(1,%d,%d,%d) w(1,%d,%d,%d)", i - 1, i, i, i, i, i));
+        }
+        // This independent hot key keeps the writer projection over budget
+        // unless we regroup after dropping the observer bridging keys 1 and 7.
+        for (int i = 10; i < 270; i++) suffix.append(String.format(" w(7,%d,%d,%d)", i, i, i));
+        suffix.append(" r(1,0,300,300) r(7,10,300,300)");
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(load(chain + " w(2,3,3,3)" + suffix)));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load(chain + suffix)));
+    }
+
+    @Test
+    void overBudgetSessionCannotReturnToAnOverwrittenVersion() {
+        var history = new History<Long, Long>();
+        var session = history.addSession(0);
+        for (long id = 0; id < 2049; id++) {
+            var txn = history.addTransaction(session, id);
+            txn.setSuccess(true);
+            history.addOperation(txn, id < 2 ? Operation.Type.WRITE : Operation.Type.READ, 1L, Math.min(id, 1L));
+        }
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(history));
+        var stale = history.addTransaction(session, 2049);
+        stale.setSuccess(true);
+        history.addOperation(stale, Operation.Type.READ, 1L, 0L);
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(history));
     }
 
     @Test

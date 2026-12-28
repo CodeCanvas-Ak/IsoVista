@@ -43,3 +43,18 @@ class SyntheticHistoryTest(unittest.TestCase):
             for numbers in ([441], [3, 3], [-1]):
                 with self.assertRaises(ValueError):
                     prepare(2, numbers, path, "example")
+
+    def test_appended_writers_extend_only_valid_schedules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "extended"
+            prepare(3, [5, 200], path, "example", append_writers=12)
+            good, bad = json.loads((path / "oracle.json").read_text())
+            self.assertEqual(["accept", "reject"], [good["expected"], bad["expected"]])
+            self.assertEqual("si3-00005-plus12", good["id"])
+            self.assertEqual(30, len(good["schedule"]))
+            self.assertEqual(["begin 15", "commit 15"], good["schedule"][-2:])
+            self.assertIsNone(bad["schedule"])
+            for case in (good, bad):
+                self.assertTrue(case["history"].endswith("r(3,0,15,15)\nw(1,15,15,15)\n"))
+            with self.assertRaises(ValueError):
+                next(histories(3, -1))

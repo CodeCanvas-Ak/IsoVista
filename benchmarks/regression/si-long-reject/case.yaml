@@ -1,0 +1,25 @@
+schema_version: 1
+id: si-long-reject
+kind: regression
+model: kv-rw
+history: history.txt
+source:
+  type: handcrafted
+  reference: benchmarks/regression/si-long-reject/history.txt
+  description: T9 overwrites both keys and cannot overlap T8 after a chain of updates
+anomalies: [snapshot-isolation-violation]
+assumptions: [complete-wr, unique-write-value]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]
+  - checker: SMT_SI
+    isolation: POLYSI+_SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]
+  - checker: Viper
+    isolation: VIPER_SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [python3, viper]
+notes: T7 must precede T9 on key 1 and T9 must precede T8 on key 2. T8 cannot then read the version of key 1 from T7.

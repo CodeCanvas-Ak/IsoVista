@@ -31,6 +31,15 @@ class IsolatedNativeSMTIntegrationTest {
     }
 
     @Test
+    void checksLongUpdateChainWithAndWithoutFinalWriteConflict() throws Exception {
+        for (var status : new CheckerStatus[]{CheckerStatus.ACCEPT, CheckerStatus.REJECT}) {
+            String id = status == CheckerStatus.ACCEPT ? "si-long-accept" : "si-long-reject";
+            assertCase("SMT_SI", new SMTCheckerSI<Long, Long>(new Properties()),
+                    IsolationLevel.SNAPSHOT_ISOLATION, "POLYSI+_SNAPSHOT_ISOLATION", id, status);
+        }
+    }
+
+    @Test
     void rejectsInconsistentThreeWriterOrder() throws Exception {
         assertCase("SMT_SI", new SMTCheckerSI<Long, Long>(new Properties()),
                 IsolationLevel.SNAPSHOT_ISOLATION, "POLYSI+_SNAPSHOT_ISOLATION", "si-write-chain", CheckerStatus.REJECT);

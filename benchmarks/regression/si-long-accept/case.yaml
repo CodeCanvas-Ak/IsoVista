@@ -1,0 +1,25 @@
+schema_version: 1
+id: si-long-accept
+kind: regression
+model: kv-rw
+history: history.txt
+source:
+  type: handcrafted
+  reference: benchmarks/regression/si-long-accept/history.txt
+  description: T8 and T9 overlap with disjoint write sets after a chain of updates
+anomalies: []
+assumptions: [complete-wr, unique-write-value]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [native-monosat]
+  - checker: SMT_SI
+    isolation: POLYSI+_SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [native-monosat]
+  - checker: Viper
+    isolation: VIPER_SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [python3, viper]
+notes: After T0 through T7 commit in order, start T8 and T9 before either commits. Their writes are disjoint.

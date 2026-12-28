@@ -35,9 +35,17 @@ def schedules(plan):
     return witnesses
 
 
-def histories(writers):
+def histories(writers, append_writers=0):
     if writers not in (2, 3):
         raise ValueError("Expected two or three writers")
+    if append_writers < 0:
+        raise ValueError("Expected a nonnegative number of appended writers")
+    # A legal execution can append these transactions serially. Conversely,
+    # deleting them preserves every original read, so verdicts are unchanged.
+    extra = range(writers + 1, writers + 1 + append_writers)
+    tail = [op for i in extra for op in (f"r(3,0,{i},{i})", f"w(1,{i},{i},{i})")]
+    events = tuple(event for i in extra for event in (f"begin {i}", f"commit {i}"))
+    suffix = f"-plus{append_writers}" if append_writers else ""
     read_sets = ((), *KEYS) if writers == 2 else KEYS
     number = 0
     for plan in itertools.product(itertools.product(read_sets, KEYS), repeat=writers):
@@ -54,17 +62,19 @@ def histories(writers):
                 lines.append(f"r(3,0,{i},{i})")
                 lines.extend(f"r({key},{value},{i},{i})" for key, value in zip(reads, values))
                 lines.extend(f"w({key},{i},{i},{i})" for key in writes)
-            yield dict(id=f"si{writers}-{number:05d}", expected="accept" if observed in valid else "reject",
-                       schedule=valid.get(observed), history="\n".join(lines) + "\n")
+            schedule = valid.get(observed)
+            yield dict(id=f"si{writers}-{number:05d}{suffix}", expected="accept" if schedule is not None else "reject",
+                       schedule=schedule + events if schedule is not None else None,
+                       history="\n".join(lines + tail) + "\n")
             number += 1
 
 
-def prepare(writers, numbers, output, image):
+def prepare(writers, numbers, output, image, append_writers=0):
     selected = set(numbers)
     if not selected or len(selected) != len(numbers) or min(selected) < 0:
         raise ValueError("Select distinct nonnegative case numbers")
     cases = []
-    for index, case in enumerate(histories(writers)):
+    for index, case in enumerate(histories(writers, append_writers)):
         if index in selected:
             cases.append(case)
             if len(cases) == len(selected):
@@ -85,14 +95,18 @@ def prepare(writers, numbers, output, image):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--writers", type=int, choices=(2, 3), required=True)
+    parser.add_argument("--append-writers", type=int, default=0,
+                        help="Append independent transactions reading key 3 and writing key 1")
     parser.add_argument("--cases", type=int, nargs="+")
     parser.add_argument("--prepare", type=Path)
     parser.add_argument("--image", default="isovista:matrix")
     args = parser.parse_args()
+    if args.append_writers < 0:
+        parser.error("--append-writers must be nonnegative")
     if bool(args.prepare) != bool(args.cases):
         parser.error("Supply --cases and --prepare together")
     if args.prepare:
-        prepare(args.writers, args.cases, args.prepare, args.image)
+        prepare(args.writers, args.cases, args.prepare, args.image, args.append_writers)
     else:
-        for item in histories(args.writers):
+        for item in histories(args.writers, args.append_writers):
             print(json.dumps(item))

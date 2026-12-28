@@ -9,8 +9,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
-/** Exact snapshot feasibility for small, internally consistent register histories. */
+/** Snapshot confirmation for internally consistent register histories. */
 final class SnapshotOrder {
     // At most 8! commit orders per group, including after projection.
     static final int MAX_TRANSACTIONS = 8;
@@ -31,7 +32,7 @@ final class SnapshotOrder {
     // cannot be checked independently, so join them before applying the bound.
     private static final class Group {
         private Group parent = this;
-        private int size;
+        private int size = 1;
 
         Group root() {
             Group node = this;
@@ -60,39 +61,67 @@ final class SnapshotOrder {
         if (history.getTransactions().size() <= MAX_TRANSACTIONS) {
             return !feasible(history.getFlatTransactions());
         }
+        var txns = new ArrayList<Transaction<K, V>>(history.getTransactions().size());
+        for (var session : history.getSessions().values()) txns.addAll(session.getTransactions());
+        return checkGroups(txns);
+    }
+
+    // Keep sessions contiguous and ordered, also when regrouping a projection.
+    private static <K, V> boolean checkGroups(List<Transaction<K, V>> txns) {
         var owner = new HashMap<K, Group>();
         var sessions = new HashMap<Long, Group>();
-        for (var session : history.getSessions().values()) {
-            var group = new Group();
-            sessions.put(session.getId(), group);
-            group.size = session.getTransactions().size();
-            for (var txn : session.getTransactions()) {
-                for (var op : txn.getOps()) {
-                    var previous = owner.putIfAbsent(op.getKey(), group);
-                    if (previous != null) group.join(previous);
-                }
+        for (var txn : txns) {
+            var group = sessions.computeIfAbsent(txn.getSession().getId(), ignored -> new Group());
+            for (var op : txn.getOps()) {
+                var previous = owner.putIfAbsent(op.getKey(), group);
+                if (previous != null) group.join(previous);
             }
         }
         var groups = new HashMap<Group, List<Transaction<K, V>>>();
-        for (var session : history.getSessions().values()) {
-            var root = sessions.get(session.getId()).root();
-            var members = groups.computeIfAbsent(root, ignored -> new ArrayList<>());
-            if (root.size <= MAX_TRANSACTIONS) {
-                members.addAll(session.getTransactions());
-            } else {
-                // Deleting read-only observers preserves every legal execution
-                // of the writers, including their relative session order. An
-                // impossible projection is a rejection, a feasible one proves nothing.
-                for (var txn : session.getTransactions()) {
-                    if (txn.getOps().stream().anyMatch(op -> op.getType() == Operation.Type.WRITE)) {
-                        members.add(txn);
-                    }
-                }
-            }
+        for (var txn : txns) {
+            var root = sessions.get(txn.getSession().getId()).root();
+            groups.computeIfAbsent(root, ignored -> new ArrayList<>()).add(txn);
         }
         for (var group : groups.values()) {
-            if (group.size() > MAX_TRANSACTIONS) dropUnobservedBlindWrites(group);
-            if (group.size() <= MAX_TRANSACTIONS && !feasible(group)) return true;
+            if (group.size() <= MAX_TRANSACTIONS) {
+                if (!feasible(group)) return true;
+                continue;
+            }
+            var result = SnapshotEvents.feasible(group);
+            if (result.isPresent()) {
+                if (!result.get()) return true;
+                continue;
+            }
+            if (revisitsVersion(group)) return true;
+            // Retry only after a strict reduction. Removing observers can split
+            // a group. A second reduction removes unobserved write-only txns.
+            // Neither step can create new readers or invalidate retained reads.
+            boolean reduced = group.removeIf(txn -> txn.getOps().stream()
+                    .noneMatch(op -> op.getType() == Operation.Type.WRITE));
+            if (!reduced) reduced = dropUnobservedBlindWrites(group);
+            if (reduced && checkGroups(group)) return true;
+        }
+        return false;
+    }
+
+    // Monotone snapshots and unique versions forbid seeing A, then B, then A
+    // on one key in one session. Check before projecting away any observers.
+    private static <K, V> boolean revisitsVersion(List<Transaction<K, V>> group) {
+        var latest = new HashMap<K, V>();
+        var seen = new HashSet<Map.Entry<K, V>>();
+        long session = group.get(0).getSession().getId();
+        for (var txn : group) {
+            if (session != txn.getSession().getId()) {
+                session = txn.getSession().getId();
+                latest = new HashMap<>();
+                seen = new HashSet<>();
+            }
+            for (var op : txn.getOps()) {
+                var previous = latest.put(op.getKey(), op.getValue());
+                if (!Objects.equals(previous, op.getValue()) && !seen.add(Map.entry(op.getKey(), op.getValue()))) {
+                    return true;
+                }
+            }
         }
         return false;
     }
@@ -100,19 +129,16 @@ final class SnapshotOrder {
     // A legal execution stays legal after removing write-only transactions
     // whose versions no retained transaction reads. Keep the entire source
     // transaction even if only one of its writes was observed.
-    private static <K, V> void dropUnobservedBlindWrites(List<Transaction<K, V>> writers) {
+    private static <K, V> boolean dropUnobservedBlindWrites(List<Transaction<K, V>> writers) {
         var observed = new HashSet<Map.Entry<K, V>>();
-        int readers = 0;
         for (var txn : writers) {
-            if (txn.getOps().stream().noneMatch(op -> op.getType() == Operation.Type.READ)) continue;
-            if (++readers > MAX_TRANSACTIONS) return;
             for (var op : txn.getOps()) {
                 if (op.getType() == Operation.Type.READ) {
                     observed.add(Map.entry(op.getKey(), op.getValue()));
                 }
             }
         }
-        writers.removeIf(txn -> txn.getOps().stream().allMatch(op ->
+        return writers.removeIf(txn -> txn.getOps().stream().allMatch(op ->
                 op.getType() == Operation.Type.WRITE && !observed.contains(Map.entry(op.getKey(), op.getValue()))));
     }
 
