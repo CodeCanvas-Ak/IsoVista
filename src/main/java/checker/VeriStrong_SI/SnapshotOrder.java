@@ -6,12 +6,13 @@ import history.Transaction;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
 /** Exact snapshot feasibility for small, internally consistent register histories. */
 final class SnapshotOrder {
-    // At most 8! commit orders. Large inputs retain the pairwise conflict check.
+    // At most 8! commit orders per group, including after projection.
     static final int MAX_TRANSACTIONS = 8;
 
     private final int[] required;
@@ -72,10 +73,10 @@ final class SnapshotOrder {
                 }
             }
         }
-        var small = new HashMap<Group, List<Transaction<K, V>>>();
+        var groups = new HashMap<Group, List<Transaction<K, V>>>();
         for (var session : history.getSessions().values()) {
             var root = sessions.get(session.getId()).root();
-            var members = small.computeIfAbsent(root, ignored -> new ArrayList<>());
+            var members = groups.computeIfAbsent(root, ignored -> new ArrayList<>());
             if (root.size <= MAX_TRANSACTIONS) {
                 members.addAll(session.getTransactions());
             } else {
@@ -83,14 +84,36 @@ final class SnapshotOrder {
                 // of the writers, including their relative session order. An
                 // impossible projection is a rejection, a feasible one proves nothing.
                 for (var txn : session.getTransactions()) {
-                    if (members.size() > MAX_TRANSACTIONS) break;
                     if (txn.getOps().stream().anyMatch(op -> op.getType() == Operation.Type.WRITE)) {
                         members.add(txn);
                     }
                 }
             }
         }
-        return small.values().stream().anyMatch(group -> group.size() <= MAX_TRANSACTIONS && !feasible(group));
+        for (var group : groups.values()) {
+            if (group.size() > MAX_TRANSACTIONS) dropUnobservedBlindWrites(group);
+            if (group.size() <= MAX_TRANSACTIONS && !feasible(group)) return true;
+        }
+        return false;
+    }
+
+    // A legal execution stays legal after removing write-only transactions
+    // whose versions no retained transaction reads. Keep the entire source
+    // transaction even if only one of its writes was observed.
+    private static <K, V> void dropUnobservedBlindWrites(List<Transaction<K, V>> writers) {
+        var observed = new HashSet<Map.Entry<K, V>>();
+        int readers = 0;
+        for (var txn : writers) {
+            if (txn.getOps().stream().noneMatch(op -> op.getType() == Operation.Type.READ)) continue;
+            if (++readers > MAX_TRANSACTIONS) return;
+            for (var op : txn.getOps()) {
+                if (op.getType() == Operation.Type.READ) {
+                    observed.add(Map.entry(op.getKey(), op.getValue()));
+                }
+            }
+        }
+        writers.removeIf(txn -> txn.getOps().stream().allMatch(op ->
+                op.getType() == Operation.Type.WRITE && !observed.contains(Map.entry(op.getKey(), op.getValue()))));
     }
 
     private static <K, V> boolean feasible(List<Transaction<K, V>> txns) {

@@ -62,6 +62,20 @@ class RegisterUpdateTest {
     }
 
     @Test
+    void blindWritesCannotHideAConflictOrRemoveAnObservedSource() throws Exception {
+        String padding = " w(1,5,5,5) w(1,6,6,6) w(1,7,7,7) w(1,8,8,8) w(1,9,9,9)";
+        String chain = "r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) r(2,0,3,3) w(1,3,3,3)";
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(load(chain + " w(2,3,3,3)" + padding)));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load(chain + padding)));
+        // T4 writes two keys. Its observed write to key 2 keeps its write
+        // to key 1, which makes the same-session stale read impossible.
+        String source = "r(1,0,4,2) w(9,2,4,2) w(1,4,4,4) w(2,4,4,4)"
+                + " r(2,4,4,10) w(2,10,4,10)";
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(load(source + " r(1,0,4,10)" + padding)));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load(source + " r(1,4,4,10)" + padding)));
+    }
+
+    @Test
     void differentSourceTransactionsCanIntervene() throws Exception {
         assertFalse(conflict("r(1,0,1,1) w(2,1,1,1) w(2,2,2,2) r(2,2,3,3) w(1,1,3,3) w(2,3,3,3)"));
     }
@@ -80,6 +94,8 @@ class RegisterUpdateTest {
                 assertEquals(!admissible, SnapshotOrder.hasInfeasibleGroup(history));
                 assertEquals(!admissible, RegisterWriteConflict.exists(history),
                         "reads=" + ra + "," + rb + " writes=" + wa + "," + wb);
+                for (long id = 3; id <= 8; id++) add(history, id, 0, 3);
+                assertEquals(!admissible, SnapshotOrder.hasInfeasibleGroup(history));
             }
         }
     }

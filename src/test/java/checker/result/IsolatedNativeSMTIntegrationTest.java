@@ -37,6 +37,12 @@ class IsolatedNativeSMTIntegrationTest {
     }
 
     @Test
+    void rejectsInconsistentOrderWithBlindWrites() throws Exception {
+        assertCase("SMT_SI", new SMTCheckerSI<Long, Long>(new Properties()),
+                IsolationLevel.SNAPSHOT_ISOLATION, "POLYSI+_SNAPSHOT_ISOLATION", "si-write-chain-blind", CheckerStatus.REJECT);
+    }
+
+    @Test
     void rejectsConcurrentUpdatesFromTheSameVersion() throws Exception {
         assertCase("SMT_SI", new SMTCheckerSI<Long, Long>(new Properties()),
                 IsolationLevel.SNAPSHOT_ISOLATION, "POLYSI+_SNAPSHOT_ISOLATION", "si-lost-update", CheckerStatus.REJECT);
