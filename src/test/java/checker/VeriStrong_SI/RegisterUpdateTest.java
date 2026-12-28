@@ -16,10 +16,49 @@ class RegisterUpdateTest {
     @TempDir Path dir;
 
     private boolean conflict(String operations) throws Exception {
+        History<Long, Long> history = load(operations);
+        return new SMTCheckerSI<Long, Long>(new Properties()).violatesRegisterIsolation(history);
+    }
+
+    private History<Long, Long> load(String operations) throws Exception {
         Path path = dir.resolve("history.txt");
         Files.writeString(path, "w(1,0,0,0)\nw(2,0,0,0)\n" + operations.replace(' ', '\n') + "\n");
-        History<Long, Long> history = new TextHistoryLoader().loadHistory(path.toString());
-        return new SMTCheckerSI<Long, Long>(new Properties()).violatesRegisterIsolation(history);
+        return new TextHistoryLoader().loadHistory(path.toString());
+    }
+
+    @Test
+    void snapshotsRespectSessionOrderAndIgnoreLocalReads() throws Exception {
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(load("r(1,0,1,5) w(1,1,1,5) r(1,0,1,9)")));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load("r(1,0,1,5) w(1,1,1,5) r(1,0,2,9)")));
+        // Without the first read, transaction zero could have committed between 5 and 9.
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load("w(1,1,1,5) r(1,0,1,9)")));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load("r(1,0,1,1) w(1,1,1,1) r(1,1,1,1) w(1,2,1,1)")));
+    }
+
+    @Test
+    void earlierSnapshotCanAvoidAnUnrelatedConcurrentWrite() throws Exception {
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load("r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) "
+                + "r(2,0,3,3) w(1,3,3,3)")));
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(load("r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) "
+                + "r(2,0,3,3) w(1,3,3,3) w(2,3,3,3)")));
+    }
+
+    @Test
+    void unrelatedSessionsCannotHideAConflict() throws Exception {
+        String independent = " w(9,1,9,9) w(9,2,9,10) w(9,3,9,11) w(9,4,9,12) w(9,5,9,13)";
+        String chain = "r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) r(2,0,3,3) w(1,3,3,3)";
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(load(chain + " w(2,3,3,3)" + independent)));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load(chain + independent)));
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(load(chain + " w(2,3,3,3)" + independent
+                + " w(9,6,9,14) w(9,7,9,15) w(9,8,9,16) w(9,9,9,17)")));
+    }
+
+    @Test
+    void readOnlyObserversCannotHideAWriterConflict() throws Exception {
+        String observers = " r(1,0,4,4) r(1,0,5,5) r(1,0,6,6) r(1,0,7,7) r(1,0,8,8) r(1,0,9,9)";
+        String chain = "r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) r(2,0,3,3) w(1,3,3,3)";
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(load(chain + " w(2,3,3,3)" + observers)));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load(chain + observers)));
     }
 
     @Test
@@ -38,6 +77,7 @@ class RegisterUpdateTest {
                 add(history, 1, ra, wa);
                 add(history, 2, rb, wb);
                 boolean admissible = (wa & wb) == 0 || (wa & rb) == 0 || (wb & ra) == 0;
+                assertEquals(!admissible, SnapshotOrder.hasInfeasibleGroup(history));
                 assertEquals(!admissible, RegisterWriteConflict.exists(history),
                         "reads=" + ra + "," + rb + " writes=" + wa + "," + wb);
             }

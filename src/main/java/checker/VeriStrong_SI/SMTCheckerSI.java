@@ -23,6 +23,13 @@ public class SMTCheckerSI<K, V> extends NativeSMTChecker<K, V> {
     }
 
     @Override
+    protected boolean confirmRegisterAcceptance(History<K, V> input) {
+        if (!SnapshotOrder.hasInfeasibleGroup(input)) return true;
+        System.err.println("SMT_SI: no consistent order of register snapshots and commits");
+        return false;
+    }
+
+    @Override
     protected boolean solve(String path, String historyType, String profilePath) {
         return LibSMTCheckerSI.INSTANCE.verify(path, "info", true, "acyclic-minisat", historyType, true, profilePath);
     }

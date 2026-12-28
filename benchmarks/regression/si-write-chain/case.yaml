@@ -1,0 +1,25 @@
+schema_version: 1
+id: si-write-chain
+kind: regression
+model: kv-rw
+history: history.txt
+source:
+  type: handcrafted
+  reference: benchmarks/regression/si-write-chain/history.txt
+  description: Two dependent writers and a third writer with an incompatible snapshot
+anomalies: [snapshot-isolation-violation]
+assumptions: [complete-wr, unique-write-value]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]
+  - checker: SMT_SI
+    isolation: POLYSI+_SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]
+  - checker: Viper
+    isolation: VIPER_SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [python3, viper]
+notes: T1 must precede T3 on key 1. T3 must precede T2 on key 2. T2 cannot then read the old T1 version of key 1.

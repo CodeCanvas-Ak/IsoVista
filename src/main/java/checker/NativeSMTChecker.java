@@ -41,6 +41,10 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
         return false;
     }
 
+    protected boolean confirmRegisterAcceptance(History<VarType, ValType> input) {
+        return true;
+    }
+
     @Override
     @SneakyThrows
     public final boolean verify(History<VarType, ValType> history) {
@@ -72,7 +76,7 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
                     System.err.println("Invalid SMT profile: " + e.getMessage());
                 }
             }
-            return accepted;
+            return accepted && (elle || confirmRegisterAcceptance(this.history));
         } finally {
             Files.deleteIfExists(input);
             Files.deleteIfExists(Path.of(input.toString() + "_ww"));

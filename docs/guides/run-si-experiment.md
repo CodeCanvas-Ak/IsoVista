@@ -225,3 +225,18 @@ For a retry, inspect the abort SQLSTATE, rollback and subsequent attempt in trac
 The [fixed five-operation history](../../benchmarks/regression/si-lost-update/history.txt) isolates that constraint. The SMT_SI register adapter checks a more general condition after internal consistency and before calling the native solver. Suppose A and B both read versions from S. A writes a key B read from S, and B writes a key A read from S. Neither can have finished before the other started. If they also share a write key, SI forbids both commits. Without that shared key, write skew can be admissible. The check uses actual version sources and gives no special ordering to transaction ID zero.
 
 A rejection here can have no native solve time. The raw library alone accepted this example with pruning both enabled and disabled. The adapter check does not cover all possible solver discrepancies.
+
+## Enumerate small SI histories
+
+The independent event model in [si_cases.py](../../scripts/experiments/si_cases.py) generates synthetic histories, with no database or solver dependency. Each writer has a separate session and one transaction. It reads before writing, touches a nonempty subset of two keys for writes, and reads an untouched third key from transaction zero to establish initialization. The two-writer family allows an empty read set on the two variable keys. The three-writer family requires a nonempty read set on those keys. Each value identifies its writer.
+
+The model enumerates begin and commit events. A transaction takes its snapshot at begin. Writers with intersecting write sets cannot overlap in an all-committed execution. Enumeration retains one legal event order for each observable result. Missing results in this finite model are rejected. The schedule in oracle.json describes a possible execution of the synthetic history. It is not a JDBC wait file.
+
+Run from the repository root. With no case selection the tool streams the entire family as JSON Lines. Use zero-based case numbers and a new directory to prepare an experiment. These examples select a serial chain and the three-writer conflict. The latter reduces to the [nine-operation fixture](../../benchmarks/regression/si-write-chain/history.txt) after removing the sentinel.
+
+```sh
+python scripts/experiments/si_cases.py --writers 3 --cases 5 200 --prepare result/si-pair --image isovista:matrix
+python scripts/experiments/run.py result/si-pair/experiment.yaml --output result/si-pair-check
+```
+
+The Java SMT_SI adapter separately confirms native acceptances on small register histories. Sessions touching a common key are grouped transitively. For groups of at most eight transactions, including initialization when present, it enumerates commit orders. A transaction must see its session predecessor, its external read sources and all earlier writers of keys it writes. If the earliest snapshot satisfying those requirements has already lost a required version, no later snapshot can restore it. A group with no feasible order invalidates the history. For larger groups, discard read-only observers and check the remaining writers if there are at most eight. An impossible writer order suffices for rejection. A feasible projection cannot establish that every observer saw a valid snapshot. Groups with more than eight writers retain the pairwise guard and native verdict without additional enumeration. The confirmation does not change native rejections, SER or Elle. The result describes the adapter as a whole.
