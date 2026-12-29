@@ -47,7 +47,7 @@ The tests start a local preview of `dist/` and serve fixed archive API responses
 
 To exercise the real upload, queue, checker, and archive flow, [start a disposable Docker container](../README.md#run-this-checkout-with-docker) and run `npm run test:docker-web`. The tests upload SI and SER fixtures plus malformed input and also run a built-in regression fixture from `/packaged_histories`, verifying the archived bytes, SHA-256, DOT downloads, and direct `RunView` → `BugView` navigation. Set `ISOVISTA_WEB_URL` if the container's frontend is published at an address other than `http://127.0.0.1:8080`. The container's `VITE_BACKEND_URL` must be reachable from the browser.
 
-Docker Image CI tests the candidate image before updating the `main` tag. Pull requests use an image artifact, and main-branch builds use the candidate digest in GHCR. A failed run records container logs and uploads any available Playwright traces.
+Docker Image CI tests the candidate image before updating the `main` tag. Pull requests use an image artifact, and pushes to main use the candidate digest in GHCR. To test the same upload and both downloads without publishing, run `gh workflow run docker-image.yml --ref main` in the target repository. Both jobs check the loaded image ID before testing. A failed run records container logs and uploads any available Playwright traces.
 
 ## Code map
 
