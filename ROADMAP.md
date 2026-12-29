@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-29 · 基于 `4d2d83e` 及本轮 PolySI 组合图优化。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-29 · 基于 `51af2fb` 及本轮 SMT_SI 会话顺序复核。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -189,6 +189,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-29 [SMT_SI 会话内连续覆盖](src/test/java/checker/VeriStrong_SI/RegisterUpdateTest.java)。同一会话的 300 笔事务各自读键 1 的初值并覆盖键 3，再接 6 笔读改写和 3 笔冲突构造，含初始化共 310 笔。旧版对键 3 的 301 个写入段计入 45,150 对，超限后误接受违规例。新版按段首所属会话分组，同会话只连接相邻段，跨会话保留全部配对。该键只需 299 条固定顺序和 300 对跨会话选择。固定预算下独立 JAR 正反例均判对。另用 20,000 组六笔随机寄存器历史对照提交顺序枚举，无分歧或超限。大量不同会话写同一键仍可能耗尽预算。
 
 2026-12-29 [PolySI 组合图内存复测](docs/guides/run-si-experiment.md#measure-polysi-composition-memory)。按中间事务和可达性过滤后的目标集合共享路径，保留自环。对下述 210 笔合法例，沿用同一 Linux 运行时，替换 JAR 直接运行 CheckExecutor。1 核、6 GiB、零交换，cgroup v1 容器峰值从 5,111.5 MiB 降到 891.9 MiB，求解图实际边数从 3,281,982 降至 538,962。2 GiB 下旧版报 Java 堆不足，新版正反例单独及双容器并发均判对。按指南重新生成输入并用实验脚本串行核对，两例通过。各条件单次观测，无法追溯此前退出 137 的具体原因，也不代表其他历史的降幅。组合路径的生成计时移到 SI_SOLVER_GEN_MONO_GRAPH。JDK 11 普通 172 项、原生 51 项、独立严格回归 88 项、实验脚本 111 项通过。
 

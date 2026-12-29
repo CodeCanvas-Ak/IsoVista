@@ -174,6 +174,42 @@ class RegisterUpdateTest {
     }
 
     @Test
+    void sessionHeadsAllowInsertionsButStillBoundTailReads() throws Exception {
+        // T1 and T4 start segments in session 1. T2 extends T1 in another
+        // session. T3 must fit between T2 and T4 to supply T4's read.
+        String prefix = "w(1,1,1,1) r(1,1,2,2) w(1,2,2,2) w(2,2,2,2) "
+                + "r(2,2,3,3) w(1,3,3,3) w(2,3,3,3) r(2,3,1,4) w(1,4,1,4)";
+        assertTrue(SnapshotEvents.feasible(load(prefix).getFlatTransactions()).orElseThrow());
+        // Observing T3 rules out reading T2 on key 1 even before T4 commits.
+        assertFalse(SnapshotEvents.feasible(load(prefix + " r(2,3,5,5) r(1,2,5,5)")
+                .getFlatTransactions()).orElseThrow());
+        // Session order also rules out reading T2 after T4 without T3.
+        String two = "w(1,1,1,1) r(1,1,2,2) w(1,2,2,2) w(1,4,1,4) r(1,2,1,5)";
+        assertFalse(SnapshotEvents.feasible(load(two).getFlatTransactions()).orElseThrow());
+    }
+
+    @Test
+    @Tag("native")
+    void nativeAcceptanceIsRecheckedAcrossSessionOrderedOverwrites() throws Exception {
+        var ops = new StringBuilder("w(3,0,0,0)");
+        for (int i = 1; i <= 300; i++) {
+            ops.append(String.format(" r(1,0,1,%d) w(3,%d,1,%d)", i, i, i));
+        }
+        for (int i = 301; i <= 306; i++) {
+            ops.append(String.format(" r(3,%d,%d,%d) w(3,%d,%d,%d)", i - 1, i, i, i, i, i));
+        }
+        ops.append(" w(2,306,306,306) r(1,0,307,307) r(3,306,307,307) w(1,307,307,307)")
+                .append(" r(1,307,308,308) w(2,308,308,308) r(2,306,309,309) w(1,309,309,309)");
+        var good = load(ops.toString());
+        var bad = load(ops + " w(2,309,309,309)");
+        assertTrue(SnapshotEvents.feasible(good.getFlatTransactions()).orElseThrow());
+        assertFalse(SnapshotEvents.feasible(bad.getFlatTransactions()).orElseThrow());
+        var checker = new SMTCheckerSI<Long, Long>(new Properties());
+        assertTrue(checker.verify(good));
+        assertFalse(checker.verify(bad));
+    }
+
+    @Test
     void oversizedWriterPairsFallBackToProjectionWithoutNativeCode() throws Exception {
         var padding = new StringBuilder();
         for (int i = 4; i < 260; i++) padding.append(String.format(" w(1,%d,%d,%d)", i, i, i));

@@ -6,6 +6,7 @@ import history.Transaction;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,9 +46,12 @@ final class SnapshotEvents {
             }
         }
         for (var key : keys.values()) {
-            if (!key.partition()) return Optional.of(false);
-            int count = key.segments.size();
-            terms += count * (count - 1) / 2;
+            if (!key.partition(group)) return Optional.of(false);
+            int prior = 0;
+            for (var chain : key.chains.values()) {
+                terms += prior * chain.size() + chain.size() - 1;
+                prior += chain.size();
+            }
             if (terms > MAX_TERMS) return limited(n, "segment pairs");
         }
         for (var txn : group) {
@@ -55,7 +59,8 @@ final class SnapshotEvents {
                 if (op.getType() != Operation.Type.READ) continue;
                 var key = keys.get(op.getKey());
                 int source = sources.get(Map.entry(op.getKey(), op.getValue()));
-                terms += key.next.containsKey(source) ? 1 : key.segments.size();
+                if (key.next.containsKey(source)) terms++;
+                else terms += 1 + key.tails.size() - key.tails.get(source).size();
                 if (terms > MAX_TERMS) return limited(n, "read/segment pairs");
             }
         }
@@ -70,12 +75,19 @@ final class SnapshotEvents {
         // No writer of the key can fit between two adjacent updates.
         // Different segments must therefore be ordered as whole units.
         for (var key : keys.values()) {
-            for (int a = 0; a < key.segments.size(); a++) {
-                var left = key.segments.get(a);
-                for (int b = 0; b < a; b++) {
-                    var right = key.segments.get(b);
-                    order.either(commit(left.last), begin(right.first), commit(right.last), begin(left.first));
+            var prior = new ArrayList<Segment>();
+            for (var chain : key.chains.values()) {
+                Segment previousSegment = null;
+                for (var current : chain) {
+                    // Session order fixes the order of segment heads, hence
+                    // also of their tails, even if a tail is in another session.
+                    if (previousSegment != null) order.before(commit(previousSegment.last), begin(current.first));
+                    for (var other : prior) {
+                        order.either(commit(current.last), begin(other.first), commit(other.last), begin(current.first));
+                    }
+                    previousSegment = current;
                 }
+                prior.addAll(chain);
             }
         }
         for (int i = 0; i < n; i++) {
@@ -90,11 +102,16 @@ final class SnapshotEvents {
                     if (next != i) order.before(begin(i), commit(next));
                     continue;
                 }
-                // At a segment tail, every other segment must either precede
-                // the source or make its first commit after this snapshot.
-                for (var other : key.segments) {
-                    if (other.last == source) continue;
-                    order.either(commit(other.last), commit(source), begin(i), commit(other.first));
+                // Other sessions may insert a segment between consecutive
+                // heads. The next head alone bounds the read only in its chain.
+                var own = key.tails.get(source);
+                var following = key.following.get(source);
+                if (following != null) order.before(begin(i), commit(following));
+                for (var chain : key.chains.values()) {
+                    if (chain == own) continue;
+                    for (var other : chain) {
+                        order.either(commit(other.last), commit(source), begin(i), commit(other.first));
+                    }
                 }
             }
         }
@@ -115,7 +132,9 @@ final class SnapshotEvents {
         final LinkedHashSet<Integer> writers = new LinkedHashSet<>();
         final Map<Integer, Integer> next = new HashMap<>();
         final HashSet<Integer> followers = new HashSet<>();
-        final List<Segment> segments = new ArrayList<>();
+        final Map<Long, List<Segment>> chains = new LinkedHashMap<>();
+        final Map<Integer, List<Segment>> tails = new HashMap<>();
+        final Map<Integer, Integer> following = new HashMap<>();
 
         // A committed read-modify-write must immediately follow its source
         // on this key. Repeated reads are fine, forks and joins are impossible.
@@ -124,7 +143,7 @@ final class SnapshotEvents {
             return prior == null ? followers.add(writer) : prior == writer;
         }
 
-        boolean partition() {
+        boolean partition(List<? extends Transaction<?, ?>> group) {
             int visited = 0;
             for (int first : writers) {
                 if (followers.contains(first)) continue;
@@ -134,7 +153,11 @@ final class SnapshotEvents {
                     last = next.get(last);
                     visited++;
                 }
-                segments.add(new Segment(first, last));
+                long session = group.get(first).getSession().getId();
+                var chain = chains.computeIfAbsent(session, ignored -> new ArrayList<>());
+                if (!chain.isEmpty()) following.put(chain.get(chain.size() - 1).last, first);
+                chain.add(new Segment(first, last));
+                tails.put(last, chain);
             }
             // Every vertex has at most one predecessor and successor. Only
             // directed cycles are unreachable from a head.
