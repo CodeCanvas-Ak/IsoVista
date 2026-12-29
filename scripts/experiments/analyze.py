@@ -142,7 +142,8 @@ def collect(archive, manifest):
         if case.get("capture_error"):
             continue
         if "plan" in case:
-            parameters[case["id"]] = load(archive / case["plan"])["parameters"]
+            plan = load(archive / case["plan"])
+            parameters[case["id"]] = dict(plan["parameters"], generator=plan.get("generator"))
         if sha256(archive / case["history"]) != case["sha256"]:
             raise ValueError(f"History snapshot mismatch: {case['id']}")
     rows = []
@@ -177,7 +178,9 @@ def collect(archive, manifest):
         requested = point["sessions"] * point["transactions"] if "sessions" in point and "transactions" in point else None
         row.update(viper_hash_seed=row.get("limits", {}).get("viper_hash_seed"),
                    expected=case["expected"], transactions=case["transactions"], requested=requested,
-                   seed=point.get("seed"), keys=point.get("keys"), ops_per_txn=point.get("operations"),
+                   generator=point.get("generator"), sessions=point.get("sessions"),
+                   txns_per_session=point.get("transactions"), read_ratio=point.get("readRatio"),
+                   distribution=point.get("distribution"), seed=point.get("seed"), keys=point.get("keys"), ops_per_txn=point.get("operations"),
                    db_isolation=case.get("db_isolation"), plan_sha256=case.get("plan_sha256"),
                    record=f"../runs/{job['id']}/measurement.json")
         rows.append(row)
@@ -194,14 +197,20 @@ def completed(row):
     return row["status"] in VERDICTS and row["limits_verified"] and not row.get("input_mismatch")
 
 
+POINT_FIELDS = ["generator", "sessions", "txns_per_session", "read_ratio", "distribution"]
+OBSERVED_FIELDS = ["case", "checker", "verdict", "count", "transactions", "seed", "db_isolation",
+                   "keys", "ops_per_txn", "plan_sha256", *POINT_FIELDS]
+SIZE_FIELDS = ["transactions", "checker", "verdict", "generator", "db_isolation"]
+
+
 def observed_summary(rows):
     groups = {}
     for row in rows:
         if row["expected"] == "unknown" and completed(row):
             groups.setdefault((row["case"], row["checker"], row["status"]), []).append(row)
-    for (case, checker, verdict), group in groups.items():
-        item = {"case": case, "checker": checker, "verdict": verdict, "count": len(group),
-                "transactions": group[0]["transactions"], "seed": group[0].get("seed")}
+    for group in groups.values():
+        item = {key: group[0].get(key) for key in OBSERVED_FIELDS}
+        item.update(verdict=group[0]["status"], count=len(group))
         for metric in METRICS:
             item.update(table_stats(group, metric))
         yield item
@@ -210,11 +219,11 @@ def observed_summary(rows):
 def size_summary(observed):
     groups = {}
     for item in observed:
-        key = item["transactions"], item["checker"], item["verdict"]
+        key = tuple(item.get(field) for field in SIZE_FIELDS)
         groups.setdefault(key, []).append(item)
-    for (size, checker, verdict), group in sorted(groups.items()):
-        result = {"transactions": size, "checker": checker, "verdict": verdict, "captures": len(group),
-                  "checks": sum(item["count"] for item in group)}
+    for key, group in sorted(groups.items(), key=lambda pair: tuple("" if v is None else v for v in pair[0])):
+        result = dict(zip(SIZE_FIELDS, key))
+        result.update(captures=len(group), checks=sum(item["count"] for item in group))
         for metric in METRICS:
             values = [{metric: item.get(metric + "_median")} for item in group]
             result.update(table_stats(values, metric))
@@ -410,7 +419,7 @@ def report(directory, manifest, rows, summary, stages):
         lines.append("The phase table and stages.csv include verified observations by actual verdict. "
                      "The stage chart uses only matched checks with known expectations.")
     if not known:
-        lines += ["", "[Per-size summary](by-size.csv) pools the capture medians by committed size, checker and verdict. "
+        lines += ["", "[Per-size summary](by-size.csv) pools the capture medians by committed size, checker, verdict, generator and database isolation. "
                   "It includes all seeds and other workload parameters at each size.",
                   "", "## Execution and completion", "",
                   "Java intervals use timestamped CLI records. Missing intervals are omitted. Completion counts all planned jobs.",
@@ -443,13 +452,13 @@ def analyze(archive):
     save_csv(directory / "measurements.csv", ["id", "case", "checker", "repeat", "transactions", "expected",
              "status", "limits_verified", "wall_ms", "checker_ms", "peak_cgroup_bytes", "cpu_ms", "history_sha256", "detail",
              "parsed_sha256", "input_mismatch", "db_isolation", "plan_sha256", "requested", "seed", "keys", "ops_per_txn",
-             "started_at", "ended_at", "record", "viper_hash_seed"], rows)
+             "started_at", "ended_at", "record", "viper_hash_seed", *POINT_FIELDS], rows)
     if any(row["expected"] == "unknown" for row in rows):
-        columns = ["case", "checker", "verdict", "count", "transactions", "seed"] + [
+        metric_columns = [
             metric + "_" + stat for metric in METRICS
             for stat in ("median", "min", "max", "p95", "count")]
         observed = list(observed_summary(rows))
-        save_csv(directory / "observed.csv", columns, observed)
+        save_csv(directory / "observed.csv", OBSERVED_FIELDS + metric_columns, observed)
     save_csv(directory / "summary.csv", list(summary[0]), summary)
     save_csv(directory / "stages.csv", ["id", "case", "checker", "stage", "ms", "overlap"], stages)
     cases = sorted((case for case in manifest["cases"] if case["expected"] != "unknown"),
@@ -462,8 +471,8 @@ def analyze(archive):
         stage_plot(directory, [stage for stage in stages if stage["id"] in known_ids])
     else:
         from observations import scatter, stages_by_size, timeline
-        save_csv(directory / "by-size.csv", ["transactions", "checker", "verdict", "captures", "checks"]
-                 + columns[6:], size_summary(observed))
+        save_csv(directory / "by-size.csv", SIZE_FIELDS + ["captures", "checks"]
+                 + metric_columns, size_summary(observed))
         save_plot(directory, "time.svg", scatter(observed, [
             ("wall_ms", "End-to-end time (s)", 1000), ("checker_ms", "Checker time (s)", 1000)]))
         save_plot(directory, "memory.svg", scatter(observed, [("peak_cgroup_bytes", "Cgroup peak (MiB)", 1024 ** 2)]))

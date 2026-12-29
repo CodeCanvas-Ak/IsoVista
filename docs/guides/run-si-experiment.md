@@ -143,7 +143,7 @@ python scripts/experiments/sweep.py benchmarks/experiments/si-sweep.yaml --outpu
 python scripts/experiments/analyze.py result/si-sweep/experiment
 ```
 
-All sweep verdicts are observations. Each scatter point is the median for one capture, checker and verdict, positioned by the actual number of committed business transactions. `by-size.csv` gives the count, median and range of capture medians for each size, checker and verdict. It pools all other dimensions. The stage chart averages eligible runs within a capture and then gives each capture equal weight at the same size, checker and verdict. The timeline uses recorded Java start and end times. The completion chart uses every scheduled check, including missing and unconfirmed cases. Use `measurements.csv` for requested sizes, seeds, capture IDs, timings and individual outcomes.
+All sweep verdicts are observations. Each scatter point is the median for one capture, checker and verdict, positioned by the actual number of committed business transactions. `by-size.csv` gives the count, median and range of capture medians for each size, checker, verdict, generator and database isolation. It pools all other dimensions. Use observed.csv to locate individual plans and parameters. The stage chart averages eligible runs within a capture and then gives each capture equal weight at the same size, checker, verdict, generator and isolation. The timeline uses recorded Java start and end times. The completion chart uses every scheduled check, including missing and unconfirmed cases. Use `measurements.csv` for requested sizes, seeds, capture IDs, timings and individual outcomes.
 
 ## Resume and regenerate
 

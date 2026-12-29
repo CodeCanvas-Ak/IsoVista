@@ -3,7 +3,8 @@ from copy import deepcopy
 
 import yaml
 
-from analyze import load, sha256, size_summary
+from analyze import load, observed_summary, sha256, size_summary
+from observations import stages_by_size
 from sweep import ROOT, counts, expand_sweep, verify_generated
 
 
@@ -58,6 +59,19 @@ class SweepTest(unittest.TestCase):
                      {"txns_per_session": [1, 1]}, {"read_ratio": [1.2]}, {"unsupported": [1]}):
             with self.subTest(axes=axes), self.assertRaises(ValueError):
                 expand_sweep(dict(self.config, sweep=axes))
+
+    def test_size_report_and_stages_separate_generators_and_isolation(self):
+        rows = [dict(id=str(i), case=str(i), checker="PolySI", transactions=4, status="accept",
+                     expected="unknown", limits_verified=True, generator=gen, db_isolation=level,
+                     wall_ms=ms, checker_ms=ms, peak_cgroup_bytes=None, cpu_ms=None)
+                for i, (gen, level, ms) in enumerate([("general/v1", "rc", 5), ("general/v2", "rc", 7),
+                                                       ("general/v2", "rr", 11)])]
+        summary = list(size_summary(observed_summary(rows)))
+        self.assertEqual([5, 7, 11], [s["wall_ms_median"] for s in summary])
+        stages = [dict(id=r["id"], stage="check", overlap=False, ms=r["wall_ms"]) for r in rows]
+        result = stages_by_size(rows, stages)
+        self.assertEqual([5, 7, 11], [r["ms"] for r in result])
+        self.assertEqual(3, len({r["id"] for r in result}))
 
     def test_size_statistics_weight_independent_captures_equally(self):
         row = dict(checker="PolySI", verdict="accept", transactions=4,

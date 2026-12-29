@@ -7,19 +7,34 @@ import statistics
 import matplotlib.pyplot as plt
 
 
+def series_labels(rows):
+    """Keep single-environment charts compact without pooling distinct captures."""
+    dimensions = [name for name in ("generator", "db_isolation")
+                  if len({row.get(name) for row in rows}) > 1]
+    labels = {}
+    for row in rows:
+        values = [(row.get(name) or "unknown").removeprefix("TRANSACTION_") for name in dimensions]
+        labels[row["case"], row["checker"]] = " ".join([row["checker"], *values])
+    return labels
+
+
 def scatter(observed, metrics):
+    labels = series_labels(observed)
     figure, axes = plt.subplots(1, len(metrics), figsize=(6 * len(metrics), 3.6), squeeze=False)
     for axis, (metric, label, scale) in zip(axes[0], metrics):
         groups = defaultdict(list)
         for item in observed:
             if item[metric + "_median"] is not None:
-                groups[item["checker"], item["verdict"]].append(item)
+                groups[labels[item["case"], item["checker"]], item["verdict"]].append(item)
         for (checker, verdict), group in sorted(groups.items()):
             axis.scatter([r["transactions"] for r in group],
                          [r[metric + "_median"] / scale for r in group],
                          label=f"{checker} {verdict}", marker="o" if verdict == "accept" else "x", alpha=0.72)
         if groups:
-            axis.legend(fontsize=8)
+            if len(groups) > 3:
+                axis.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1, 1))
+            else:
+                axis.legend(fontsize=8)
             axis.set_xticks(sorted({r["transactions"] for r in observed}))
         else:
             axis.text(0.5, 0.5, "No verified observations", ha="center", transform=axis.transAxes)
@@ -63,13 +78,14 @@ def timeline(rows, summary):
 
 def stages_by_size(rows, stages):
     """Average within each capture first, then weight each capture equally."""
+    labels = series_labels(rows)
     by_id = {r["id"]: r for r in rows}
     group = defaultdict(lambda: defaultdict(dict))
     for stage in stages:
         if stage["overlap"]:
             continue
         row = by_id[stage["id"]]
-        key = (row["checker"], row["status"], row["transactions"])
+        key = (labels[row["case"], row["checker"]], row["status"], row["transactions"])
         group[key][row["case"]].setdefault(row["id"], {})[stage["stage"]] = stage["ms"]
     result = []
     for (checker, verdict, size), histories in sorted(group.items()):
