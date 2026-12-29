@@ -23,6 +23,7 @@ const props = defineProps({
 let charts
 const run = ref(null);
 const loadError = ref('');
+const metricWarning = ref('');
 const presentation = computed(() => run.value ? runStatus(run.value) : null);
 let refreshTimer;
 let disposed = false;
@@ -39,12 +40,20 @@ async function refresh() {
     loadError.value = ''
     const uid = data.run_uid ?? props.run_id
     const active = ['Pending', 'Running', 'Stopping'].includes(data.status)
-    const [info, stages, profile] = await Promise.all(active
+    const [info, stages, profile] = await Promise.allSettled(active
       ? [get_current_runtime_info(uid), get_current_runtime_stage(uid), get_current_profile(uid)]
       : [get_runtime_info(uid), get_runtime_stage(uid), get_run_profile(uid)])
     if (disposed) return
-    if (info.data?.x_axis) charts.updateRuntime(info.data, Array.isArray(stages.data) ? stages.data : [])
-    if (profile.data?.series) charts.updateProfile(profile.data)
+    const unavailable = []
+    if (info.status === 'rejected') unavailable.push('runtime samples')
+    if (stages.status === 'rejected') unavailable.push('stage timeline')
+    if (profile.status === 'rejected') unavailable.push('checker profiles')
+    metricWarning.value = unavailable.length ? 'Unavailable metrics: ' + unavailable.join(', ') : ''
+    const samples = info.value?.data
+    const events = stages.value?.data
+    const measurements = profile.value?.data
+    if (samples?.x_axis) charts.updateRuntime(samples, Array.isArray(events) ? events : [])
+    if (measurements?.series) charts.updateProfile(measurements)
     if (active) refreshTimer = setTimeout(refresh, 1000)
   } catch {
     if (!disposed) {
@@ -83,6 +92,7 @@ onUnmounted(() => {
   <el-container>
     <el-main class="checker-results">
       <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" />
+      <el-alert v-else-if="metricWarning" :title="metricWarning" type="warning" :closable="false" />
       <template v-if="run">
         <h2>Checker results</h2>
         <el-tag :type="presentation.type">{{ presentation.label }}</el-tag>

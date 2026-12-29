@@ -56,6 +56,22 @@ async function expectPainted(canvas) {
   }), {message: 'The canvas should contain painted content'}).toBe(true)
 }
 
+test('archived runtime charts survive an unavailable checker profile', async ({page}) => {
+  await stubArchive(page, {
+    [`/run/${runUid}`]: {run_uid: runUid, status: 'Finished', bug_count: 0},
+    [`/runtime_info/${runUid}`]: {x_axis: [100, 200], cpu: [5, 10], memory: [1048576, 2097152]},
+    [`/runtime_stage/${runUid}`]: [],
+  })
+  await page.route(`**/run_profile/${runUid}`, route => route.fulfill({
+    status: 500, headers: {'Access-Control-Allow-Origin': '*'}, body: 'Unavailable',
+  }))
+  await page.goto(`/#/run_view/${runUid}`)
+  await expect(page.getByText('Unavailable metrics: checker profiles')).toBeVisible()
+  await expectPainted(page.locator('#runtime-cpu canvas').first())
+  await expectPainted(page.locator('#runtime-memory canvas').first())
+  await expect(page.getByText('Run details could not be loaded.')).toHaveCount(0)
+})
+
 test('archived checker results and counterexample graph render in one session', async ({page}) => {
   const errors = await stubArchive(page, {
     [`/run/${runUid}`]: {

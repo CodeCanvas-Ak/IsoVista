@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import {
+  ElAlert,
   ElAside,
   ElButton,
   ElButtonGroup,
@@ -38,6 +39,7 @@ import App from './App.vue'
 const app = createApp(App)
 
 const components = [
+  ElAlert,
   ElAside,
   ElButton,
   ElButtonGroup,
