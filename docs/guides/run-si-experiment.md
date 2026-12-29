@@ -117,6 +117,8 @@ python scripts/experiments/reduce.py result/si-captured/inputs/repeat-rc.txt --i
 
 ## Preview a parameter sweep
 
+Set `benchmark.params.sampling: split` for general/v2, or add `sampling: [legacy, split]` under `sweep` to compare the two generators. Omission and legacy produce the original point IDs. A split point has its own ID. A matching numeric seed does not produce identical operations across versions. Compare results by point in matrix.json. Before any database work the runner checks the returned generator and parameters, including when resuming. An older image that silently ignores split fails this check.
+
 Run [the example](../../benchmarks/experiments/si-sweep.yaml) through `sweep.py`. Without `--output`, it validates the dimensions and reports the points, plan count, capture count, checks and sum of checker deadlines in milliseconds. Preview needs neither Docker nor credentials.
 
 ```bash

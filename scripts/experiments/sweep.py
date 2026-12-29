@@ -32,7 +32,12 @@ def normalize(point):
         raise ValueError("Invalid read ratio")
     if point["distribution"] not in ("uniform", "zipf", "hotspot"):
         raise ValueError("Unknown distribution")
-    return dict(point, read_ratio=float(ratio) or 0.0)
+    point = dict(point, read_ratio=float(ratio) or 0.0)
+    if point.get("sampling", "legacy") not in ("legacy", "split"):
+        raise ValueError("Unknown sampling mode")
+    if point.get("sampling") == "legacy":
+        del point["sampling"]  # Preserve the original sweep identity.
+    return point
 
 
 def expand_sweep(config):
@@ -40,7 +45,10 @@ def expand_sweep(config):
                     "budget", "repeats", "checkers"), "sweep experiment")
     workload, capture, axes = config["benchmark"], config["capture"], config["sweep"]
     fields(workload, ("id", "seed", "params"), "benchmark")
-    fields(workload["params"], PROPERTIES.keys() - {"seed"}, "params")
+    required = PROPERTIES.keys() - {"seed"}
+    if isinstance(workload["params"], dict) and "sampling" in workload["params"]:
+        required.add("sampling")
+    fields(workload["params"], required, "params")
     fields(capture, ("db_type", "db_isolation", "connection_ref", "executions_per_plan"), "capture")
     fields(config["budget"], ("timeout_ms", "cpus", "memory_mib"), "budget")
     if (config["schema_version"] != 2 or workload["id"] != "rw-register" or config["expected"] != "unknown"
@@ -53,7 +61,7 @@ def expand_sweep(config):
     if not all(map(positive, [capture["executions_per_plan"], config["repeats"], *config["budget"].values()])):
         raise ValueError("Execution counts and limits must be positive integers")
     check_group(config["checkers"], capture=True)
-    if not isinstance(axes, dict) or not axes or axes.keys() - PROPERTIES.keys():
+    if not isinstance(axes, dict) or not axes or axes.keys() - PROPERTIES.keys() - {"sampling"}:
         raise ValueError("Missing or unknown sweep axis")
     if any(not isinstance(axis, list) or not axis for axis in axes.values()):
         raise ValueError("Each axis requires at least one value")
@@ -78,11 +86,33 @@ def counts(config, points):
 def generate(directory, point, image):
     directory.mkdir(parents=True)
     properties = "".join(f"workload.{key}={point[name]}\n" for name, key in PROPERTIES.items())
+    if point.get("sampling") == "split":
+        properties += "workload.sampling=split\n"
     (directory / "workload.properties").write_text(properties, encoding="ascii")
     subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "java",
                     "--mount", f"type=bind,source={directory},target=/out", image, "-jar", JAR,
                     "--save-plans", "/out/generated", "/out/workload.properties"],
                    check=True, timeout=120, stdout=subprocess.DEVNULL)
+
+
+def verify_generated(point, plan, record):
+    doc = load(plan)
+    params = dict(sessions=point["sessions"], transactions=point["txns_per_session"],
+                  operations=point["ops_per_txn"], readRatio=point["read_ratio"], keys=point["key_space"],
+                  distribution=point["distribution"], seed=point["seed"])
+    generator = "general/v1"
+    if point.get("sampling") == "split":
+        params["sampling"] = "split"
+        generator = "general/v2"
+    if doc["generator"] != generator:
+        raise ValueError(f"Generated plan mismatch for {plan.parent.parent.name}: "
+                         f"expected {generator}, image returned {doc['generator']}")
+    if (record["plan_sha256"] != sha256(plan) or record["seed"] != point["seed"]
+            or record["file"] != plan.name or record["history_index"] != 1
+            or doc["historyIndex"] != 1 or doc["instanceId"] != record["instance_id"]
+            or doc["version"] != 1 or doc["template"] != "rw-register/v1" or doc["waits"] != []
+            or doc["parameters"] != params):
+        raise ValueError(f"Generated plan mismatch for {plan.parent.parent.name}")
 
 
 def execute(path, target, pilot=False, resume=False):
@@ -111,8 +141,7 @@ def execute(path, target, pilot=False, resume=False):
             generate(directory, point, image)
         record = load(directory / "generated/manifest.jsonl")
         plan = directory / "generated/point-1-history-1.json"
-        if record["plan_sha256"] != sha256(plan) or record["seed"] != point["seed"]:
-            raise ValueError(f"Generated plan mismatch for {name}")
+        verify_generated(point, plan, record)
         index["plans"][name] = record
         for number in range(1, source["executions_per_plan"] + 1):
             matrix["cases"].append({"id": f"p-{name}-{number}", "db_isolation": source["db_isolation"],

@@ -3,13 +3,41 @@ from copy import deepcopy
 
 import yaml
 
-from analyze import size_summary
-from sweep import ROOT, counts, expand_sweep
+from analyze import load, sha256, size_summary
+from sweep import ROOT, counts, expand_sweep, verify_generated
 
 
 class SweepTest(unittest.TestCase):
     def setUp(self):
         self.config = yaml.safe_load((ROOT / "benchmarks/experiments/si-sweep.yaml").read_text(encoding="utf-8"))
+
+    def test_sampling_preserves_legacy_identity_and_separates_split(self):
+        legacy = expand_sweep(self.config)
+        self.config["sweep"]["sampling"] = ["legacy"]
+        self.assertEqual(legacy, expand_sweep(self.config))
+        self.config["sweep"]["sampling"].append("split")
+        both = expand_sweep(self.config)
+        self.assertEqual(2 * len(legacy), len(both))
+        self.assertEqual(legacy.keys(), {k for k, p in both.items() if "sampling" not in p})
+        del self.config["sweep"]["sampling"]
+        params = self.config["benchmark"]["params"]
+        params["sampling"] = "split"
+        self.assertEqual(both.keys() - legacy.keys(), expand_sweep(self.config).keys())
+        for invalid in (False, None, "typo"):
+            params["sampling"] = invalid
+            with self.assertRaisesRegex(ValueError, "sampling"):
+                expand_sweep(self.config)
+
+    def test_reject_ignored_sampling_even_with_matching_manifest_and_digest(self):
+        path = ROOT / "examples/plans/two-sessions.json"
+        record = dict(file=path.name, history_index=1, seed=42, plan_sha256=sha256(path),
+                      instance_id=load(path)["instanceId"])
+        point = dict(sessions=2, txns_per_session=1, ops_per_txn=3, read_ratio=0.5,
+                     key_space=2, distribution="uniform", seed=42)
+        verify_generated(point, path, record)
+        for change in (dict(sampling="split"), dict(key_space=3), dict(ops_per_txn=4)):
+            with self.assertRaisesRegex(ValueError, "Generated plan mismatch"):
+                verify_generated(dict(point, **change), path, record)
 
     def test_full_matrix_and_independent_repetitions(self):
         points = expand_sweep(self.config)
