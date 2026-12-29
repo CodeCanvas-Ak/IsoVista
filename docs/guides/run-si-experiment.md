@@ -262,3 +262,48 @@ For a version with a known successor, the reader must begin before that successo
 The event check allows 2,048 transactions and 32,768 terms per group. It counts two terms per transaction, one per operation and one per unordered pair of segments per key. Each read adds one term if the source has a known successor, otherwise one per segment of its key. Search shares 256 topological passes across branches and limits recursive depth to 64. These are work limits, independent of the outer checker timeout.
 
 When a limit is reached, the adapter logs an incomplete event check. It checks for a session returning to an earlier version of a key after observing or writing a different one. It then removes read-only observers and retries by connected group. If needed it removes write-only transactions whose versions no retained transaction reads, as in the [blind-write example](../../benchmarks/regression/si-write-chain-blind/history.txt). Each reduction preserves session order and read sources. A rejection on a projection rules out the full history. If no contradiction is found, the original native acceptance stands and may still miss violations involving omitted or unchecked transactions. This confirmation applies only to SMT_SI register histories. Native rejections, SER and Elle are unchanged.
+
+## Measure PolySI composition memory
+
+The two inputs below exercise a key with two long update segments. They differ only in the final write. T207 reads the initial version of key 1, T208 reads T207's version, and T209 reads the version of key 2 written by T206. T208 and T209 can overlap until the extra write forces T209 to finish before T208 begins. T208 can then no longer read T207's version.
+
+Build the image as at the start of this guide with the tag `isovista:poly-memory`. Run this Python snippet at the repository root with a fresh output directory.
+
+```python
+from pathlib import Path
+
+out = Path("result/poly-memory")
+out.mkdir(parents=True, exist_ok=False)
+for verdict in ("accept", "reject"):
+    ops = ["w(1,0,0,0)", "w(2,0,0,0)", "w(3,0,0,0)", "r(1,0,201,201)"]
+    for i in range(1, 201):
+        key, value = (1, 0) if i == 101 else (3, 0 if i == 1 else 999 + i)
+        ops += [f"r({key},{value},{i},{i})", f"w(3,{1000+i},{i},{i})"]
+    ops += ["r(3,1200,201,201)", "w(3,1,201,201)"]
+    for i in range(202, 207):
+        ops += [f"r(3,{i-201},{i},{i})", f"w(3,{i-200},{i},{i})"]
+    ops += ["w(2,6,206,206)", "r(1,0,207,207)", "r(3,6,207,207)", "w(1,7,207,207)",
+            "r(1,7,208,208)", "w(2,8,208,208)", "r(2,6,209,209)", "w(1,9,209,209)"]
+    if verdict == "reject":
+        ops.append("w(2,9,209,209)")
+    (out / f"{verdict}.txt").write_bytes(("\r\n".join(ops) + "\r\n").encode("ascii"))
+(out / "experiment.yaml").write_text('''schema_version: 1
+image: isovista:poly-memory
+budget: {timeout_ms: 240000, memory_mib: 2048, cpus: 1}
+repeats: 1
+checkers: [PolySI]
+cases:
+  - id: segment-accept
+    history: result/poly-memory/accept.txt
+    expected: accept
+  - id: segment-reject
+    history: result/poly-memory/reject.txt
+    expected: reject
+''', encoding="ascii")
+```
+
+Run `python scripts/experiments/run.py result/poly-memory/experiment.yaml --output result/poly-memory-check`. Check both verdicts, input fingerprints, image ID and measured limits before comparing peak container memory. Use distinct output directories and pinned images for different builds. The default here is one run per input for diagnosis. Increase repeats for a performance study.
+
+PolySI forms paths by following one graph A edge and one graph B edge through a common transaction. [Composition](../../src/main/java/checker/PolySI/verifier/Composition.java) groups sources with exactly the same permitted destinations within each window of 16 targets. A private intermediate node represents each shared block. A cycle through that node contracts to a cycle on the original transactions, and every enabled pair still has a path. Single-source or single-target blocks use direct edges.
+
+The logged A union C edge count measures physical solver edges, including edges to intermediate nodes. It does not count logical dependencies. Composition now runs in `SI_SOLVER_GEN_MONO_GRAPH` rather than `SI_SOLVER_GEN_GRAPH_A_UNION_C`. Compare the aggregate generation time across this change. Solver choices and the specific counterexample can differ across builds.

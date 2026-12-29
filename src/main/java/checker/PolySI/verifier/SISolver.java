@@ -4,12 +4,10 @@ import checker.PolySI.graph.Edge;
 import checker.PolySI.graph.EdgeType;
 import checker.PolySI.graph.KnownGraph;
 import checker.PolySI.graph.MatrixGraph;
-import com.google.common.collect.Sets;
 import com.google.common.graph.EndpointPair;
 import com.google.common.graph.MutableValueGraph;
 import com.google.common.graph.ValueGraph;
 
-import com.mysql.cj.log.Log;
 import history.History;
 import history.Transaction;
 
@@ -73,7 +71,8 @@ class SISolver<KeyType, ValueType> {
      * final graph iff. the literal is true.
      *
      * Then, construct a third graph C using A and B: If P -> Q in A and Q -> R
-     * in B, then P -> R in C The literal of P -> R is ((P -> Q) and (Q -> R)).
+     * in B, then P -> R in C. Composition encodes this conjunction as a direct
+     * edge or a two-edge path through a private auxiliary node.
      *
      * Lastly, we add graph A and C to monosat, resulting in the final graph.
      *
@@ -110,8 +109,7 @@ class SISolver<KeyType, ValueType> {
         // Known edges and unknown edges are collected separately
         var knownEdges = Utils.getKnownEdges(graphA, graphB, matAC);
         addConstraints(constraints, graphA, graphB);
-        var unknownEdges = Utils.getUnknownEdges(graphA, graphB, reachability,
-                solver);
+        var unknownEdges = Utils.getUnknownEdges(graphA, reachability);
         profiler.endTick("SI_SOLVER_GEN_GRAPH_A_UNION_C");
 
         List.of(Pair.of('A', graphA), Pair.of('B', graphB)).forEach(p -> {
@@ -122,8 +120,6 @@ class SISolver<KeyType, ValueType> {
             System.err.printf("Graph %s edges count: %d\n", p.getLeft(),
                     edgesSize);
         });
-        System.err.printf("Graph A union C edges count: %d\n",
-                knownEdges.size() + unknownEdges.size());
 
         profiler.startTick("SI_SOLVER_GEN_MONO_GRAPH");
         var monoGraph = new monosat.Graph(solver);
@@ -142,6 +138,17 @@ class SISolver<KeyType, ValueType> {
 
         knownEdges.forEach(addToMonoSAT);
         unknownEdges.forEach(addToMonoSAT);
+        for (var middle : graphA.nodes()) {
+            var targets = new ArrayList<>(graphB.successors(middle));
+            if (targets.isEmpty()) continue;
+            targets.sort(Comparator.comparingInt(reachability.getNodeMap()::get));
+            Composition.blocks(graphA.predecessors(middle), targets,
+                    (p, s) -> p == s || !reachability.hasEdgeConnecting(p, s),
+                    (left, right) -> Composition.addBlock(solver, monoGraph, nodeMap, left, right,
+                            p -> graphA.edgeValue(p, middle).orElseThrow(),
+                            s -> graphB.edgeValue(middle, s).orElseThrow()));
+        }
+        System.err.printf("Graph A union C edges count: %d\n", monoGraph.getEdgeVars().size());
         solver.assertTrue(monoGraph.acyclic());
 
         profiler.endTick("SI_SOLVER_GEN_MONO_GRAPH");

@@ -14,7 +14,6 @@ import history.Operation;
 import history.Transaction;
 import monosat.Lit;
 import monosat.Logic;
-import monosat.Solver;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.lang3.tuple.Triple;
 
@@ -81,51 +80,6 @@ public class Utils {
             }
         }
         return null;
-    }
-
-    /**
-     * Collect unknown edges
-     *
-     * @param graphA       graph A containing known and unknown edges
-     * @param graphB       graph B containing known and unknown edges
-     * @param reachability known reachable node pairs. Edges that connect reachable
-     *                     pairs are not collected
-     * @param solver       SAT solver
-     */
-    static <KeyType, ValueType> List<Triple<Transaction<KeyType, ValueType>, Transaction<KeyType, ValueType>, Lit>> getUnknownEdges(
-            MutableValueGraph<Transaction<KeyType, ValueType>, Collection<Lit>> graphA,
-            MutableValueGraph<Transaction<KeyType, ValueType>, Collection<Lit>> graphB,
-            MatrixGraph<Transaction<KeyType, ValueType>> reachability, Solver solver) {
-        var edges = new ArrayList<Triple<Transaction<KeyType, ValueType>, Transaction<KeyType, ValueType>, Lit>>();
-
-        // predEdges: p ww-> n
-        // p==s || p can reach s by known
-        // succEdges: n rw-> s
-        //
-        for (var p : graphA.nodes()) {
-            for (var n : graphA.successors(p)) {
-                var predEdges = graphA.edgeValue(p, n).get();
-
-                if (p == n || !reachability.hasEdgeConnecting(p, n)) {
-                    predEdges.forEach(e -> edges.add(Triple.of(p, n, e)));
-                }
-
-                var txns = graphB.successors(n).stream()
-                        .filter(t -> p == t || !reachability.hasEdgeConnecting(p, t))
-                        .collect(Collectors.toList());
-
-                for (var s : txns) {
-                    var succEdges = graphB.edgeValue(n, s).get();
-                    predEdges.forEach(e1 -> succEdges.forEach(e2 -> {
-                        var lit = Logic.and(e1, e2);
-                        solver.setDecisionLiteral(lit, false);
-                        edges.add(Triple.of(p, s, lit));
-                    }));
-                }
-            }
-        }
-
-        return edges;
     }
 
     /**

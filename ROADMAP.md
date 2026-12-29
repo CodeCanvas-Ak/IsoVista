@@ -1,6 +1,6 @@
 # IsoVista 代码地图
 
-> 2026-12-29 · 基于 `5e8f4ce` 及本轮 SMT_SI 分段更新复核。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
+> 2026-12-29 · 基于 `4d2d83e` 及本轮 PolySI 组合图优化。历史实测见[验证记录](#23-已记录验证状态)。[使用指南](docs/README.md)。
 
 ## 1. 代码地图
 
@@ -189,6 +189,8 @@ docker run --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /workspace is
 **本地 Web**　打包后将 `target/DBTest-1.0-SNAPSHOT-shaded.jar` 复制到根目录，从根目录执行 `python backend/main.py`，再在 `frontend/` 执行 `npm ci` 和 `npm run dev`。构建和两类浏览器验证见[前端指南](frontend/README.md#browser-smoke-tests)。生成负载需[专用数据库](scripts/standalone/README.md)及建表、删表权限。只上传历史可直接用 [Docker 演示](README.md#run-this-checkout-with-docker)。
 
 ### 2.3 已记录验证状态
+
+2026-12-29 [PolySI 组合图内存复测](docs/guides/run-si-experiment.md#measure-polysi-composition-memory)。按中间事务和可达性过滤后的目标集合共享路径，保留自环。对下述 210 笔合法例，沿用同一 Linux 运行时，替换 JAR 直接运行 CheckExecutor。1 核、6 GiB、零交换，cgroup v1 容器峰值从 5,111.5 MiB 降到 891.9 MiB，求解图实际边数从 3,281,982 降至 538,962。2 GiB 下旧版报 Java 堆不足，新版正反例单独及双容器并发均判对。按指南重新生成输入并用实验脚本串行核对，两例通过。各条件单次观测，无法追溯此前退出 137 的具体原因，也不代表其他历史的降幅。组合路径的生成计时移到 SI_SOLVER_GEN_MONO_GRAPH。JDK 11 普通 172 项、原生 51 项、独立严格回归 88 项、实验脚本 111 项通过。
 
 2026-12-29 [分段更新复核](docs/guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance)。在下述 210 笔更新链中，把第 101 笔新增事务对键 3 的读取改为读取键 1 的初值，键 3 的更新链分成两段。`5e8f4ce` 的 SMT_SI 对两例都超出复核预算，误接受违规例。新版保留段内读来源，只比较段与段的先后，在相同预算下区分两例。另把 4 个双键写者的第一键拆成两段，3 个只读事务的 4,096 组读值逐项与提交顺序枚举一致，接受 64 组。28,529 份合成历史复测零差异、零回退。210 笔样本首次并行试跑时 PolySI 合法例退出 137，串行重跑三种实现 6 项均通过。JDK 11 普通 171 项、原生 50 项、严格回归 88 项及实验脚本 111 项通过。大量没有已知相邻关系的写者仍可能耗尽预算。
 
