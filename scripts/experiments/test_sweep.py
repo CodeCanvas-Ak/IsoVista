@@ -41,6 +41,14 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(20, rejected["wall_ms_median"])
         self.assertIsNone(accepted["peak_cgroup_bytes_median"])
 
+    def test_ser_sweep_matrix_and_isolation_support(self):
+        ser = yaml.safe_load((ROOT / "benchmarks/experiments/ser-sweep.yaml").read_text(encoding="utf-8"))
+        points = expand_sweep(ser)
+        self.assertEqual(dict(plans=6, captures=12, checks=72, serial_check_budget_ms=17280000),
+                         counts(ser, points))
+        with self.assertRaises(ValueError):
+            expand_sweep(dict(ser, checkers=["PolySI", "PolySER"]))
+
     def test_invalid_source_or_expectation(self):
         for change in ({"expected": "accept"}, {"cases": []}, {"checkers": ["PolySI", "PolySI"]}):
             with self.assertRaises(ValueError):

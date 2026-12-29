@@ -49,11 +49,31 @@ class CheckerProtocolTest(unittest.TestCase):
         self.assertEqual(12, len(jobs))
         self.assertEqual(["accept", "reject"], [case["expected"] for case in cases])
 
+    def test_captured_ser_matrix_and_write_skew_expectations(self):
+        config = load_config(ROOT / "benchmarks/experiments/ser-captured.yaml")
+        self.assertEqual(["PolySER", "SMT_SER"], config["checkers"])
+        self.assertEqual(["accept", "reject", "reject", "unknown", "unknown"],
+                         [case["expected"] for case in config["cases"]])
+        # Write-skew is accepted under SI, so swapping checkers to PolySI must reject the SER expectation.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "si-skew.yaml"
+            path.write_text(yaml.safe_dump(dict(config, checkers=["PolySI"])), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Expected accept for skew-rr"):
+                load_config(path)
+            adjusted = dict(config, checkers=["PolySI"], cases=[
+                dict(case, expected="accept") if case["id"] == "skew-rr" else case for case in config["cases"]
+            ])
+            path.write_text(yaml.safe_dump(adjusted), encoding="utf-8")
+            self.assertEqual(["PolySI"], load_config(path)["checkers"])
+
     def test_incompatible_group_and_capture_fail_before_docker(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "invalid.yaml"
             for sample, names in (("ser-comparison", ["PolySI", "PolySER"]),
-                                  ("ser-comparison", ["ELLE_TCC"]), ("si-captured", ["SMT_SER"])):
+                                  ("ser-comparison", ["ELLE_TCC"]),
+                                  ("si-captured", ["PolySI", "SMT_SER"]),
+                                  ("ser-captured", ["PolySI", "PolySER"]),
+                                  ("ser-captured", ["ELLE_TCC"])):
                 source = ROOT / "benchmarks/experiments" / (sample + ".yaml")
                 config = yaml.safe_load(source.read_text(encoding="utf-8"))
                 config["checkers"] = names

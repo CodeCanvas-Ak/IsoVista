@@ -71,6 +71,30 @@ class CaptureTest {
     }
 
     @Test
+    void writeSkewPlanAndScheduleProduceExpectedRegisterHistory() throws Exception {
+        Path skewPlan = Path.of("examples/plans/write-skew.json");
+        Path skewSchedule = Path.of("examples/plans/write-skew.schedule.json");
+        var pending = TransactionPlan.load(skewPlan, null).newHistory();
+        var cfg = config();
+        cfg.setProperty(Config.WORKLOAD_KEY, "2");
+        cfg.setProperty(Config.DB_ISOLATION, "TRANSACTION_REPEATABLE_READ");
+        var collector = new H2Collector(cfg);
+        try (var capture = new Capture(root, "skew", "write-skew.json",
+                HistoryFingerprint.sha256(skewPlan), cfg, pending, skewSchedule, true)) {
+            collector.setCapture(capture);
+            var item = capture.publish(collector.collect(pending));
+            Path path = root.resolve((String) item.get("history_path"));
+            assertEquals(
+                    "w(1,0,0,0)\nw(2,0,0,0)\nr(1,0,1,1)\nr(2,0,1,1)\nw(1,1,1,1)\n"
+                            + "r(1,0,2,2)\nr(2,0,2,2)\nw(2,1,2,2)\n",
+                    Files.readString(path));
+            assertTrue(JSON.readTree(path.resolveSibling("capture.json").toFile()).get("schedule_complete").asBoolean());
+        } finally {
+            collector.close();
+        }
+    }
+
+    @Test
     void cyclesAreRejectedAndAbortingTheOtherSessionReleasesWaiters() throws Exception {
         var pending = TransactionPlan.load(PLAN, null).newHistory();
         byte[] cyclic = Files.readString(GATES).replace("\"after_op\":1", "\"after_op\":2").getBytes();

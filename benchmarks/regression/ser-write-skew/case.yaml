@@ -1,0 +1,33 @@
+schema_version: 1
+id: ser-write-skew
+kind: regression
+model: kv-rw
+history: history.txt
+source:
+  type: handcrafted
+  reference: examples/plans/write-skew.json
+  description: Two committed transactions read both keys before updating disjoint keys
+anomalies: [write-skew]
+assumptions: [complete-wr, unique-write-value]
+checks:
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [native-monosat]
+  - checker: SMT_SI
+    isolation: POLYSI+_SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [native-monosat]
+  - checker: Viper
+    isolation: VIPER_SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [python3, viper]
+  - checker: PolySER
+    isolation: POLYSI_SERIALIZABLE
+    verdict: reject
+    requires: [native-monosat]
+  - checker: SMT_SER
+    isolation: SERIALIZABLE
+    verdict: reject
+    requires: [native-monosat]
+notes: Disjoint writes are admissible under snapshot isolation but form a G2-item cycle under serializability.

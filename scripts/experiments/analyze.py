@@ -396,7 +396,11 @@ def report(directory, manifest, rows, summary, stages):
             name = case["id"]
             evidence = case.get("capture_error") or f"[Frozen history](../{case['history']})"
             lines.append(f"| [{name}](../captures/{name}/) | {case['db_isolation']} | {case.get('reads', '—')} | {evidence} |")
-        lines += ["", "Read committed permits the controlled change. A rejection under SI alone does not establish a database defect."]
+        note = ("Repeatable read permits write skew and read committed permits non-repeatable reads. "
+                "A rejection under SER alone does not establish a database defect when the database ran below serializable."
+                if spec == "SER" else
+                "Read committed permits the controlled change. A rejection under SI alone does not establish a database defect.")
+        lines += ["", note]
     if len(rows) > len(known):
         lines += ["", "[Observations grouped by actual verdict](observed.csv) are excluded from known-case timing curves."]
     if not known:

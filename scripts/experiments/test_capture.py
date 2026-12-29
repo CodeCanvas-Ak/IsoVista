@@ -75,6 +75,36 @@ class CaptureExperimentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "trace"):
             capture.validate_projection(sessions, events, outcomes, history)
 
+    def test_controlled_write_skew_witness_and_serializable_repeat_read(self):
+        ser_config = load_config(ROOT / "benchmarks/experiments/ser-captured.yaml")
+        self.assertEqual(30, len(schedule(ser_config, ser_config["cases"])))
+        skew = ser_config["cases"][1]
+        sessions = load(ROOT / skew["plan"])["sessions"]
+        history = self.archive / "skew.txt"
+        history.write_text(
+            "w(1,0,0,0)\nw(2,0,0,0)\nr(1,0,1,1)\nr(2,0,1,1)\nw(1,1,1,1)\n"
+            "r(1,0,2,2)\nr(2,0,2,2)\nw(2,1,2,2)\n", encoding="utf-8"
+        )
+        events = [
+            dict(record_type="operation", session_id=1, txn_id=1, op_id=1, type="read", key=1, value=0, rows=1, attempt=0, start_ns=1, end_ns=2),
+            dict(record_type="operation", session_id=1, txn_id=1, op_id=2, type="read", key=2, value=0, rows=1, attempt=0, start_ns=3, end_ns=4),
+            dict(record_type="operation", session_id=2, txn_id=2, op_id=1, type="read", key=1, value=0, rows=1, attempt=0, start_ns=5, end_ns=6),
+            dict(record_type="operation", session_id=2, txn_id=2, op_id=2, type="read", key=2, value=0, rows=1, attempt=0, start_ns=7, end_ns=8),
+            dict(record_type="operation", session_id=1, txn_id=1, op_id=3, type="write", key=1, value=1, rows=1, attempt=0, start_ns=9, end_ns=10),
+            dict(record_type="transaction", txn_id=1, end_ns=11, status="committed", attempt=0),
+            dict(record_type="operation", session_id=2, txn_id=2, op_id=3, type="write", key=2, value=1, rows=1, attempt=0, start_ns=12, end_ns=13),
+            dict(record_type="transaction", txn_id=2, end_ns=14, status="committed", attempt=0),
+        ]
+        outcomes = {"1": "committed", "2": "committed"}
+        capture.validate_projection(sessions, events, outcomes, history)
+        self.assertEqual([0, 0], capture.controlled_reads(events, history, skew["db_isolation"], sessions=sessions))
+        # Out-of-order commit breaks the controlled write-skew interleaving.
+        events[5]["end_ns"] = 13
+        with self.assertRaisesRegex(ValueError, "Write-skew"):
+            capture.controlled_reads(events, history, skew["db_isolation"], sessions=sessions)
+        with self.assertRaisesRegex(ValueError, "Write-skew"):
+            capture.controlled_reads(events, history, "TRANSACTION_SERIALIZATION", sessions=sessions)
+
     def test_unknown_verdicts_are_complete_but_do_not_contribute_to_known_timings(self):
         row = dict(expected="unknown", case="free", checker="PolySI", limits_verified=True,
                    checker_ms=20, wall_ms=30, transactions=2, peak_cgroup_bytes=1024)

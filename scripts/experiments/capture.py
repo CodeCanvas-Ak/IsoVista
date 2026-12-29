@@ -9,11 +9,45 @@ import uuid
 from collections import defaultdict
 
 from analyze import load, sha256, verify_evidence
+from protocol import CAPABILITIES
 
 ISOLATIONS = {
     "TRANSACTION_READ_COMMITTED": (2, [0, 1], "reject"),
     "TRANSACTION_REPEATABLE_READ": (4, [0, 0], "accept"),
+    "TRANSACTION_SERIALIZATION": (8, [0, 0], "accept"),
 }
+
+_REPEAT_READ_SHAPE = [
+    (1, [(1, [("READ", 1, None), ("READ", 1, None)])]),
+    (2, [(2, [("WRITE", 1, 1), ("READ", 1, None)])]),
+]
+_WRITE_SKEW_SHAPE = [
+    (1, [(1, [("READ", 1, None), ("READ", 2, None), ("WRITE", 1, 1)])]),
+    (2, [(2, [("READ", 1, None), ("READ", 2, None), ("WRITE", 2, 1)])]),
+]
+
+
+def witness_kind(sessions):
+    shape = [
+        (s["id"], [(t["id"], [(op["type"], op["key"], op.get("value")) for op in t["operations"]])
+                   for t in s["transactions"]])
+        for s in sessions
+    ]
+    if shape == _REPEAT_READ_SHAPE:
+        return "repeat-read"
+    if shape == _WRITE_SKEW_SHAPE:
+        return "write-skew"
+    return None
+
+
+def controlled_expectation(kind, isolation, spec):
+    if kind == "repeat-read":
+        return ISOLATIONS[isolation][2]
+    if kind == "write-skew":
+        if isolation not in ("TRANSACTION_REPEATABLE_READ", "TRANSACTION_READ_COMMITTED"):
+            raise ValueError(f"Write-skew schedule requires RC or RR isolation, got {isolation}")
+        return "reject" if spec == "SERIALIZABLE" else "accept"
+    raise ValueError("Controlled schedules only support the repeat-read or write-skew plans")
 
 
 def validate(config, root):
@@ -22,6 +56,7 @@ def validate(config, root):
             or source["db_type"] != "POSTGRES-SAVE" or not isinstance(source["connection_ref"], str)
             or not re.fullmatch("[a-z][a-z0-9_]{0,47}", source["connection_ref"])):
         raise ValueError("Capture requires POSTGRES-SAVE and a local connection_ref")
+    spec = CAPABILITIES[config["checkers"][0]]["resolved_isolation"]
     for case in config["cases"]:
         keys = {"id", "plan", "db_isolation", "expected"}
         if (set(case) not in (keys, keys | {"schedule"}) or not isinstance(case["db_isolation"], str)
@@ -30,7 +65,11 @@ def validate(config, root):
         for key in ("plan", "schedule"):
             if key in case and (not isinstance(case[key], str) or not (root / case[key]).is_file()):
                 raise ValueError(f"Missing {key} for {case['id']}")
-        expected = ISOLATIONS[case["db_isolation"]][2] if "schedule" in case else "unknown"
+        if "schedule" in case:
+            kind = witness_kind(load(root / case["plan"])["sessions"])
+            expected = controlled_expectation(kind, case["db_isolation"], spec)
+        else:
+            expected = "unknown"
         if case["expected"] != expected:
             raise ValueError(f"Expected {expected} for {case['id']}")
 
@@ -87,23 +126,42 @@ def execute(image, jar, plan, evidence, db, isolation):
         raise ValueError(f"Collector exited with code {result.returncode}")
 
 
-def controlled_reads(events, history, isolation):
-    """Only the two-transaction repeat-read witness has a known SI expectation."""
-    _, expected, _ = ISOLATIONS[isolation]
+def controlled_reads(events, history, isolation, sessions=None):
+    """Confirm controlled two-transaction repeat-read or write-skew witnesses."""
+    kind = "repeat-read" if sessions is None else witness_kind(sessions)
     ops = [e for e in events if e["record_type"] == "operation"]
     commits = {e["txn_id"]: e for e in events if e["record_type"] == "transaction"
                and e["status"] == "committed"}
     signature = [(e["txn_id"], e["op_id"], e["type"], e["key"], e["value"]) for e in ops]
-    if (set(commits) != {1, 2} or any(e.get("attempt", 0) != 0 for e in events)
-            or signature != [(1, 1, "read", 1, 0), (2, 1, "write", 1, 1),
-                             (2, 2, "read", 1, 1), (1, 2, "read", 1, expected[1])]
-            or not (ops[0]["end_ns"] <= ops[1]["start_ns"] <= ops[1]["end_ns"]
-                    <= ops[2]["start_ns"] <= ops[2]["end_ns"] <= commits[2]["end_ns"]
-                    <= ops[3]["start_ns"] <= ops[3]["end_ns"] <= commits[1]["end_ns"])
-            or history.read_text(encoding="utf-8").splitlines() != [
-                "w(1,0,0,0)", "r(1,0,1,1)", f"r(1,{expected[1]},1,1)", "w(1,1,2,2)", "r(1,1,2,2)"]):
-        raise ValueError("Repeat-read interleaving or observed values not confirmed")
-    return [ops[0]["value"], ops[3]["value"]]
+    if kind == "repeat-read":
+        _, expected, _ = ISOLATIONS[isolation]
+        if (set(commits) != {1, 2} or any(e.get("attempt", 0) != 0 for e in events)
+                or signature != [(1, 1, "read", 1, 0), (2, 1, "write", 1, 1),
+                                 (2, 2, "read", 1, 1), (1, 2, "read", 1, expected[1])]
+                or not (ops[0]["end_ns"] <= ops[1]["start_ns"] <= ops[1]["end_ns"]
+                        <= ops[2]["start_ns"] <= ops[2]["end_ns"] <= commits[2]["end_ns"]
+                        <= ops[3]["start_ns"] <= ops[3]["end_ns"] <= commits[1]["end_ns"])
+                or history.read_text(encoding="utf-8").splitlines() != [
+                    "w(1,0,0,0)", "r(1,0,1,1)", f"r(1,{expected[1]},1,1)", "w(1,1,2,2)", "r(1,1,2,2)"]):
+            raise ValueError("Repeat-read interleaving or observed values not confirmed")
+        return [ops[0]["value"], ops[3]["value"]]
+    if kind == "write-skew":
+        if (isolation not in ("TRANSACTION_REPEATABLE_READ", "TRANSACTION_READ_COMMITTED")
+                or set(commits) != {1, 2} or any(e.get("attempt", 0) != 0 for e in events)
+                or signature != [(1, 1, "read", 1, 0), (1, 2, "read", 2, 0),
+                                 (2, 1, "read", 1, 0), (2, 2, "read", 2, 0),
+                                 (1, 3, "write", 1, 1), (2, 3, "write", 2, 1)]
+                or not (ops[0]["end_ns"] <= ops[1]["start_ns"] <= ops[1]["end_ns"]
+                        <= ops[2]["start_ns"] <= ops[2]["end_ns"] <= ops[3]["start_ns"]
+                        <= ops[3]["end_ns"] <= ops[4]["start_ns"] <= ops[4]["end_ns"]
+                        <= commits[1]["end_ns"] <= ops[5]["start_ns"] <= ops[5]["end_ns"]
+                        <= commits[2]["end_ns"])
+                or history.read_text(encoding="utf-8").splitlines() != [
+                    "w(1,0,0,0)", "w(2,0,0,0)", "r(1,0,1,1)", "r(2,0,1,1)", "w(1,1,1,1)",
+                    "r(1,0,2,2)", "r(2,0,2,2)", "w(2,1,2,2)"]):
+            raise ValueError("Write-skew interleaving or observed values not confirmed")
+        return [ops[0]["value"], ops[1]["value"]]
+    raise ValueError("Unsupported controlled witness plan")
 
 
 def validate_projection(sessions, events, outcomes, history):
@@ -167,7 +225,7 @@ def inspect_capture(source, plan, evidence):
         if (not summary["schedule_complete"] or summary["schedule_sha256"] != sha256(plan / "schedule.json")
                 or summary["schedule_sha256"] != sha256(evidence / "schedule.json")):
             raise ValueError("Schedule not confirmed")
-        result["reads"] = controlled_reads(events, history, isolation)
+        result["reads"] = controlled_reads(events, history, isolation, sessions=sessions)
     return result
 
 

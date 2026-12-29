@@ -44,8 +44,8 @@ def check_group(checkers, *, capture=False):
     levels = {CAPABILITIES[name]["resolved_isolation"] for name in checkers}
     if len(levels) != 1:
         raise ValueError("All checkers must verify the same isolation level")
-    if capture and levels != {"SNAPSHOT_ISOLATION"}:
-        raise ValueError("Capture cases currently require snapshot isolation checkers")
+    if capture and not levels <= {"SNAPSHOT_ISOLATION", "SERIALIZABLE"}:
+        raise ValueError("Capture cases require snapshot isolation or serializability checkers")
 
 
 def viper_hash_seed(config):

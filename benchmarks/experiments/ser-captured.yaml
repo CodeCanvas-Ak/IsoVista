@@ -1,0 +1,35 @@
+schema_version: 2
+image: isovista:ser
+capture:
+  db_type: POSTGRES-SAVE
+  connection_ref: pg_test
+budget:
+  timeout_ms: 240000
+  memory_mib: 2048
+  cpus: 1
+repeats: 3
+checkers: [PolySER, SMT_SER]
+cases:
+  - id: repeat-ser
+    plan: examples/plans/repeat-read.json
+    schedule: examples/plans/repeat-read.schedule.json
+    db_isolation: TRANSACTION_SERIALIZATION
+    expected: accept
+  - id: skew-rr
+    plan: examples/plans/write-skew.json
+    schedule: examples/plans/write-skew.schedule.json
+    db_isolation: TRANSACTION_REPEATABLE_READ
+    expected: reject
+  - id: repeat-rc
+    plan: examples/plans/repeat-read.json
+    schedule: examples/plans/repeat-read.schedule.json
+    db_isolation: TRANSACTION_READ_COMMITTED
+    expected: reject
+  - id: free-ser
+    plan: examples/plans/two-sessions.json
+    db_isolation: TRANSACTION_SERIALIZATION
+    expected: unknown
+  - id: free-rr
+    plan: examples/plans/two-sessions.json
+    db_isolation: TRANSACTION_REPEATABLE_READ
+    expected: unknown
