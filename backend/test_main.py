@@ -6,6 +6,7 @@ import json
 import os
 import queue
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -282,6 +283,114 @@ class BackendMainTest(unittest.TestCase):
             self.assertEqual("Stopped", run_store.get(1).status)
             process.terminate.assert_called_once_with()
             self.assertEqual({}, self.main.active_runs)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object integration")
+    def test_stop_route_kills_descendant_when_taskkill_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result_path = root / "result"
+            run_store = self.main.RunStore(str(result_path))
+            with mock.patch.object(self.main, "result_path", str(result_path)), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                    mock.patch.object(self.main, "run_store", run_store), \
+                    mock.patch.object(self.main, "active_runs", {}):
+                run = self.main.new_run("db.type=MYSQL\ndb.isolation=SER\nchecker.isolation=[]\nworkload.history=1\n")
+                self.main.register_run(run)
+                sp = self.main.subprocess
+                popen = sp.Popen
+                # Wait for job attachment before spawning the descendant. Both processes
+                # also have finite lifetimes if setup fails.
+                program = """
+import pathlib, subprocess, sys, time
+for _ in range(200):
+    if pathlib.Path('go').exists():
+        break
+    time.sleep(.05)
+else:
+    sys.exit(2)
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+pathlib.Path('child').write_text(str(child.pid))
+child.wait()
+"""
+
+                def launch(args, **kwargs):
+                    return popen([sys.executable, "-c", program], creationflags=sp.CREATE_NO_WINDOW, **kwargs)
+
+                async def request_stop():
+                    messages = []
+
+                    async def send(message):
+                        messages.append(message)
+
+                    async def receive():
+                        return {"type": "http.request", "body": b""}
+
+                    await self.main.app({"type": "http", "method": "PUT", "path": "/stop",
+                                         "headers": [], "query_string": f"run={run.run_uid}".encode()},
+                                        receive, send)
+                    return messages[0]["status"]
+
+                with mock.patch.object(sp, "Popen", side_effect=launch), \
+                        mock.patch.object(sp, "run", side_effect=OSError("taskkill unavailable")) as kill, \
+                        mock.patch.object(self.main, "resolve_jar_path", return_value="test.jar"):
+                    worker = threading.Thread(target=self.main.execute_run, args=(run,))
+                    worker.start()
+                    work = Path(run.work_dir)
+                    deadline = time.monotonic() + 8
+                    while run.job is None and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertIsNotNone(run.job)
+                    (work / "go").touch()
+                    child = work / "child"
+                    while (not child.exists() or not child.stat().st_size) and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    import _winapi
+                    handle = _winapi.OpenProcess(0x00100000, False, int(child.read_text()))  # SYNCHRONIZE
+                    try:
+                        self.assertEqual(200, asyncio.run(request_stop()))
+                        self.assertEqual(409, asyncio.run(request_stop()))
+                        self.assertEqual(0, _winapi.WaitForSingleObject(handle, 3000))
+                    finally:
+                        _winapi.CloseHandle(handle)
+                    worker.join(5)
+                    self.assertFalse(worker.is_alive())
+                    kill.assert_called_once()
+                    self.assertEqual("Stopped", run_store.get(run.run_uid).status)
+                    self.assertFalse(work.exists())
+
+    def test_stop_during_worker_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result_path = root / "result"
+            run_store = self.main.RunStore(str(result_path))
+            with mock.patch.object(self.main, "result_path", str(result_path)), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                    mock.patch.object(self.main, "run_store", run_store), \
+                    mock.patch.object(self.main, "active_runs", {}):
+                run = self.main.new_run("db.type=MYSQL\ndb.isolation=SER\nchecker.isolation=[]\nworkload.history=1\n")
+                self.main.register_run(run)
+                original = self.main.apply_run_paths
+                responses = []
+
+                def stop_while_preparing(*args):
+                    responses.append(asyncio.run(self.main.stop_run(run.run_uid)))
+                    responses.append(asyncio.run(self.main.stop_run(run.run_uid)))
+                    return original(*args)
+
+                with mock.patch.object(self.main, "apply_run_paths", side_effect=stop_while_preparing), \
+                        mock.patch.object(self.main, "record_failed_run", wraps=self.main.record_failed_run) as archive, \
+                        mock.patch.object(self.main.subprocess, "Popen") as launch:
+                    self.main.execute_run(run)
+                self.assertEqual("Stop requested", responses[0]["message"])
+                self.assertEqual(409, responses[1].status_code)
+                launch.assert_not_called()
+                archive.assert_called_once()
+                self.assertTrue(run.done_event.is_set())
+                self.assertFalse(Path(run.work_dir).exists())
+                self.assertEqual("Stopped", run_store.get(run.run_uid).status)
+                self.assertEqual({}, self.main.active_runs)
 
     def test_pending_stop_writes_stopped_manifest_and_skips_worker_rerun(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -105,6 +105,7 @@ class ActiveRun:
     started_order: int = 0
     started_at: float = 0
     ended_at: float = 0
+    worker_claimed: bool = False
     stop_requested: bool = False
     finalizing: bool = False
     process: Optional[subprocess.Popen] = None
@@ -528,9 +529,9 @@ def execute_run(run):
     result_dir = Path(run.result_dir)
     source_input = run.history_input
     with run_lock:
-        if run.archive_completed or run.finalizing:
-            run.done_event.set()
+        if run.archive_completed or run.finalizing or run.worker_claimed:
             return
+        run.worker_claimed = True
     try:
         if run.stop_requested:
             raise RuntimeError("Run cancelled before launch")
@@ -579,11 +580,11 @@ def execute_run(run):
                 raise RuntimeError(f"Run stopped ({exit_error})")
             raise
     except Exception as error:
-        status = "Stopped" if run.stop_requested else "Failed"
-        print(f"Run {status.lower()}: {error}")
         with run_lock:
             run.finalizing = True
+            status = "Stopped" if run.stop_requested else "Failed"
             run.error = str(error)
+        print(f"Run {status.lower()}: {error}")
         for attempt in range(2):
             try:
                 record_failed_run(run, error, status)
@@ -654,16 +655,17 @@ async def stop_run(run: Optional[str] = None):
         target.status = "Stopping"
         process = target.process
         job = target.job
+        # A worker may already be preparing files or attaching a job before publishing its PID.
+        if process is None and target.worker_claimed:
+            return {"message": "Stop requested", "run_uid": target.run_uid}
+        if process is None:
+            target.finalizing = True
 
     if process is not None:
         await run_in_threadpool(terminate_run, process, job)
         if isinstance(getattr(process, "pid", None), int):
             await run_in_threadpool(target.done_event.wait, 30)
     else:
-        with run_lock:
-            if target.archive_completed:
-                return {"message": "Stop requested", "run_uid": target.run_uid}
-            target.finalizing = True
         error = "Run cancelled before launch"
         try:
             await run_in_threadpool(record_failed_run, target, error, "Stopped")
