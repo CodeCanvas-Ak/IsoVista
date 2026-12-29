@@ -17,17 +17,67 @@ FEATURES = ("initial_read", "own_write_read", "same_session_read", "other_sessio
             "stable_reread", "changed_reread", "multi_session_write", "retry", "final_abort")
 
 
+def attempt_sites(trace):
+    """Attach outstanding requests and reciprocal write evidence to attempt ends."""
+    writes = defaultdict(dict)
+    owners = {}
+    rolled_back = {}
+    requests = {}
+    for line, event in enumerate(trace, 1):
+        kind = event["record_type"]
+        if kind == "session":
+            continue
+        tid = event["txn_id"]
+        if kind == "operation":
+            requests.pop(tid, None)
+            if event["type"] == "write":
+                key = event["key"]
+                writes[tid].setdefault(key, (line, event["end_ns"]))
+                owners[key] = tid
+        elif kind == "commit_request":
+            requests[tid] = dict(line=line, stage="commit")
+        elif kind == "request":
+            key = event["key"]
+            site = dict(line=line, stage=event["type"], start_ns=event["start_ns"], key=key, op_id=event["op_id"])
+            requests[tid] = site
+            other = owners.get(key)
+            peer = requests.get(other)
+            if (event["type"] != "write" or other == tid or not peer
+                    or peer["stage"] != "write" or peer["key"] == key
+                    or peer["key"] not in writes[tid]):
+                continue
+            # Both earlier writes must precede the opposing requests. Trace order
+            # alone can be misleading when sessions wait to append their events.
+            own_line, own_end = writes[tid][peer["key"]]
+            peer_line, peer_end = writes[other][key]
+            if max(own_end, peer_end) >= min(event["start_ns"], peer["start_ns"]):
+                continue
+            site["write_line"], peer["write_line"] = own_line, peer_line
+            for source, target, owner, prior in ((site, peer, other, peer_line),
+                                                  (peer, site, tid, own_line)):
+                source["opposing_request"] = dict(txn_id=owner, key=target["key"],
+                                                  line=target["line"], write_line=prior)
+        elif kind == "rollback":
+            rolled_back[tid] = requests.pop(tid, None)
+        elif kind == "transaction":
+            for key in writes.pop(tid, {}):
+                if owners.get(key) == tid:
+                    del owners[key]
+            site = rolled_back.pop(tid, None) or requests.pop(tid, None)
+            if site:
+                site.pop("start_ns", None)
+            yield event, site
+
+
 def abort_evidence(trace):
     """Attribute each retry to its preceding aborted attempt in a verified trace."""
     pending = {}
-    for event in trace:
-        if event["record_type"] != "transaction":
-            continue
+    for event, site in attempt_sites(trace):
         tid = event["txn_id"]
         if tid in pending:
             yield dict(pending.pop(tid), outcome="retry")
         if event["status"] == "aborted":
-            pending[tid] = dict(txn_id=tid, attempt=event["attempt"],
+            pending[tid] = dict(txn_id=tid, attempt=event["attempt"], outstanding=site,
                                 sql_state=event.get("sql_state") or "unknown")
     for row in pending.values():
         yield dict(row, outcome="final_abort")

@@ -180,6 +180,8 @@ Before counting retries, delivery verification walks each session in plan order.
 
 Each isolation group reports aborted attempts in `by_sql_state`, split between retries and final aborts. The code belongs to the failed attempt that preceded the retry. PostgreSQL reports serialization failures as 40001 and deadlocks as 40P01. Missing codes appear as unknown. Look up the transaction ID and zero-based attempt in each observation's aborts list. Unlike coverage hits, these totals count individual failures, so one capture can contribute multiple times.
 
+Each abort's `outstanding` field identifies a request without a completed operation at rollback, or a commit request. It is null if neither was outstanding. Line numbers start at one in the capture's trace.jsonl. For two outstanding writes on different keys, `opposing_request` links the peer when each transaction had already written the key requested by the other. Both `write_line` fields identify first completed writes before both requests. These are client observations. They cannot establish server lock ownership or exclude other deadlock participants.
+
 For complete version 2 PostgreSQL archives, count captures that exhibit each behaviour. A checker repeat never adds a capture. The report rejects duplicate trace hashes and uses the delivery checks above. It pools observations by isolation and retains archive paths, versions and hashes for review. Supply comparable environments when interpreting differences.
 
 ```sh

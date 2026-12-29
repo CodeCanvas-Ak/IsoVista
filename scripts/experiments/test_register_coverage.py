@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from register_coverage import opposing_writes, FEATURES, count_events, evaluate, generated_candidates, predict_features, propose, summarize
+from register_coverage import (FEATURES, abort_evidence, count_events, evaluate, generated_candidates,
+                               opposing_writes, predict_features, propose, summarize)
 from reduce import TextHistory
 
 
@@ -23,6 +24,35 @@ class CoverageTest(unittest.TestCase):
         for key in ("own_write_read", "same_session_read", "other_session_read",
                     "stable_reread", "changed_reread", "multi_session_write"):
             self.assertEqual(1, counts[key])
+
+    def test_opposing_requests_are_scoped_to_live_attempts(self):
+        trace = [
+            dict(record_type="operation", txn_id=1, type="write", key=8, end_ns=1),
+            dict(record_type="operation", txn_id=2, type="write", key=9, end_ns=2),
+            dict(record_type="request", txn_id=1, type="write", key=9, op_id=2, start_ns=3),
+            dict(record_type="request", txn_id=2, type="write", key=8, op_id=2, start_ns=4),
+            dict(record_type="rollback", txn_id=1),
+            dict(record_type="transaction", txn_id=1, status="aborted", attempt=0),
+            dict(record_type="operation", txn_id=2, type="write", key=8, end_ns=5),
+            dict(record_type="commit_request", txn_id=2),
+            dict(record_type="rollback", txn_id=2),
+            dict(record_type="transaction", txn_id=2, status="aborted", attempt=0),
+        ]
+        first, second = abort_evidence(trace)
+        self.assertEqual({"line": 3, "stage": "write", "key": 9, "op_id": 2, "write_line": 1,
+                          "opposing_request": {"txn_id": 2, "key": 8, "line": 4, "write_line": 2}},
+                         first["outstanding"])
+        self.assertEqual({"line": 8, "stage": "commit"}, second["outstanding"])
+        for index, replacement in [(1, {"end_ns": 3}), (2, {"type": "read"}), (3, {"key": 7})]:
+            altered = trace.copy()
+            altered[index] = dict(altered[index], **replacement)
+            self.assertNotIn("opposing_request", next(abort_evidence(altered))["outstanding"])
+        repeated = trace[:3] + [dict(trace[1], end_ns=4)] + trace[3:]
+        site = next(abort_evidence(repeated))["outstanding"]
+        self.assertEqual(2, site["opposing_request"]["write_line"])
+        sequential = trace[:3] + trace[4:6] + trace[3:4] + trace[8:]
+        for row in abort_evidence(sequential):
+            self.assertNotIn("opposing_request", row["outstanding"])
 
     def test_sql_states_are_from_the_failed_attempt(self):
         trace = [dict(record_type="transaction", txn_id=tid, attempt=i, status=status, sql_state=state)
