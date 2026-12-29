@@ -52,7 +52,7 @@
 | --- | --- |
 | `GET /checkers`、`GET /packaged_histories` | `GET /checkers` 从共用的 `isovista-checkers.json` 返回支持 `text`/`elle` 的检查器目录与格式限制；`GET /packaged_histories` 列出 `examples/histories/` 与 `benchmarks/regression/` 内置历史。Vue 配置页动态加载目录并支持选择内置样例、超时与种子 |
 | `POST /upload/`、`POST /run` | multipart 上传返回 `upload_id`，提交时将字节复制进 `workspaces/run_<uid>/`。也支持内置仓库样例和回归历史（`history_path`）。归档写入 `result/run_<uid>/` |
-| `GET /run/{run_id}` | 列表与详情透传 `checker_results` 和归档反例索引 `bugs`（`bug_uid`、`checker`、`isolation`）。Vue 以 `run_uid` 定位详情、日志、停止和下载，在运行详情页可直接跳转到对应 `bug_uid` 的反例图。旧档仍可用数字 ID。实时端点支持 `?run=<uid>` |
+| `GET /run/{run_id}` | 列表与详情透传 `checker_results` 和归档反例索引 `bugs`（`bug_uid`、`checker`、`isolation`）。Vue 以 `run_uid` 定位详情、日志、停止和下载，运行详情页可展开各检查器归档的非空 `assumptions`，也可直接跳转到对应 `bug_uid` 的反例图。旧档仍可用数字 ID。实时端点支持 `?run=<uid>` |
 | `PUT /stop?run=<uid>` | 可停止排队或执行中的任务。Linux 终止进程组，Windows 挂接 Job Object 后先通过专用标准输入管道通知 Java 退出，最多等 3 秒让 JDBC 退出钩子运行。仍在运行则用 `taskkill /T /F`，Job Object 兜底清理子孙进程。挂接失败时直接走强制停止。锁内仅标记状态，终止与归档收尾在线程池完成且不阻塞事件循环，返回前归档 `metadata.json` 与 `run.json` 已一致落盘。主动停止归档为 `Stopped`，准备或执行异常为 `Failed`。Java 已完整产出合法 `Finished` 归档时不被迟到停止覆盖 |
 | `GET /view/{bug_id}` | 版本 1 返回 `name`、`nodes`、`edges`、`warnings` 和 `context`，可附 `message` 与 `counterexample`。`in_cycle` 为布尔值，`style` 默认 `solid`，平行边各有 ID，`relate_to` 指向边 ID |
 | 图预览和下载 | 聚焦标记环，可展开推导、切完整图、导出 PNG/TikZ。超过 100 个节点或 250 条边时使用网格。解析失败、DOT 超过 4 MiB 或仅有 SVG 时给出说明。`GET /download_dot/{bug_id}` 下载归档原字节 |

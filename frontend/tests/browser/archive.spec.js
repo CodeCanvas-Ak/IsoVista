@@ -62,7 +62,11 @@ test('archived checker results and counterexample graph render in one session', 
       run_uid: runUid,
       status: 'Finished',
       bug_count: 1,
-      checker_results: [{checker: 'PolySI', isolation, status: 'reject', duration_ms: 14, counterexample_ref: 'conflict.dot'}],
+      checker_results: [
+        {checker: 'PolySI', isolation, status: 'reject', duration_ms: 14, counterexample_ref: 'conflict.dot'},
+        {checker: 'BalanceSnapshot', isolation: 'BALANCE_SNAPSHOT_ISOLATION', status: 'accept', duration_ms: 3,
+          assumptions: ['Fixed named accounts, Balance reads around one committed Amalgamate']},
+      ],
       bugs: [{bug_uid: bugUid, checker: 'PolySI', isolation}],
     },
     [`/runtime_info/${runUid}`]: {x_axis: [100, 200], cpu: [5, 10], memory: [1048576, 2097152]},
@@ -102,6 +106,13 @@ test('archived checker results and counterexample graph render in one session', 
   await expect(page.getByRole('heading', {name: 'Checker results'})).toBeVisible()
   await expect(page.getByText('Violations found', {exact: true})).toBeVisible()
   await expect(page.getByRole('row').filter({hasText: 'PolySI'})).toContainText('reject')
+  const assumptions = page.getByText('Checker assumptions', {exact: true})
+  await expect(assumptions).toHaveCount(1)
+  const condition = page.getByRole('row').filter({hasText: 'BalanceSnapshot'}).getByRole('listitem')
+  await expect(condition).toBeHidden()
+  await assumptions.click()
+  await expect(condition).toBeVisible()
+  await expect(condition).toHaveText('Fixed named accounts, Balance reads around one committed Amalgamate')
   for (const chart of ['runtime-cpu', 'runtime-memory', 'profile-time', 'profile-memory', 'profile-stages']) {
     await expectPainted(page.locator(`#${chart} canvas`).first())
   }

@@ -92,9 +92,15 @@ onUnmounted(() => {
           <el-table-column prop="isolation" label="Isolation" />
           <el-table-column prop="status" label="Status" width="140" />
           <el-table-column prop="duration_ms" label="Duration (ms)" width="150" />
-          <el-table-column label="Details">
+          <el-table-column label="Details" min-width="210">
             <template #default="{ row, $index }">
               <span>{{ checkerDetails(row) }}</span>
+              <details v-if="Array.isArray(row.assumptions) && row.assumptions.length">
+                <summary>Checker assumptions</summary>
+                <ul>
+                  <li v-for="(assumption, index) in row.assumptions" :key="index">{{ assumption }}</li>
+                </ul>
+              </details>
               <el-button
                   v-if="bugUidForRow(row, $index)"
                   link
@@ -132,6 +138,17 @@ onUnmounted(() => {
 <style scoped>
 .checker-results {
   flex: none;
+}
+
+summary {
+  cursor: pointer;
+  color: var(--el-color-primary);
+}
+
+details ul {
+  margin: 4px 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
 }
 
 .runtime-info-container,
