@@ -194,6 +194,21 @@ python scripts/experiments/register_coverage.py result/si-captured result/sweep/
 
 Evaluation recomputes the selection from the same baseline paths and checks the configuration, plan hashes and trace freshness. It reports observed gains, missed predictions and remaining gaps. Include the probe archive in the next baseline. The selector stops when no new eligible plan has evidence for a remaining gap. It does not synthesize operations or guarantee that a prior interleaving will recur.
 
+### Select new plans for coverage gaps
+
+When another isolation has no useful example, generate a batch offline and pass the same directory to preparation and evaluation. Run the capture command with the disposable PostgreSQL environment above. Keep the baseline, manifest and generated plans unchanged.
+
+```sh
+java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --save-plans result/pool examples/plans/coverage.properties
+python scripts/experiments/register_coverage.py result/si-captured --target TRANSACTION_READ_COMMITTED --candidates result/pool --prepare result/selection
+python scripts/experiments/run.py result/selection/experiment.yaml --output result/selected-probe
+python scripts/experiments/register_coverage.py result/si-captured --target TRANSACTION_READ_COMMITTED --candidates result/pool --evaluate result/selected-probe
+```
+
+The example generates 32 general register plans with seed 43. The selector checks file digests and generation metadata, skips plans already run freely at the target isolation and greedily covers remaining gaps. Ties follow manifest order. With `--candidates`, the pool replaces the cross-isolation candidate list. The ordinary Java loader still validates plans at execution.
+
+Predictions assume commits. A read following a local write can see that write. Initial reads, same-session reads and stable rereads otherwise require no competing writer for that key. A write resets the reread sequence. Shared writes are candidates for multi-session write coverage. The selector makes no predictions for cross-session reads, changed rereads, retries or final aborts. Evaluation counts all actual gains, including unpredicted ones. Add the probe to the next baseline. When no plan covers another gap, preparation stops without creating an experiment.
+
 ## Locate changed reads
 
 Compare repeated **database executions** in one version 2 archive. Use a sweep with at least two executions per plan. For comparisons across archives, the [reproduction report](run-history-reduction.md#compare-marked-cycles) includes the same `read_changes` entries.

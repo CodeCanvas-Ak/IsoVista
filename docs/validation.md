@@ -26,6 +26,7 @@
 
 - [交付复核](guides/run-si-experiment.md#verify-replay-and-recapture)在同一镜像中使用 `a9b355f` 的 JAR 和后端。PostgreSQL 16.16 的四组计划分别采集、离线重放和新库重采，三份归档共 36 项判定一致。受控双读 RR 得到 (0,0)，RC 得到 (0,1)。改动轨迹、输入或移走测量记录均被拒绝。
 - [反例候选](guides/run-history-reduction.md#compare-marked-cycles)中，7 份 PolySI DOT 归为 3 组。另建三个 PostgreSQL 16.16 实例，每组计划重采三次，36 项判定与基线一致，受控 RC 双读的 WR/RW 环匹配 3/3。重复轨迹、离线重放和被改写的 `bug_hist.txt` 均被拒绝。分组不能证明根因相同。
+- 2026-12-30 [按覆盖缺口选计划](guides/run-si-experiment.md#select-new-plans-for-coverage-gaps)。以 M3 四次采集为基线，从种子 43 的 32 份计划中选出第 8 份。在 PostgreSQL 16.16、pgJDBC 42.7.2 的 RC 下实测新增同会话跨事务读和稳定重读各 1 次，覆盖由 5/9 增至 7/9。PolySI、SMT_SI、Viper 各 3 次均接受。余下重试、最终中止不作静态预测，未生成下一轮。
 - [行为覆盖](guides/run-si-experiment.md#register-behaviour-coverage)统计 24 份采集的九类行为，RR 覆盖七类，RC 覆盖五类。[读值差异定位](guides/run-si-experiment.md#locate-changed-reads)在选中 RC 计划的四次采集中找到一处变化。客户端区间不能确定服务端快照时刻。
 - 2026-12-30 在 Windows 上用下述三库各跑 3 种模式。正常停止与模拟 Job Object 挂接失败均清除私有表。关闭控制管道后强杀，三库都保留了锁定的私有表，`metadata.json` 和 `run.json` 均标明待核查的准确表名。9 组均关闭会话、保留无关表、拒绝重复停止，并能在同库完成下一次采集。硬中断残留仅随临时容器销毁，未在生产库自动删表。
 - [Windows 停止探针](../scripts/standalone/README.md#stop-a-running-jdbc-workload)在 PostgreSQL 16、MySQL 9.3、MariaDB 11.4 持锁期间发起停止，核对会话关闭、私有表移除、无关表保留和后续采集。MariaDB 曾出现退出钩子和主线程同时使用 DDL 连接，`a9b355f` 调整了关闭顺序。

@@ -1,6 +1,8 @@
 """Measure observable register behaviours in verified PostgreSQL archives."""
 import argparse
+import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -60,7 +62,9 @@ def select(rows, goals, *, distinct_plans=False):
         added = gain(best)
         if not added:
             break
-        examples.append(dict(archive=best["archive"], case=best["case"], plan=best["plan"], adds=sorted(added)))
+        source = ({"candidate": best["candidate"]} if "candidate" in best
+                  else {"archive": best["archive"], "case": best["case"]})
+        examples.append(dict(source, plan=best["plan"], adds=sorted(added)))
         remaining -= added
         if distinct_plans:
             rows = [row for row in rows if row["plan"] != best["plan"]]
@@ -94,13 +98,80 @@ def report(paths):
     return {isolation: summarize(rows) for isolation, rows in groups.items()}
 
 
-def propose(results, target):
+def predict_features(sessions):
+    """Structural opportunities only, assuming commits. Do not predict a race or retry."""
+    writers = defaultdict(set)
+    for session in sessions:
+        for txn in session["transactions"]:
+            for op in txn["operations"]:
+                if op["type"] == "WRITE":
+                    writers[op["key"]].add(session["id"])
+                elif op["type"] != "READ":
+                    raise ValueError("Expected register reads and writes")
+    features = set()
+    if any(len(ids) > 1 for ids in writers.values()):
+        features.add("multi_session_write")
+    for session in sessions:
+        prior = set()
+        for txn in session["transactions"]:
+            local, read = set(), set()
+            for op in txn["operations"]:
+                key = op["key"]
+                if op["type"] == "WRITE":
+                    local.add(key)
+                    read.discard(key)
+                    continue
+                if key in local:
+                    features.add("own_write_read")
+                elif writers[key] - {session["id"]}:
+                    continue  # another writer can change the source
+                elif key in prior:
+                    features.add("same_session_read")
+                else:
+                    features.add("initial_read")
+                if key in read:
+                    features.add("stable_reread")
+                read.add(key)
+            prior.update(local)
+    return features
+
+
+def generated_candidates(directory, seen):
+    """Read a Java --save-plans batch in manifest order, checking each exact input."""
+    for line in (directory / "manifest.jsonl").read_text(encoding="utf-8").splitlines():
+        entry = json.loads(line)
+        name = entry["file"]
+        if not re.fullmatch(r"point-[1-9][0-9]*-history-[1-9][0-9]*\.json", name):
+            raise ValueError("Invalid generated plan filename")
+        path = directory / name
+        if path.is_symlink():
+            raise ValueError("Expected a regular generated plan file")
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != entry["plan_sha256"]:
+            raise ValueError(f"Candidate digest mismatch: {name}")
+        plan = json.loads(data)
+        if (plan.get("version") != 1 or plan.get("template") != "rw-register/v1"
+                or plan.get("generator") != "general/v1" or plan.get("waits") != []
+                or plan["instanceId"] != entry["instance_id"] or plan["historyIndex"] != entry["history_index"]
+                or plan["parameters"]["seed"] != entry["seed"]):
+            raise ValueError(f"Expected a matching general register plan: {name}")
+        if digest not in seen:
+            features = predict_features(plan["sessions"])
+            yield dict(candidate=path.as_posix(), plan=digest,
+                       events={key: int(key in features) for key in FEATURES})
+
+
+def propose(results, target, pool=None):
     if target not in results:
         raise ValueError("Missing target baseline")
     baseline = results[target]
     seen = {row["plan"] for row in baseline["observations"] if not row["scheduled"]}
-    candidates = [row for level, group in results.items() if level != target
-                  for row in group["observations"] if not row["scheduled"] and row["plan"] not in seen]
+    if pool is None:
+        candidates = [row for level, group in results.items() if level != target
+                      for row in group["observations"] if not row["scheduled"] and row["plan"] not in seen]
+    else:
+        candidates = list(generated_candidates(pool, seen))
     picks = select(candidates, baseline["missing"], distinct_plans=True)
     if not picks:
         raise ValueError("No untried free-running plan covers a gap")
@@ -108,14 +179,15 @@ def propose(results, target):
     manifest, config, _, _ = inspect(template, 2)
     config.update(image=manifest["image_id"], cases=[])
     for index, pick in enumerate(picks, 1):
-        path = Path(pick["archive"]) / "plans" / pick["case"] / "plan.json"
+        path = (Path(pick["candidate"]) if pool is not None else
+                Path(pick["archive"]) / "plans" / pick["case"] / "plan.json")
         config["cases"].append(dict(id=f"probe-{index}", plan=path.as_posix(),
                                     expected="unknown", db_isolation=target))
     return config, dict(template=str(template), target=target, missing=baseline["missing"], picks=picks)
 
 
-def evaluate(results, target, output):
-    config, selection = propose(results, target)
+def evaluate(results, target, output, pool=None):
+    config, selection = propose(results, target, pool)
     if yaml.safe_load((output / "experiment.yaml").read_text(encoding="utf-8")) != config:
         raise ValueError("Different probe configuration")
     observations = report([output])[target]["observations"]
@@ -137,19 +209,25 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path, nargs="+")
     parser.add_argument("--target", choices=ISOLATIONS)
+    parser.add_argument("--candidates", type=Path, help="select from a general --save-plans directory")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--prepare", type=Path)
     action.add_argument("--evaluate", type=Path)
     args = parser.parse_args()
     if bool(args.target) != bool(args.prepare or args.evaluate):
         parser.error("Pair --target with --prepare or --evaluate")
+    if args.candidates and not args.target:
+        parser.error("--candidates requires --target and --prepare or --evaluate")
     results = report(args.archives)
     if args.prepare:
-        config, selection = propose(results, args.target)
+        try:
+            config, selection = propose(results, args.target, args.candidates)
+        except ValueError as error:
+            parser.error(str(error))
         args.prepare.mkdir(parents=True, exist_ok=False)
         (args.prepare / "experiment.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
         (args.prepare / "selection.json").write_text(json.dumps(selection, indent=2), encoding="utf-8")
     elif args.evaluate:
-        print(json.dumps(evaluate(results, args.target, args.evaluate), indent=2))
+        print(json.dumps(evaluate(results, args.target, args.evaluate, args.candidates), indent=2))
     else:
         print(json.dumps(results, indent=2))

@@ -1,9 +1,11 @@
+import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from register_coverage import FEATURES, count_events, evaluate, propose, summarize
+from register_coverage import FEATURES, count_events, evaluate, generated_candidates, predict_features, propose, summarize
 from reduce import TextHistory
 
 
@@ -46,6 +48,39 @@ class CoverageTest(unittest.TestCase):
         results["rc"] = summarize([row("a"), row("c")])
         with self.assertRaisesRegex(ValueError, "No untried"):
             propose(results, "rc")
+
+    def test_prediction_respects_transaction_boundaries_and_competing_writers(self):
+        read, write = dict(type="READ", key=1), dict(type="WRITE", key=1)
+        first = dict(id=1, transactions=[dict(operations=[read, write, read]), dict(operations=[read])])
+        self.assertEqual({"initial_read", "own_write_read", "same_session_read"}, predict_features([first]))
+        second = dict(id=2, transactions=[dict(operations=[write])])
+        self.assertEqual({"multi_session_write", "own_write_read"}, predict_features([first, second]))
+        first["transactions"][0]["operations"].append(read)
+        self.assertIn("stable_reread", predict_features([first, second]))
+
+    @patch("register_coverage.inspect", return_value=({"image_id": "fixed"}, {}, {}, {}))
+    def test_generated_pool_checks_identity_excludes_seen_and_stops_at_race_only_gaps(self, _):
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = Path(tmp)
+            plan = pool / "point-1-history-1.json"
+            plan.write_bytes(Path("examples/plans/repeat-read.json").read_bytes())
+            doc = json.loads(plan.read_bytes())
+            digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+            entry = dict(file=plan.name, plan_sha256=digest, history_index=doc["historyIndex"],
+                         instance_id=doc["instanceId"], seed=doc["parameters"]["seed"])
+            manifest = pool / "manifest.jsonl"
+            manifest.write_text(json.dumps(entry))
+            config, selection = propose({"rr": summarize([row("old")])}, "rr", pool)
+            self.assertEqual(plan.as_posix(), config["cases"][0]["plan"])
+            self.assertEqual(["own_write_read"], selection["picks"][0]["adds"])
+            self.assertEqual([], list(generated_candidates(pool, {digest})))
+            with self.assertRaisesRegex(ValueError, "No untried"):
+                propose({"rr": summarize([row("old", "own_write_read")])}, "rr", pool)
+            for patch_fields, message in [({"seed": 999}, "matching"), ({"file": "../x"}, "filename"),
+                                          ({"plan_sha256": "0" * 64}, "digest")]:
+                manifest.write_text(json.dumps({**entry, **patch_fields}))
+                with self.assertRaisesRegex(ValueError, message):
+                    list(generated_candidates(pool, set()))
 
     def test_gain_requires_fresh_trace_and_matching_plan(self):
         results = {"rc": summarize([row("a")])}
