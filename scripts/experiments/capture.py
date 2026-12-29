@@ -203,6 +203,9 @@ def validate_projection(sessions, events, outcomes, history):
 
 def validate_attempts(sessions, events, summary):
     """Reconcile each session independently. Other sessions can interleave at any point."""
+    limit = summary["max_attempts"]
+    if type(limit) is not int or limit < 1:
+        raise ValueError("Invalid attempt limit")
     streams = defaultdict(deque)
     for event in events:
         sid = event["session_id"]
@@ -226,7 +229,7 @@ def validate_attempts(sessions, events, summary):
                         raise ValueError(f"Unexpected transaction or attempt: {sid}/{tid}/{attempt}")
                     return event
 
-                if attempt >= summary["max_attempts"] or take()["record_type"] != "begin":
+                if attempt >= limit or take()["record_type"] != "begin":
                     raise ValueError(f"Invalid attempt start: {tid}/{attempt}")
                 event = take()
                 for index, step in enumerate(txn["operations"], 1):
@@ -254,7 +257,12 @@ def validate_attempts(sessions, events, summary):
                 if (event["record_type"] != "transaction"
                         or event["status"] != ("aborted" if aborted else "committed")):
                     raise ValueError(f"Invalid attempt outcome: {tid}/{attempt}")
-                if not aborted or not stream or stream[0].get("txn_id") != tid:
+                if not aborted:
+                    break
+                if not stream or stream[0].get("txn_id") != tid:
+                    # Completed register captures exhaust the retry budget on terminal failure.
+                    if attempt + 1 != limit:
+                        raise ValueError(f"Premature final abort: {tid}/{attempt}")
                     break
                 attempt += 1
         if stream:

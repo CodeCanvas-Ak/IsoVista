@@ -32,6 +32,12 @@ class AttemptTest(unittest.TestCase):
                  *events(1, 1, "begin request operation commit_request rollback transaction"),
                  *events(1, 2, success)]
         capture.validate_attempts(sessions, trace, summary)
+        capture.validate_attempts(sessions, trace[:-5], dict(summary, max_attempts=2))
+        with self.assertRaisesRegex(ValueError, "Premature final abort"):
+            capture.validate_attempts(sessions, trace[:-5], summary)
+        for limit in (True, 0, -1, 2.5):
+            with self.assertRaisesRegex(ValueError, "Invalid attempt limit"):
+                capture.validate_attempts(sessions, trace, dict(summary, max_attempts=limit))
         for index in (0, 1, 8, 9, -2, -1):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 invalid = trace.copy()
