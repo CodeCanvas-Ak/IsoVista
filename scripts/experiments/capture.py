@@ -27,12 +27,29 @@ _WRITE_SKEW_SHAPE = [
 ]
 
 
-def witness_kind(sessions):
+_UPDATE_SHAPE = [
+    (sid, [(sid, [("READ", 1, None), ("WRITE", 1, sid)])]) for sid in (1, 2)
+]
+_SHARED_READS = [
+    dict(before_txn=2, before_op=1, after_txn=1, after_op=1),
+    dict(before_txn=1, before_op=2, after_txn=2, after_op=1),
+    dict(before_txn=2, before_op=2, after_txn=1, after_op=0),
+]
+_SERIAL_UPDATES = [dict(before_txn=2, before_op=1, after_txn=1, after_op=0)]
+
+
+def witness_kind(sessions, schedule=None):
     shape = [
         (s["id"], [(t["id"], [(op["type"], op["key"], op.get("value")) for op in t["operations"]])
                    for t in s["transactions"]])
         for s in sessions
     ]
+    if shape == _UPDATE_SHAPE:
+        if schedule == _SHARED_READS:
+            return "shared-read"
+        if schedule == _SERIAL_UPDATES:
+            return "serial-update"
+        raise ValueError("Unsupported update schedule")
     if shape == _REPEAT_READ_SHAPE:
         return "repeat-read"
     if shape == _WRITE_SKEW_SHAPE:
@@ -41,13 +58,17 @@ def witness_kind(sessions):
 
 
 def controlled_expectation(kind, isolation, spec):
+    if kind in ("shared-read", "serial-update"):
+        if isolation != "TRANSACTION_READ_COMMITTED":
+            raise ValueError("Update controls require READ COMMITTED")
+        return "accept" if kind == "serial-update" else "reject"
     if kind == "repeat-read":
         return ISOLATIONS[isolation][2]
     if kind == "write-skew":
         if isolation not in ("TRANSACTION_REPEATABLE_READ", "TRANSACTION_READ_COMMITTED"):
             raise ValueError(f"Write-skew schedule requires RC or RR isolation, got {isolation}")
         return "reject" if spec == "SERIALIZABLE" else "accept"
-    raise ValueError("Controlled schedules only support the repeat-read or write-skew plans")
+    raise ValueError("Unsupported controlled register plan")
 
 
 def validate(config, root):
@@ -66,7 +87,7 @@ def validate(config, root):
             if key in case and (not isinstance(case[key], str) or not (root / case[key]).is_file()):
                 raise ValueError(f"Missing {key} for {case['id']}")
         if "schedule" in case:
-            kind = witness_kind(load(root / case["plan"])["sessions"])
+            kind = witness_kind(load(root / case["plan"])["sessions"], load(root / case["schedule"]))
             expected = controlled_expectation(kind, case["db_isolation"], spec)
         else:
             expected = "unknown"
@@ -126,13 +147,31 @@ def execute(image, jar, plan, evidence, db, isolation):
         raise ValueError(f"Collector exited with code {result.returncode}")
 
 
-def controlled_reads(events, history, isolation, sessions=None):
-    """Confirm controlled two-transaction repeat-read or write-skew witnesses."""
-    kind = "repeat-read" if sessions is None else witness_kind(sessions)
+def controlled_reads(events, history, isolation, sessions=None, schedule=None):
+    """Confirm controlled two-transaction register witnesses."""
+    kind = "repeat-read" if sessions is None else witness_kind(sessions, schedule)
     ops = [e for e in events if e["record_type"] == "operation"]
     commits = {e["txn_id"]: e for e in events if e["record_type"] == "transaction"
                and e["status"] == "committed"}
     signature = [(e["txn_id"], e["op_id"], e["type"], e["key"], e["value"]) for e in ops]
+    if kind in ("shared-read", "serial-update"):
+        serial = kind == "serial-update"
+        second = 1 if serial else 0
+        first_write = 1 if serial else 2
+        expected = [(1, 1, "read", 1, 0), (1, 2, "write", 1, 1),
+                    (2, 1, "read", 1, second), (2, 2, "write", 1, 2)]
+        if not serial:
+            expected[1], expected[2] = expected[2], expected[1]
+        if (isolation != "TRANSACTION_READ_COMMITTED" or set(commits) != {1, 2}
+                or any(e.get("attempt", 0) != 0 for e in events) or signature != expected
+                or any(op["start_ns"] > op["end_ns"] for op in ops)
+                or any(a["end_ns"] > b["start_ns"] for a, b in zip(ops, ops[1:]))
+                or not ops[first_write]["end_ns"] <= commits[1]["end_ns"] <= ops[first_write + 1]["start_ns"]
+                or ops[3]["end_ns"] > commits[2]["end_ns"]
+                or history.read_text(encoding="utf-8").splitlines() != [
+                    "w(1,0,0,0)", "r(1,0,1,1)", "w(1,1,1,1)", f"r(1,{second},2,2)", "w(1,2,2,2)"]):
+            raise ValueError("Update interleaving or observed values not confirmed")
+        return [0, second]
     if kind == "repeat-read":
         _, expected, _ = ISOLATIONS[isolation]
         if (set(commits) != {1, 2} or any(e.get("attempt", 0) != 0 for e in events)
@@ -296,7 +335,8 @@ def inspect_capture(source, plan, evidence):
         if (not summary["schedule_complete"] or summary["schedule_sha256"] != sha256(plan / "schedule.json")
                 or summary["schedule_sha256"] != sha256(evidence / "schedule.json")):
             raise ValueError("Schedule not confirmed")
-        result["reads"] = controlled_reads(events, history, isolation, sessions=sessions)
+        result["reads"] = controlled_reads(events, history, isolation, sessions=sessions,
+                                           schedule=load(plan / "schedule.json"))
     return result
 
 

@@ -100,9 +100,13 @@ def verify_evidence(archive, case):
             or summary["history_sha256"] != case["sha256"]):
         raise ValueError(f"Capture summary mismatch: {name}")
     if case["expected"] != "unknown":
-        reads = [event["value"] for event in map(json.loads, (archive / "captures" / name / "trace.jsonl")
-                 .read_text(encoding="utf-8").splitlines())
-                 if event["record_type"] == "operation" and event["txn_id"] == 1 and event["type"] == "read"]
+        # Each controlled witness defines its own read slots, possibly across sessions.
+        from capture import controlled_reads
+        plan = archive / "plans" / name
+        observed = archive / "captures" / name
+        events = [json.loads(line) for line in (observed / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
+        reads = controlled_reads(events, observed / "history.txt", case["db_isolation"],
+                                 load(plan / "plan.json")["sessions"], load(plan / "schedule.json"))
         if reads != case.get("reads"):
             raise ValueError(f"Capture read mismatch: {name}")
 

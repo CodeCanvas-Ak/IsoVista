@@ -1,0 +1,22 @@
+schema_version: 2
+image: isovista:matrix
+capture:
+  db_type: POSTGRES-SAVE
+  connection_ref: pg_test
+budget:
+  timeout_ms: 240000
+  memory_mib: 2048
+  cpus: 1
+repeats: 3
+checkers: [PolySI, SMT_SI, Viper]
+cases:
+  - id: shared-read
+    plan: examples/plans/shared-update.json
+    schedule: examples/plans/shared-read.schedule.json
+    db_isolation: TRANSACTION_READ_COMMITTED
+    expected: reject
+  - id: serial-update
+    plan: examples/plans/shared-update.json
+    schedule: examples/plans/serial-update.schedule.json
+    db_isolation: TRANSACTION_READ_COMMITTED
+    expected: accept

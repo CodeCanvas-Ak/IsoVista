@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -99,6 +100,57 @@ class CaptureExperimentTest(unittest.TestCase):
         (self.archive / "plans/repeat-rr/plan.json").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "Changed capture evidence"):
             collect(self.archive, manifest)
+
+    def test_shared_update_needs_actual_reads_and_commit_order(self):
+        config = load_config(ROOT / "benchmarks/experiments/si-shared-update.yaml")
+        history = self.archive / "history.txt"
+        for second, case in enumerate(config["cases"]):
+            sessions = load(ROOT / case["plan"])["sessions"]
+            rules = load(ROOT / case["schedule"])
+            isolation = case["db_isolation"]
+            history.write_text(f"w(1,0,0,0)\nr(1,0,1,1)\nw(1,1,1,1)\nr(1,{second},2,2)\nw(1,2,2,2)\n")
+            order = [(1, 1, 0), (1, 2, 1), (2, 1, second), (2, 2, 2)]
+            if second == 0:
+                order[1], order[2] = order[2], order[1]
+            events = [dict(record_type="operation", txn_id=t, op_id=i, type="read" if i == 1 else "write",
+                           key=1, value=v, start_ns=n * 10, end_ns=n * 10 + 2)
+                      for n, (t, i, v) in enumerate(order)]
+            events.extend([dict(record_type="transaction", txn_id=1, status="committed", end_ns=25 - second * 10),
+                           dict(record_type="transaction", txn_id=2, status="committed", end_ns=40)])
+            self.assertEqual([0, second], capture.controlled_reads(events, history, isolation, sessions, rules))
+            with self.assertRaisesRegex(ValueError, "schedule"):
+                capture.controlled_reads(events, history, isolation, sessions, [])
+            # Rebuilding the report must include the second transaction's read.
+            name = case["id"]
+            plan = self.archive / "plans" / name
+            observed = self.archive / "captures" / name
+            plan.mkdir(parents=True)
+            observed.mkdir(parents=True)
+            write_json(plan / "plan.json", dict(sessions=sessions))
+            write_json(plan / "schedule.json", rules)
+            (observed / "history.txt").write_bytes(history.read_bytes())
+            (observed / "trace.jsonl").write_text("\n".join(map(json.dumps, events)))
+            digest = sha256(plan / "plan.json")
+            write_json(observed / "capture.json", dict(status="complete", requested_isolation=isolation,
+                       committed=2, plan_sha256=digest, history_sha256=sha256(history)))
+            evidence = {f.relative_to(self.archive).as_posix(): sha256(f)
+                        for directory in (plan, observed) for f in directory.iterdir()}
+            recorded = dict(case, reads=[0, second], transactions=2, plan_sha256=digest,
+                            sha256=sha256(history), evidence=evidence)
+            capture.verify_evidence(self.archive, recorded)
+            with self.assertRaisesRegex(ValueError, "Capture read mismatch"):
+                capture.verify_evidence(self.archive, dict(recorded, reads=[0]))
+            events[-2]["end_ns"] = 35
+            with self.assertRaisesRegex(ValueError, "interleaving"):
+                capture.controlled_reads(events, history, isolation, sessions, rules)
+            events[-2]["end_ns"] = 25 - second * 10
+            events[0]["value"] = 2
+            with self.assertRaisesRegex(ValueError, "observed"):
+                capture.controlled_reads(events, history, isolation, sessions, rules)
+            case["db_isolation"] = "TRANSACTION_REPEATABLE_READ"
+            with self.assertRaisesRegex(ValueError, "READ COMMITTED"):
+                capture.validate(config, ROOT)
+            case["db_isolation"] = isolation
 
     def test_controlled_expectation_requires_the_read_commit_read_order(self):
         history = self.archive / "history.txt"

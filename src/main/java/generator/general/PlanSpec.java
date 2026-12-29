@@ -14,7 +14,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** Resolved parameters for one scan point. Batch size and execution settings never enter the seed. */
 @Value
-@JsonPropertyOrder({"sessions", "transactions", "operations", "readRatio", "keys", "distribution", "seed", "workload"})
+@JsonPropertyOrder({"sessions", "transactions", "operations", "readRatio", "keys", "distribution", "seed", "workload", "sampling"})
 public class PlanSpec {
     static final String TEMPLATE = "rw-register/v1";
     static final String GENERATOR = "general/v1";
@@ -31,6 +31,12 @@ public class PlanSpec {
     // Omit this discriminator for the original register format to preserve existing plan bytes.
     @JsonInclude(JsonInclude.Include.NON_NULL)
     String workload;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    String sampling;
+
+    String generator() {
+        return sampling == null ? GENERATOR : "general/v2";
+    }
 
     public PlanSpec(int sessions, int transactions, int operations, double readRatio, int keys,
                     String distribution, long seed) {
@@ -41,9 +47,18 @@ public class PlanSpec {
         return workload == null ? TEMPLATE : "ycsb/v1";
     }
 
-    @ConstructorProperties({"sessions", "transactions", "operations", "readRatio", "keys", "distribution", "seed", "workload"})
     public PlanSpec(int sessions, int transactions, int operations, double readRatio, int keys,
                     String distribution, long seed, String workload) {
+        this(sessions, transactions, operations, readRatio, keys, distribution, seed, workload, null);
+    }
+
+    @ConstructorProperties({"sessions", "transactions", "operations", "readRatio", "keys", "distribution", "seed", "workload", "sampling"})
+    public PlanSpec(int sessions, int transactions, int operations, double readRatio, int keys,
+                    String distribution, long seed, String workload, String sampling) {
+        if (sampling != null && !"split".equals(sampling)) {
+            throw new IllegalArgumentException("Unknown workload.sampling: " + sampling);
+        }
+        this.sampling = sampling;
         if (workload != null && (!"ycsb".equals(workload) || operations != 1)) {
             throw new IllegalArgumentException("YCSB requires one read or update per transaction");
         }
@@ -83,7 +98,7 @@ public class PlanSpec {
                 Double.parseDouble(config.getProperty(Config.WORKLOAD_READ_PROPORTION, "NaN")),
                 Integer.parseInt(config.getProperty(Config.WORKLOAD_KEY)),
                 config.getProperty(Config.WORKLOAD_DISTRIBUTION), resolveSeed(config),
-                "general".equals(type) ? null : type);
+                "general".equals(type) ? null : type, config.getProperty(Config.WORKLOAD_SAMPLING));
     }
 
     public static long resolveSeed(Properties config) {
@@ -95,6 +110,8 @@ public class PlanSpec {
     }
 
     public void applyTo(Properties config) {
+        if (sampling == null) config.remove(Config.WORKLOAD_SAMPLING);
+        else config.setProperty(Config.WORKLOAD_SAMPLING, sampling);
         config.setProperty(Config.WORKLOAD_TYPE, workload == null ? "general" : workload);
         config.setProperty(Config.WORKLOAD_SESSION, Integer.toString(sessions));
         config.setProperty(Config.WORKLOAD_TRANSACTION, Integer.toString(transactions));
@@ -115,7 +132,7 @@ public class PlanSpec {
 
     String instanceId(int historyIndex) {
         if (historyIndex < 1) throw new IllegalArgumentException("History index must be positive");
-        String identity = template() + "/" + GENERATOR + "/" + seed + "/" + sessions + "/" + transactions
+        String identity = template() + "/" + generator() + "/" + seed + "/" + sessions + "/" + transactions
                 + "/" + operations + "/" + readRatio + "/" + keys + "/" + distribution + "/"
                 + distributionParameters() + "/" + historyIndex;
         return HistoryFingerprint.sha256(identity.getBytes(StandardCharsets.UTF_8));

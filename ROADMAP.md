@@ -67,7 +67,7 @@
 | 分组 | 当前键 |
 | --- | --- |
 | 数据库 | `db.url`、`db.username`、`db.password`、`db.type`、`db.isolation` |
-| 负载 | `workload.type`（生成支持 general、ycsb，后者每事务一次操作，smallbank 仅重载）、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数） |
+| 负载 | `workload.type`（生成支持 general、ycsb，后者每事务一次操作，smallbank 仅重载）、`workload.skipgeneration`、`workload.history`、`workload.session`、`workload.transaction`、`workload.operation`、`workload.readproportion`、`workload.key`、`workload.distribution`、`workload.variable`、`workload.seed`（可选，有符号 64 位整数）、`workload.sampling=split`（可选，启用 general/v2 分离会话及用途的随机流，省略保持 v1 计划字节，见[共享前驱对照](docs/guides/run-si-experiment.md#compare-updates-with-a-shared-predecessor)） |
 | 已有历史 | `history.path`、`history.type`（`text`、`elle` 或 CLI 专用的 `range`、`stock-level`、`ycsb-scan`、`smallbank-balance`、`rubis-bid`、`twitter-timeline`、`doctor-duty`） |
 | checker | `checker.isolation`，支持单个值或列表字符串，`checker.timeout_ms`（0 表示不超时）、`checker.elle_plot`（可选，归档 Elle 的 SVG 反例图，需要 graphviz） |
 | 输出与性能 | `profiler.enable`、`output.path`、`output.run_id`（仅允许 `[A-Za-z0-9._-]{1,128}`） |

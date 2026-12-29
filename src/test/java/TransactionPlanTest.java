@@ -38,6 +38,40 @@ class TransactionPlanTest {
     }
 
     @Test
+    void splitSamplingSeparatesEarlyDrawsWithoutChangingLegacyPlans() throws Exception {
+        var props = config();
+        new PlanSpec(2, 1, 2, .5, 1, "uniform", 43).applyTo(props);
+        var legacy = PlanSpec.from(props);
+        props.setProperty(Config.WORKLOAD_SAMPLING, "split");
+        var split = PlanSpec.from(props);
+        var generator = new GeneralGenerator(split);
+        var patterns = new java.util.HashSet<String>();
+        for (int i = 1; i <= 256; i++) {
+            var history = generator.plan(i).newHistory();
+            var pattern = new StringBuilder();
+            for (int tid = 1; tid <= 2; tid++) {
+                for (var op : history.getTransaction(tid).getOps()) {
+                    pattern.append(op.getType() == Operation.Type.READ ? 'R' : 'W');
+                }
+            }
+            patterns.add(pattern.toString());
+        }
+        assertEquals(16, patterns.size());
+        var first = scheduled(split, 1);
+        assertArrayEquals(first.bytes(), scheduled(split, 4).bytes());
+        var path = temp.resolve("split.json");
+        assertArrayEquals(first.bytes(), TransactionPlan.load(path, first.save(path)).bytes());
+        assertNotEquals(new ObjectMapper().readTree(first.bytes()).get("instanceId"),
+                new ObjectMapper().readTree(scheduled(legacy, 1).bytes()).get("instanceId"));
+        legacy.applyTo(props);
+        assertEquals(legacy, PlanSpec.from(props));
+        split.applyTo(props);
+        assertEquals(split, PlanSpec.from(props));
+        props.setProperty(Config.WORKLOAD_SAMPLING, "unsupported");
+        assertThrows(IllegalArgumentException.class, () -> PlanSpec.from(props));
+    }
+
+    @Test
     void standaloneCommandsPinBytesAndDoNotRequireJdbcOrCheckerSettings() throws IOException {
         var output = temp.resolve("plans");
         assertEquals(0, new CommandLine(new Main()).execute("--save-plans", output.toString(), CONFIG.toString()));

@@ -8,6 +8,7 @@ import org.apache.commons.math3.distribution.ZipfDistribution;
 import org.apache.commons.math3.random.Well19937c;
 
 import java.util.Properties;
+import java.util.SplittableRandom;
 import java.util.stream.IntStream;
 
 public class GeneralGenerator implements Generator<Long, Long> {
@@ -59,7 +60,13 @@ public class GeneralGenerator implements Generator<Long, Long> {
         return samples;
     }
 
-    private static Well19937c stream(long seed, int session, int purpose) {
+    private Well19937c stream(long seed, int session, int purpose) {
+        if (spec.getSampling() != null) {
+            // Mix the stream index before WELL initialization. Adjacent session IDs in
+            // separate seed words can otherwise correlate the first draws (v1).
+            long index = 2L * (session - 1) + purpose;
+            return new Well19937c(new SplittableRandom(seed + index).nextLong());
+        }
         return new Well19937c(new int[]{(int) (seed >>> 32), (int) seed, session, purpose});
     }
 }

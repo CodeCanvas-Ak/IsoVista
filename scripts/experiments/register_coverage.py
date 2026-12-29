@@ -274,7 +274,8 @@ def generated_candidates(directory, seen, probe_retry=False):
             raise ValueError(f"Candidate digest mismatch: {name}")
         plan = json.loads(data)
         if (plan.get("version") != 1 or plan.get("template") != "rw-register/v1"
-                or plan.get("generator") != "general/v1" or plan.get("waits") != []
+                or (plan.get("generator"), plan["parameters"].get("sampling"))
+                not in (("general/v1", None), ("general/v2", "split")) or plan.get("waits") != []
                 or plan["instanceId"] != entry["instance_id"] or plan["historyIndex"] != entry["history_index"]
                 or plan["parameters"]["seed"] != entry["seed"]):
             raise ValueError(f"Expected a matching general register plan: {name}")

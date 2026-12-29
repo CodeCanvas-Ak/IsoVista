@@ -229,6 +229,25 @@ Each entry identifies a session, transaction, operation and key. A null side mea
 
 Compare the first operation, the read and the writer's commit request and acknowledgement **within one trace**. Times are client nanoseconds. An acknowledgement strictly before the read and a request strictly after it are distinguished from overlap or tied endpoints. Missing request times can leave the order unknown. These intervals do not identify a server commit instant or snapshot boundary. A changed read alone does not establish a violation.
 
+## Compare updates with a shared predecessor
+
+Build the current image and use the disposable PostgreSQL connection above. Both READ COMMITTED cases use the same frozen two-session plan. Only the schedule changes.
+
+```sh
+python scripts/experiments/run.py benchmarks/experiments/si-shared-update.yaml --output result/shared-update
+python scripts/experiments/register_coverage.py result/shared-update
+```
+
+In `shared-read`, both transactions read zero before either writes. Transaction 1 writes one and commits before transaction 2 writes two. SI expects rejection. In `serial-update`, transaction 2 starts its read after the first commit and observes one. SI expects acceptance. Verification checks the schedule, operation order, commit acknowledgments, read values and frozen history. A retry invalidates the controlled observation. Neither case changes the retry budget.
+
+The example is history 21 from the following batch. Compare the generated point-1-history-21.json byte for byte with examples/plans/shared-update.json.
+
+```sh
+java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --save-plans result/shared-pool examples/plans/shared-update.properties
+```
+
+Set `workload.sampling=split` to use general/v2. The generator mixes a separate seed for each session and purpose before sampling reads and keys. This avoids the observed early-draw correlation in short general/v1 workloads. Omitting the property preserves general/v1 and its existing plan bytes. A v2 plan requires a v2-capable JAR and has a separate instance identity.
+
 ## Exercise conflicting register writes
 
 With a disposable PostgreSQL server and the four connection variables above, run the two free-running plans three times each. This workload can produce deadlocks and retries. Each capture runs three SI checkers once.
