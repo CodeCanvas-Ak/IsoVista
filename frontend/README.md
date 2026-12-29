@@ -47,12 +47,12 @@ The tests start a local preview of `dist/` and serve fixed archive API responses
 
 To exercise the real upload, queue, checker, and archive flow, [start a disposable Docker container](../README.md#run-this-checkout-with-docker) and run `npm run test:docker-web`. The tests upload SI and SER fixtures plus malformed input and create four runs in that container. They verify the uploaded bytes and SHA-256 in each run archive and compare the rejected run's DOT and bug artifacts across the downloads. Set `ISOVISTA_WEB_URL` if the container's frontend is published at an address other than `http://127.0.0.1:8080`. The container's `VITE_BACKEND_URL` must be reachable from the browser.
 
-Docker Image CI runs this suite against the digest it just published to GHCR. A failed run records container logs and uploads any available Playwright traces.
+Docker Image CI tests the candidate image before updating the `main` tag. Pull requests use an image artifact, and main-branch builds use the candidate digest in GHCR. A failed run records container logs and uploads any available Playwright traces.
 
 ## Code map
 
 - `src/features/configuration/` handles configuration and history upload.
-- `src/features/runs/` shows run status, checker results, logs, profiles, and downloads.
+- `src/features/runs/` shows run status, checker results, logs and downloads. [runCharts.js](src/features/runs/runCharts.js) owns the five runtime and profile charts, including unit conversion and refresh.
 - `src/features/bugs/` shows and annotates counterexamples.
 - `src/components/` contains shared navigation. `src/api/` and `src/utils/` contain HTTP and browser utilities.
 - `src/api/api.js`: backend endpoint wrappers.

@@ -29,35 +29,4 @@ class RegressionSuiteTest {
                 .collect(Collectors.toList());
         assertTrue(unexpected.isEmpty(), () -> RegressionSuite.render(unexpected));
     }
-
-    @Test
-    void casesDeclareTheMinimumContract() {
-        var root = Paths.get("benchmarks", "regression");
-        Assumptions.assumeTrue(Files.isDirectory(root), "the regression suite is not available");
-
-        try (var directories = Files.list(root)) {
-            for (var caseDirectory : directories.filter(Files::isDirectory).collect(Collectors.toList())) {
-                var manifest = caseDirectory.resolve("case.yaml");
-                if (!Files.isRegularFile(manifest)) {
-                    continue;
-                }
-                RegressionCase regressionCase = RegressionSuite.loadCase(manifest);
-                assertFalse(regressionCase.getId().isBlank(), "case id is required");
-                assertTrue(Files.isRegularFile(caseDirectory.resolve(regressionCase.getHistory())),
-                        regressionCase.getId() + " points to a missing history");
-                for (var check : regressionCase.getChecks()) {
-                    if (java.util.Set.of("PolySI", "PolySER", "SMT_SI", "SMT_SER").contains(check.getChecker())) {
-                        assertTrue(check.requiresOrEmpty().contains("native-monosat"), manifest.toString());
-                    }
-                }
-                assertFalse(regressionCase.getChecks().isEmpty(), regressionCase.getId() + " has no checks");
-                assertTrue(regressionCase.anomaliesOrEmpty().stream().anyMatch(anomaly -> true)
-                                == regressionCase.getChecks().stream()
-                                .anyMatch(check -> "reject".equalsIgnoreCase(check.getVerdict())),
-                        regressionCase.getId() + " must declare anomalies exactly when it expects a rejection");
-            }
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException(e);
-        }
-    }
 }

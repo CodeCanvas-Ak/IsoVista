@@ -30,6 +30,7 @@ import util.*;
 
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -158,6 +159,7 @@ public class Main implements Callable<Integer> {
         Set<Class<? extends Collector>> collectorSubClasses = collectorReflections.getSubTypesOf(Collector.class);
         Map<String, Class<? extends Collector>> collectors = new HashMap<>();
         for (var collectorImplClass : collectorSubClasses) {
+            if (Modifier.isAbstract(collectorImplClass.getModifiers())) continue;
             log.info("Find collector {}", collectorImplClass.getName());
             var name = (String) collectorImplClass.getDeclaredField("NAME").get(null);
             collectors.put(name.toLowerCase(Locale.ROOT), collectorImplClass);

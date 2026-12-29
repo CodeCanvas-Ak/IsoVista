@@ -2,11 +2,12 @@
 
 IsoVista is a black-box database isolation checking system. It generates or loads transaction histories, executes workloads on supported databases, checks histories with multiple algorithms, and visualizes counterexamples and runtime profiles.
 
-Start with the [upload walkthrough](docs/guides/use-cases.md#demonstrate-si-with-uploaded-histories) or browse the [documentation index](docs/README.md). The [code map](ROADMAP.md) lists current features and limitations. The [implementation roadmap](docs/plans/11-roadmap.md) records milestone acceptance criteria and remaining items (M1–M7 acceptance records are in [ROADMAP.md](ROADMAP.md)).
+Start with the [upload walkthrough](docs/guides/use-cases.md#demonstrate-si-with-uploaded-histories) or browse the [documentation index](docs/README.md). The [code map](ROADMAP.md) lists current features and limitations. The [milestones](docs/plans/11-roadmap.md) define acceptance criteria. [Validation records](docs/validation.md) describe the tested versions, workloads and limits.
 
 ## Run this checkout with Docker
 
 ```bash
+git submodule update --init --recursive
 docker build -t isovista:local .
 docker run --name isovista-demo --rm -d -p 127.0.0.1:8080:8080 -p 127.0.0.1:8000:8000 isovista:local
 ```
@@ -15,9 +16,9 @@ Run these commands from the repository root. The Web UI listens at `http://127.0
 
 Download the ZIP archives before stopping the demo with `docker stop isovista-demo`. Docker removes the demo container and its local results after it stops.
 
-The published upstream image is `ghcr.io/hengxin/isovista:main`. Use the local build above for this checkout. The demo has no authentication. Keep both ports bound to loopback. For a shared deployment, put an authenticated reverse proxy in front of both services and limit request size and storage. Set `VITE_BACKEND_URL` to the browser-facing API URL and `ISOVISTA_WEB_ORIGINS` to a comma-separated list of allowed UI origins. The default allows loopback origins. The application checks a 64 MiB file limit after multipart parsing. Use `ISOVISTA_MAX_UPLOAD_BYTES` to adjust it.
+The [Docker workflow](.github/workflows/docker-image.yml) updates `ghcr.io/codecanvas-ak/isovista:main` after fixed regressions and browser tests pass. Build locally to include changes from this checkout. The demo has no authentication. Keep both ports bound to loopback. For a shared deployment, put an authenticated reverse proxy in front of both services and limit request size and storage. Set `VITE_BACKEND_URL` to the browser-facing API URL and `ISOVISTA_WEB_ORIGINS` to a comma-separated list of allowed UI origins. The default allows loopback origins. The application checks a 64 MiB file limit after multipart parsing. Use `ISOVISTA_MAX_UPLOAD_BYTES` to adjust it.
 
-JDBC collectors create one private table per collection in the `dbtest` database or schema and remove that table when the run ends.
+Generated register workloads use a private table per collection in the `dbtest` namespace. Predicate workloads can use several tables. Use a [disposable database](scripts/standalone/README.md) and check cleanup after a forced stop.
 
 ## What you can check
 
@@ -28,7 +29,7 @@ JDBC collectors create one private table per collection in the `dbtest` database
 - Check whether the [RUBiS auction summary and bid history](docs/guides/rubis-bid.md) agree across a new bid.
 - Find a [timeline post invisible in both committed states](docs/guides/twitter-timeline.md) after a concurrent unfollow and post.
 - Compare [hospital shift write skew](docs/guides/doctor-duty.md) across H2, PostgreSQL, MySQL and MariaDB. Trace [transaction retries on CockroachDB](docs/guides/doctor-duty.md#cockroachdb) and compare [TiDB transaction modes](docs/guides/doctor-duty.md#tidb). The duty experiments also cover YugabyteDB, OceanBase, MongoDB, Dgraph, DB9 and YDB through product-specific scripts.
-- Select supported combinations of C4, PolySI, VeriStrong, Viper and Elle. Each implementation has [specific models, isolation levels and runtime requirements](ROADMAP.md#21-配置键).
+- Choose from C4, PolySI, PolySER, VeriStrong, Viper, Elle and workload-specific checkers. Each implementation has [specific models, isolation levels and runtime requirements](ROADMAP.md#21-配置键).
 - Inspect counterexamples and performance profiles, download original artifacts, compare SI checkers under Docker limits, or reduce PolySI counterexamples offline.
 
 ![IsoVista architecture](docs/images/arch.png)

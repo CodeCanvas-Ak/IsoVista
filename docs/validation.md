@@ -1,0 +1,58 @@
+# IsoVista 历史验证记录
+
+这里记录指定样本、部署和版本下的观测。当前行为与运行命令见[代码地图](../ROADMAP.md)。旧版逐次构建、测试计数和推送日志可用 `git show 2d26495:ROADMAP.md` 查询。历史通过记录只对当时的输入和环境有效。
+
+<a id="checkers"></a>
+## 检查器与性能
+
+| 日期 | 样本与结论 | 适用边界 |
+| --- | --- | --- |
+| 2026-12-29 | [会话内连续覆盖](../src/test/java/checker/VeriStrong_SI/RegisterUpdateTest.java)的 310 笔历史中，键 3 的 45,150 对选择压缩为 299 条固定顺序和 300 对跨会话选择。独立 JAR 判对正反例，另与 20,000 组六笔随机历史的枚举结果一致 | 多个不同会话集中写一个键仍可能用尽预算 |
+| 2026-12-29 | [PolySI 组合图](guides/run-si-experiment.md#measure-polysi-composition-memory)的 210 笔合法例，1 核、6 GiB、零交换时，边数从 3,281,982 降至 538,962，cgroup v1 峰值从 5,111.5 降至 891.9 MiB。2 GiB 下旧版堆不足，改动后正反例均判对 | 同一 Linux 运行时替换 JAR，每种条件单次观测，不能外推总体性能 |
+| 2026-12-28 至 29 | [长链正例](../benchmarks/regression/si-long-accept/history.txt)、[反例](../benchmarks/regression/si-long-reject/history.txt)及各自扩至 210 笔的连续和分段更新，推动 SMT_SI 从小组枚举扩展到[有预算的事件顺序检查](guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance) | 超出预算后检查投影，未发现矛盾仍可能漏判 |
+| 2026-12-28 | [合成历史枚举](guides/run-si-experiment.md#enumerate-small-si-histories)中，`2979a13` 的 SMT_SI 误接受 192 份三写者历史。修复后，28,529 份三写者和 441 份双写者样本分别接受 4,712 和 271 份，逐项与独立模型一致 | 合成输入。含[盲写的反例](../benchmarks/regression/si-write-chain-blind/history.txt)另行验证 |
+| 2026-12-28 | [同源写冲突](guides/run-si-experiment.md#exercise-conflicting-register-writes)的 144 个组合中，修复后 SMT_SI 与 PolySI 均为 103 接受、41 拒绝。PostgreSQL RC 另有 6 份新采集、18 项检查无分歧 | 适配层补充必要条件，原生库未改。真实交错可能改变判定 |
+| 2026-12-26 | [Viper 哈希顺序](guides/run-si-experiment.md#compare-viper-input-order)对照，固定种子 1 后 10/10 判定一致。Dgraph 五次墙钟中位数由 25.281 升至 41.250 秒，样本 P95 从 87.985 降至 44.656 秒 | 五次样本的最近秩 P95 即最大值，不能推断普遍加速 |
+
+<a id="delivery"></a>
+## 重放、重采与 Web
+
+以下记录来自 2026-12-27。重放固定输入，重采允许出现新的事务交错。
+
+- [交付复核](guides/run-si-experiment.md#verify-replay-and-recapture)在同一镜像中使用 `a9b355f` 的 JAR 和后端。PostgreSQL 16.16 的四组计划分别采集、离线重放和新库重采，三份归档共 36 项判定一致。受控双读 RR 得到 (0,0)，RC 得到 (0,1)。改动轨迹、输入或移走测量记录均被拒绝。
+- [反例候选](guides/run-history-reduction.md#compare-marked-cycles)中，7 份 PolySI DOT 归为 3 组。另建三个 PostgreSQL 16.16 实例，每组计划重采三次，36 项判定与基线一致，受控 RC 双读的 WR/RW 环匹配 3/3。重复轨迹、离线重放和被改写的 `bug_hist.txt` 均被拒绝。分组不能证明根因相同。
+- [行为覆盖](guides/run-si-experiment.md#register-behaviour-coverage)统计 24 份采集的九类行为，RR 覆盖七类，RC 覆盖五类。[读值差异定位](guides/run-si-experiment.md#locate-changed-reads)在选中 RC 计划的四次采集中找到一处变化。客户端区间不能确定服务端快照时刻。
+- [Windows 停止探针](../scripts/standalone/README.md#stop-a-running-jdbc-workload)在 PostgreSQL 16、MySQL 9.3、MariaDB 11.4 持锁期间发起停止，核对会话关闭、私有表移除、无关表保留和后续采集。MariaDB 曾出现退出钩子和主线程同时使用 DDL 连接，`a9b355f` 调整了关闭顺序。
+- 在 Windows Python 3.12 上对比 `3bbbdf3`，1,000 份有效归档外加一份损坏记录，20 次刷新中位数由 263.05 降到 204.21 ms，最近秩 P95 由 289.06 降到 225.98 ms。索引刷新期间列表可读取旧快照。
+
+<a id="milestones"></a>
+## M1–M7 采集与检查
+
+12 种产品的覆盖结论仅适用于医生值班负载。具体命令见[任务索引](README.md)，通过条件见[实施路线图](plans/11-roadmap.md)。
+
+| 范围 | 证据与限制 |
+| --- | --- |
+| M7 YDB，2026-12-22 | 本地 Docker 26.2.1.14，Python SDK 3.39.1。SerializableReadWrite 五份历史，PolySI、PolySER 全接受。三次提交中止后整笔重试，两份串行对照一次成功。实测快照写入被拒、同键更新冲突、独立读回、删表与容器回收。两次采集、停库复查与离线重建结果一致。多节点故障转移未验证 |
+| M7 DB9，2026-12-20 | 云端 db9-server 0.1.0（ed96ba8，TiKV），psycopg 3.3.10，TLS 1.3。RC、RR 共 10 份历史，PolySI 接受 10 条，PolySER 拒绝 5 条，3 次空班。实测 SERIALIZABLE 降级警告及 RR 回读，同键更新提交时报 40001，整笔重试及清理成功。两轮采集、离线复查与重建结果一致。云基础设施故障未验证 |
+| M7 Dgraph 双组，2026-12-20 | v24.1.4 同机一个 Zero、两组三副本。实测主副本被强停后重新选主，旧主停机时跨组提交，恢复后六个端点均读到 77。代理收到提交确认后关闭客户端 TCP 连接，客户端记为 unknown，独立读取 88 后再写 99 并清理。两次采集、离线复查、重建、单组旧档的五条历史及判定一致。未验证跨主机分区、Zero 失效和请求送达前断连 |
+| M7 Dgraph，2026-12-17 | Docker v24.1.4，同机一个 Zero、三个 Alpha，Python DQL HTTP 客户端。五条值班历史，PolySI 全接受，PolySER 拒绝三条，两次空班。同键冲突后整笔重读并提交。跟随副本停机时写入，重启后三个端点均读到新值。重采、复查及离线重建结果一致 |
+| M7 MongoDB，2026-12-17 | Docker 8.0.12 同机三节点，mongosh 2.5.6。五条 snapshot 值班历史，PolySI 全接受，PolySER 拒绝三条，其中两次无人值班。实测主节点退位后未提交事务报 251，同文档冲突 112 后重读、提交并清理。重采、停库复查及离线重建结果一致，分片、跨主机故障和真实提交断连未验证 |
+| M7 OceanBase，2026-12-17 | Docker CE 4.4.2.1 单节点 MySQL 用户租户，Connector/J 8.0.33。五组 RC 和 RR 加 skew-ser，PolySI 接受 11 条，PolySER 拒绝 6 条。skew-ser 双提交、无人值班。同键写入在 RC 覆盖，在 RR 和 SERIALIZABLE 报 6235 / 25000，随后均能写入。重采、停库复查和报告重建结果一致。多节点、Oracle 模式未验证 |
+| M7 YugabyteDB，2026-12-17 | 单节点 Docker 2025.1.0.0-b168、pgJDBC 42.7.2。五组各跑 RC 和 RR。PolySI 接受 10 条，PolySER 拒绝 4 条。staggered-rr 中 B 计数失败，整笔重试后回滚。实测 RC 回退拒绝、同键 40001 和恢复，重采、复查与报告重建结果一致。多节点及 SERIALIZABLE 未验证 |
+| M7 TiDB，2026-12-17 | v8.5.3，单机 Docker 1 PD、3 TiKV、1 TiDB，Connector/J 8.0.33。乐观和悲观模式各 5 组 RR 历史，逐组相同。PolySI 接受 10 条，PolySER 拒绝 6 条。独立同键写入分别验证 9007 提交冲突和 1205 更新超时，核对最终值和恢复。其他隔离与多机部署未验证 |
+| M7 CockroachDB，2026-12-17 | v25.4.2、pgJDBC 42.7.2，单机 Docker 三节点。5 组 SERIALIZABLE，PolySI、PolySER 共 10 次接受。两组并发均在 A 提交时返回 40001，重试后双人组回滚、三人组提交。三轮历史哈希一致，断库复查及报告重建一致。注入 40001 实测耗尽、清理和恢复。40003、提交断连仅模拟，真实故障未验证 |
+| M7 医生值班四库，2026-12-13 | H2 2.2.222、PostgreSQL 16.16、MySQL 9.3.0、MariaDB 11.4.14 各 11 组。PolySI 接受 44 条，PolySER 拒绝 19 条。仅 staggered-rr 和 skew-ser 出现跨库差异。本次重采历史逐字节一致，复查与报告重建一致。两个 InnoDB 实例均实测 1205 不完整采集、清理和恢复 |
+| M6 医生值班，2026-12-13 | H2 2.2.222 和 PostgreSQL 16.16 共 22 条历史，重采、离线复查与重建报告一致。PolySI 接受 22 条，PolySER 接受 11 条、拒绝 11 条。仅 skew-ser 两库历史不同 |
+| M6 Twitter 时间线，2026-12-13 | H2 2.2.222 和 PostgreSQL 16.16 各跑 8 个计划 × RC、RR。32 条历史重采一致，离线复查与重建报告一致。两种 SI 检查共 61 次判定、3 次按预期跳过。仅 mixed-rr 和 split-post-rr 两库历史不同 |
+| M6 RUBiS StoreBid，2026-12-13 | H2 2.2.222 和 PostgreSQL 16.16 各跑 6 个计划 × RC、RR。只有加价和同价的分表读在 RR 下两库结果不同。两种 SI 检查共 48 次判定符合预期 |
+| M6 SmallBank Balance，2026-12-13 | H2 2.2.222 和 PostgreSQL 16.16 各跑 4 个计划 × RC、RR，32 次 SI 判定符合实测基线。仅 split-rr 历史不同，H2 混读 1000 分，PostgreSQL 读到 1200 分。两库各自重采历史一致，离线复查与重新生成的报告及 JSON 一致 |
+| M6 YCSB Scan，2026-12-13 | H2 2.2.222 和 PostgreSQL 16.16 各跑 5 个计划 × RC、RR，逐组历史字节一致。窗口内插入、起点插入和未满窗增长仅在 RC 下被两种 SI 检查拒绝。重新采集、停库复查和纯 Python 重建的报告及 JSON 一致 |
+| M6 Stock-Level，2026-12-12 | H2 2.2.222 和 PostgreSQL 16.16 的库存替换与窗口外更新各跑 RC、RR，四组历史逐字节相同，两个实现仅对 RC 下的替换拒绝。重新采集、停库复查与纯 Python 重建的 Markdown 和 JSON 一致。旧范围实验复跑与旧归档重建一致 |
+| M6 范围双读，2026-12-12 | H2 2.2.222 和 PostgreSQL 16.16 均实测区间内外 × RC、RR 四格，两个实现只在区间内 RC 拒绝。PostgreSQL 停库复查、禁用 Docker 后重建的报告和 JSON 与原件一致 |
+| M5.5，2026-12-12 | 五种默认例均运行，分别拒绝不兼容选择。SmallBank 在 H2 2.2.222、PostgreSQL 16.16 各 8 笔提交、1 笔余额不足回滚，最终 3700 分。PolySER 与离线 SMT_SER 均返回 accept，预期未知。YCSB 两份历史由 SMT_SI 离线复核，均与 PolySI 一致。两种新负载在其他数据库未验证 |
+| M5.4，2026-12-12 | YCSB 子集固定计划在 H2 和 PostgreSQL 16.16 各实测 24 笔提交，PolySI 返回 accept。预期未知 |
+| M5，2026-12-12 | SER 同预算 12 项符合预期。打包 CLI 验证 PolySER 的反例、阶段、错误、超时和跳过。三个负载默认例和不兼容例已验证。Docker 浏览器实测 4 项通过，含选择 PolySER、上传、归档与原始 DOT 下载 |
+| M4，2026-12-12 | PostgreSQL 16.16 小规模矩阵 6 份计划、12 次独立采集、108 次检查全部完成，均为未知预期。续跑保留原始证据，10 个分析文件离线重建一致。试跑副本模拟缺一项，断库只补该项。另做读比例 × 键空间 4 点扫描 |
+| M3，2026-12-12 | 原有 SI 矩阵 18 项符合预期。PostgreSQL 16.16 采集 4 份历史，受控双读 18 项符合预期，自由并发 18 项有判定。核对原始限额、输入和解析指纹，断库续跑不改归档，禁用 Docker 访问后离线重建两份报告共 15 个文件一致。RC 双读经独立 PolySI 复查保留标记环 |
+| M2，2026-12-12 | H2 2.2.222 和 PostgreSQL 16.16 的受控双读均在 RC 得到 (0,1)，RR 得到 (0,0)。PostgreSQL 两份归档由三个 SI 实现分别离线重查。其他外部数据库未验证 |
+| M1，2026-12-12 | Linux 打包 CLI 验证离线重载、哈希不符拒绝、H2 采集与归档、三种分布各两份计划及旧 text 导入。外部数据库未验证 |

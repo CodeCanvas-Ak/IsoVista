@@ -65,7 +65,10 @@ test('archived checker results and counterexample graph render in one session', 
       checker_results: [{checker: 'PolySI', isolation, status: 'reject', duration_ms: 14}],
     },
     [`/runtime_info/${runUid}`]: {x_axis: [100, 200], cpu: [5, 10], memory: [1048576, 2097152]},
-    [`/runtime_stage/${runUid}`]: [],
+    [`/runtime_stage/${runUid}`]: [
+      {stage: 'History Collection', begin_timestamp: 100, end_timestamp: 150},
+      {stage: 'Verification', begin_timestamp: 150, end_timestamp: 0xffffffff},
+    ],
     [`/run_profile/${runUid}`]: {
       name: 'transactions', x_axis: [3], series: [
         {checker: 'PolySI', time: [14], memory: [1024], stage_times: {Verify: [12]}},
@@ -98,8 +101,9 @@ test('archived checker results and counterexample graph render in one session', 
   await expect(page.getByRole('heading', {name: 'Checker results'})).toBeVisible()
   await expect(page.getByText('Violations found', {exact: true})).toBeVisible()
   await expect(page.getByRole('row').filter({hasText: 'PolySI'})).toContainText('reject')
-  await expectPainted(page.locator('#runtime-cpu canvas').first())
-  await expectPainted(page.locator('#profile-time canvas').first())
+  for (const chart of ['runtime-cpu', 'runtime-memory', 'profile-time', 'profile-memory', 'profile-stages']) {
+    await expectPainted(page.locator(`#${chart} canvas`).first())
+  }
   await expect(page.getByRole('alert')).toHaveCount(0)
 
   await page.getByRole('menuitem', {name: 'Bugs', exact: true}).click()

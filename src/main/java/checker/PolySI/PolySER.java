@@ -7,10 +7,7 @@ import config.Config;
 import history.History;
 import history.DutyHistory;
 import java.nio.file.Path;
-import history.Operation;
-import org.apache.commons.lang3.tuple.Pair;
 
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Properties;
 
@@ -41,14 +38,6 @@ public final class PolySER<K, V> implements Checker<K, V> {
     }
 
     private <Key, Value> boolean audit(History<Key, Value> history) {
-        verifier = null;
-        var writes = new HashSet<Pair<Key, Value>>();
-        for (var operation : history.getOperations()) {
-            if (operation.getType() == Operation.Type.WRITE
-                    && !writes.add(Pair.of(operation.getKey(), operation.getValue()))) {
-                throw new IllegalArgumentException("PolySER requires unique write values per key");
-            }
-        }
         verifier = new SERVerifier<>(history);
         return verifier.audit();
     }

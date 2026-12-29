@@ -4,20 +4,20 @@ Use [MySQLCollector](../../src/main/java/collector/mysql/MySQLCollector.java) as
 
 ## Register the driver and collector
 
-1. Add a JDK 11 compatible JDBC driver to [pom.xml](../../pom.xml). Load the driver explicitly only if auto-discovery fails.
-2. Create a package under `src/main/java/collector/`. Extend [Collector](../../src/main/java/collector/Collector.java) with the key and value types you support. Expose a public static `NAME` and a public constructor accepting `Properties`.
-3. Choose a unique [registration name](../../ROADMAP.md#21-配置键). `Main` discovers subclasses by reflection and selects the name supplied in `db.type`. Add a matching option to [Configuration.vue](../../frontend/src/features/configuration/Configuration.vue) if Web users need it.
+1. Add a JDK 11 compatible JDBC driver to [pom.xml](../../pom.xml). Use `loadDriver` in the collector’s static initializer when explicit loading is needed.
+2. Create a package under `src/main/java/collector/`. For long keys and values extend [RegisterCollector](../../src/main/java/collector/RegisterCollector.java). For another model extend [Collector](../../src/main/java/collector/Collector.java) directly. Expose a public static `NAME` and a public constructor accepting `Properties`.
+3. Choose a unique [registration name](../../ROADMAP.md#21-配置键). `Main` discovers concrete subclasses by reflection and selects the name supplied in `db.type`. Add a matching option to [Configuration.vue](../../frontend/src/features/configuration/Configuration.vue) if Web users need it.
 
 ## Reuse the register lifecycle
 
 | Method | Responsibility |
 | --- | --- |
-| `collect` | Call `collectRegisters` with a factory that returns a fresh client per session and uses the run's `registerTable` |
+| `newClient` | Return a fresh client per session using `url`, `username`, `password` and the run’s `registerTable` |
 | `createTable` | Create a private table with key and value types that cover the workload |
-| `createVariables` | Establish the initial state. Use `initializeRegisterRows` for prepopulated zero values |
-| `dropDatabase` | Remove only this collection's private table with `dropRegisterTable` |
+| `createVariables` | Inherit zero initialization. Override only for a different initial state, such as the `POSTGRES` upsert strategy |
+| `dropDatabase` | Inherit removal of the private register table unless the collector creates additional objects |
 
-The shared implementation runs sessions, closes clients, removes uncommitted transactions and adds the initial writes. A nonempty workload with no committed transaction fails. Keep this behavior when adding a dialect.
+The inherited `collect` method calls `Collector.collectRegisters`. It runs sessions, closes clients, removes uncommitted transactions and adds the initial writes. A nonempty workload with no committed transaction fails. Keep this behavior when adding a dialect.
 
 ## Adapt SQL only where required
 

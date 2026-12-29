@@ -70,14 +70,6 @@ const historyTypeOptions = [
   {label: 'Read-Write Register(Text)', value: 'text'},
   {label: 'List-Append(Elle)', value: 'elle'},
 ];
-const handleSelectionChange = (value: string) => {
-  console.log('Selected:', value);
-};
-
-const handleSwitch = (value: boolean) => {
-  console.log('Enabled: ', value);
-};
-
 const hasWrongInput = reactive({
   db_url: false,
   db_username: false,
@@ -416,7 +408,7 @@ async function handleReadChange(value) {
                   </el-tooltip>
                 </el-form-item>
                 <el-form-item label="Database">
-                  <el-select v-model="testingOption.db_type" placeholder="" @change="handleSelectionChange"
+                  <el-select v-model="testingOption.db_type" placeholder=""
                              class="fixed-width">
                     <el-option
                         v-for="option in dbOptions"
@@ -435,7 +427,7 @@ async function handleReadChange(value) {
                   </el-tooltip>
                 </el-form-item>
                 <el-form-item label="Isolation Level">
-                  <el-select v-model="testingOption.db_isolation" placeholder="" @change="handleSelectionChange"
+                  <el-select v-model="testingOption.db_isolation" placeholder=""
                              class="fixed-width">
                     <el-option
                         v-for="option in dbIsolationLevelOptions"
@@ -554,7 +546,6 @@ async function handleReadChange(value) {
                 </el-form-item>
                 <el-form-item label="Skewness" v-if="!testingOption.workload_skipgeneration">
                   <el-select v-model="testingOption.workload_distribution" placeholder=""
-                             @change="handleSelectionChange"
                              class="fixed-width">
                     <el-option
                         v-for="option in distributionOptions"
@@ -572,7 +563,6 @@ async function handleReadChange(value) {
                 </el-form-item>
                 <el-form-item label="History Type" v-if="testingOption.workload_skipgeneration">
                   <el-select v-model="testingOption.history_type" placeholder=""
-                             @change="handleSelectionChange"
                              class="fixed-width"
                   >
                     <el-option
@@ -613,7 +603,6 @@ async function handleReadChange(value) {
                 <el-form-item label="Isolation Level">
                   <el-select v-model="testingOption.checker_isolation" placeholder=""
                              multiple
-                             @change="handleSelectionChange"
                              class="fixed-width">
                     <el-option
                         v-for="option in checkerIsolationLevelOptions"

@@ -9,21 +9,7 @@ from pathlib import Path
 
 
 class Bug:
-    """
-    Initializes the object with the given parameters.
-    Args:
-        bug_id (int): The ID of the bug.
-        db_type (str): The type of the database.
-        db_isolation (str): The isolation level of the database.
-        checker_isolation (str): The isolation level of the checker.
-        timestamp (int): The timestamp of the bug.
-        bug_dir (str): The directory of the bug.
-        config_path (str): The path of the config file.
-        metadata_path (str): The path of the metadata file.
-        log_path (str): The path of the log file.
-    Returns:
-        None
-    """
+    """Archived counterexample, its run artifacts and its editable tag."""
 
     def __init__(self, bug_id, db_type, db_isolation, checker_isolation, timestamp, bug_dir, config_path,
                  metadata_path, log_path, tag_name, tag_type, bug_uid=None):

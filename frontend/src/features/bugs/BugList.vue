@@ -8,25 +8,19 @@ const router = useRouter()
 
 const tableData = ref([])
 
-async function get_bugs() {
-  get_bug_list().then(res => {
-    console.log(res.data)
-    for (let i = 0; i < res.data.length; i++) {
-      tableData.value.push({
-        id: res.data[i].bug_id,
-        uid: res.data[i].bug_uid ?? res.data[i].bug_id,
-        tagName: res.data[i].tag_name,
-        tagType: res.data[i].tag_type,
-        dbType: res.data[i].db_type,
-        dbIsolation: res.data[i].db_isolation,
-        filename: res.data[i].bug_dir,
-        checkerIsolation: res.data[i].checker_isolation.replace('[', '').replace(']', '').replace(/'/g, ""),
-        date: res.data[i].timestamp
-      })
-    }
-    console.log(tableData)
-  })
-}
+onMounted(async () => {
+  const {data} = await get_bug_list()
+  tableData.value = data.map(bug => ({
+    id: bug.bug_id,
+    uid: bug.bug_uid ?? bug.bug_id,
+    tagName: bug.tag_name,
+    tagType: bug.tag_type,
+    dbType: bug.db_type,
+    dbIsolation: bug.db_isolation,
+    checkerIsolation: String(bug.checker_isolation ?? '').replace('[', '').replace(']', '').replace(/'/g, ""),
+    date: bug.timestamp,
+  }))
+})
 
 function handleView(row){
   router.push("/bug_view/" + encodeURIComponent(row.uid))
@@ -38,12 +32,8 @@ function handleDownload(row) {
   })
 }
 
-onMounted(async () => {
-  await get_bugs()
-})
-
 const formatDate = (timestamp) => {
-  return new Date(timestamp).toLocaleDateString(); // 或者使用其他格式化库
+  return new Date(timestamp).toLocaleDateString();
 }
 
 const tagNameType = [
@@ -52,8 +42,7 @@ const tagNameType = [
 ]
 
 const handleChangeTag = (row, tagName, tagType) => {
-  console.log(row, tagName, tagType)
-  change_bug_tag(row.uid, tagName, tagType).then(res => {
+  change_bug_tag(row.uid, tagName, tagType).then(() => {
     row.tagName = tagName
     row.tagType = tagType
   })

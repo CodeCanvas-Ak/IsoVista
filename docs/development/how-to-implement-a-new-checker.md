@@ -18,37 +18,25 @@ mvn -B -DskipTests package
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --list-checkers
 ```
 
-### Range inputs
+## Support a predicate history
 
-`range` is a distinct typed history. A checker must explicitly opt in through `supportsHistoryType`, `rangeLimitation` and `verifyRange`. The default refuses this format. [RangeSnapshot](../../src/main/java/checker/RangeSnapshot.java) shows the bounded reference rule. [Viper](../../src/main/java/checker/Viper/Viper.java) has an additional input guard and keeps its native files in the run archive. The runner checks the observation contract before entering either adapter. Mark a range-only entry with `registerComparison: false`. Register fixed histories with `model: sql-range-insert` as in the [phantom case](../../benchmarks/regression/range-phantom/case.yaml). See the [experiment](../guides/range-insert.md) for the assumptions behind the verdicts.
+The default `supportsHistoryType` excludes predicates. Opt in explicitly and implement the corresponding [Checker](../../src/main/java/checker/Checker.java) hooks. [PredicateType](../../src/main/java/workload/PredicateType.java) binds the loader, plan, collector, assumption and callbacks. [CheckerRunner.runPredicate](../../src/main/java/checker/result/CheckerRunner.java) checks completeness and adapter limitations before verification. Predicate-only entries use `registerComparison: false`.
 
-### RUBiS bid inputs
+| History and guide | Hooks | Required observations |
+| --- | --- | --- |
+| [range](../guides/range-insert.md) | `rangeLimitation`, `verifyRange` | Two complete closed-interval reads and the inserted key. Regression model `sql-range-insert` |
+| [stock-level](../guides/stock-level.md) | `stockLimitation`, `verifyStockLevel` | Deduplicated items, rows and versions. Regression model `tpcc-stock-level` |
+| [ycsb-scan](../guides/ycsb-scan.md) | `scanLimitation`, `verifyScan` | Ordered prefix, limit and displaced row |
+| [smallbank-balance](../guides/smallbank-balance.md) | `balanceLimitation`, `verifyBalance` | Separate monetary amounts and versions for split reads and repeated joins |
+| [rubis-bid](../guides/rubis-bid.md) | `auctionLimitation`, `verifyAuction` | Separate summary and bid-list versions, including empty lists |
+| [twitter-timeline](../guides/twitter-timeline.md) | `timelineLimitation`, `verifyTimeline` | Bound author list for split queries, including authors without posts |
+| [doctor-duty](../guides/doctor-duty.md) | `verifyDuty` | Attempts, roster, counts and outcomes. Only confirmed commits enter the projection |
 
-Use `model: rubis-bid` and `history.type=rubis-bid` with `supportsHistoryType`, `auctionLimitation` and `verifyAuction`. Distinguish an empty list from missing evidence and track summary and list versions separately. See [StoreBid](../guides/rubis-bid.md).
+## Reuse the verification path
 
-### Twitter timeline inputs
+[PolyVerifier](../../src/main/java/checker/PolySI/verifier/PolyVerifier.java) shares consistency checks, constraint generation, pruning, timings and witness fallback. [PolySolver](../../src/main/java/checker/PolySI/verifier/PolySolver.java) handles MonoSAT literals and conflict extraction. SI uses a composition graph and SER uses a merged dependency graph. Check both with the [comparison examples](../guides/run-si-experiment.md#compare-serializability-checkers).
 
-Use `model: twitter-timeline` and `history.type=twitter-timeline` with `supportsHistoryType`, `timelineLimitation` and `verifyTimeline`. A split query binds the first following list. Only the joined control reads membership twice. Preserve authors without posts and declare any dependence on observed statement order. See [Twitter timeline](../guides/twitter-timeline.md).
-
-### Doctor duty inputs
-
-Use `model: doctor-duty` and `history.type=doctor-duty` with `supportsHistoryType` and `verifyDuty`. Validate the schedule, update effects, individual counts, outcomes and final rows before projecting. [Doctor duty](../guides/doctor-duty.md) compares PolySI and PolySER on committed transactions only. An empty final roster is a separate business observation.
-
-### SmallBank Balance inputs
-
-Use `model: smallbank-balance` and `history.type=smallbank-balance` with `supportsHistoryType`, `balanceLimitation` and `verifyBalance`. Distinguish the two components of one Balance from repeated joins. Keep cents and row versions separate. See [Balance and Amalgamate](../guides/smallbank-balance.md).
-
-### YCSB Scan inputs
-
-Use `model: ycsb-scan` and `history.type=ycsb-scan`. Implement `supportsHistoryType`, `scanLimitation` and `verifyScan`. Preserve returned order and distinguish changes within the prefix from inserts beyond the limit. See [YCSB Scan](../guides/ycsb-scan.md) for the guard on conversion to window versions.
-
-### Stock-Level inputs
-
-The [Stock-Level experiment](../guides/stock-level.md) uses `stock-level`. Use `CheckerRunner.runPredicate` with a typed history and opt in via `supportsHistoryType`, `stockLimitation` and `verifyStockLevel`. [StockSnapshot](../../src/main/java/checker/StockSnapshot.java) evaluates complete rows. [StockProjection](../../src/main/java/checker/PolySI/StockProjection.java) checks the additional assumptions needed to project versions into registers. Use `model: tpcc-stock-level` for fixed cases.
-
-### PolySER integration size
-
-Counting physical lines added for this adapter gives 84 lines across the adapter (54), catalog entry (1), Vue selection and compatibility guard (5), regression declarations (9) and SER comparison configuration (15). The existing SERVerifier (244 lines) and SERSolver (193 lines) are unchanged. These counts separate adapter wiring from shared catalog and runner infrastructure, tests and documentation. The [two-checker example](../guides/run-si-experiment.md#compare-serializability-checkers) checks the same register fixtures with both implementations.
+A new JNI adapter also needs [worker eligibility and configuration](../../src/main/java/checker/result/IsolatedCheckerRunner.java). Exercise the packaged JAR with a positive timeout, verify the history and evidence returned by the worker, and check process cleanup. The fixed regression runner already isolates each check.
 
 ## Define the input and result
 

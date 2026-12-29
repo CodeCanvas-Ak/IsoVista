@@ -1,6 +1,6 @@
 # 检查与分析
 
-现在可直接运行[导入或采集历史的 SI 对照](../guides/run-si-experiment.md)和 [PolySI 离线归约](../guides/run-history-reduction.md)。以下是接通[生成与采集](workload-and-history.md)时的设计，交付顺序见[实施路线图](11-roadmap.md)。
+现在可直接运行[导入或采集历史的 SI 对照](../guides/run-si-experiment.md)和 [PolySI 离线归约](../guides/run-history-reduction.md)。本文说明[生成与采集](workload-and-history.md)后的检查假设和实验口径，交付顺序见[实施路线图](11-roadmap.md)。
 
 <a id="checker"></a>
 ## 选择检查器并解读结果
@@ -57,4 +57,4 @@ CLI、固定回归和实验脚本共用 [Checker 清单](../../src/main/resource
 
 - 复用[图接口与原始下载](../../ROADMAP.md#14-fastapi-与-vue-契约)。由后端解析图，前端按稳定的节点与边 ID 展示环、推导和相关事务。缺少标记、仅 SVG 或解析失败时展示可用证据与原因。时间线和谓词差异只引用实际观测。
 - [离线归约](../guides/run-history-reduction.md)保留初态与读来源，使用受限次数的确定性删减。候选必须满足目标判定，最终独立复核 checker 标记的有向环。允许具体边和事务变化。保留原始样本、映射、调用记录和最终证据。
-- 同类反例可按规范化的依赖结构筛选候选，保留原始证据并人工确认。真实数据库复现需另用计划、同步点和多次采集记录复现率，不能由离线拒绝直接推断。
+- [候选比较](../guides/run-history-reduction.md#compare-marked-cycles)按规范化的标记环分组，保留原始证据供人工确认。重采比较单列拒绝率和同一候选的匹配次数，排除基线及离线重放。

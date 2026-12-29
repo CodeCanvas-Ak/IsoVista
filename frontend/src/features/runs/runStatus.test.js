@@ -15,16 +15,12 @@ test('checkerDetails still explains missing graph when note is absent', () => {
 })
 
 test('checkerDetails keeps normal verdicts and errors clean', () => {
-    assert.equal(checkerDetails({status: 'reject', counterexample_ref: 'conflict.dot', counterexample_note: reasonOrNull()}), '')
+    assert.equal(checkerDetails({status: 'reject', counterexample_ref: 'conflict.dot', counterexample_note: null}), '')
     assert.equal(checkerDetails({status: 'accept'}), '')
     assert.equal(checkerDetails({status: 'error', error: 'solver failed', counterexample_ref: null}), 'solver failed')
     assert.equal(checkerDetails({status: 'skipped', skipped_reason: 'unsupported'}, 'skipped'), 'unsupported')
     assert.equal(checkerDetails(null), '')
 })
-
-function reasonOrNull() {
-    return null
-}
 
 test('runStatus still aggregates rejected checks with unavailable graphs as violations', () => {
     const run = {status: 'Finished', bug_count: 1, checker_results: [{status: 'reject', counterexample_ref: null}]}

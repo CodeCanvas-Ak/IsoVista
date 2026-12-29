@@ -55,19 +55,15 @@ async function handleStop(row) {
 let intervalRefreshList = null;
 onMounted(async () => {
   await get_runs()
-  console.log("start refresh list every 3s")
-  intervalRefreshList = setInterval(() => {
-    get_runs()
-  }, 3000)
+  intervalRefreshList = setInterval(get_runs, 3000)
 })
 
 onBeforeUnmount(() => {
-  console.log("stop refresh list")
   clearInterval(intervalRefreshList)
 })
 
 const formatDate = (timestamp) => {
-  return new Date(timestamp).toLocaleDateString(); // 或者使用其他格式化库
+  return new Date(timestamp).toLocaleDateString();
 }
 
 const dialogVisible = ref(false)

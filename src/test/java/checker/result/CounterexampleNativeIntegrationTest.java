@@ -16,7 +16,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -227,7 +226,6 @@ class CounterexampleNativeIntegrationTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void verifiersReuseFirstRoundEvidenceAndFallBackOnlyWhenInsufficient() throws Exception {
         // SER side on a small (50-op) declared reject history.
         History<Long, Long> serHistory = loadHistory("ser-pg-reject");
@@ -247,9 +245,8 @@ class CounterexampleNativeIntegrationTest {
         // Fallback path: drop first-round conflicts from a fresh SERVerifier after its audit.
         SERVerifier<Long, Long> serVerifier = new SERVerifier<>(serHistory);
         assertFalse(serVerifier.audit(true));
-        Field conflictsField = SERVerifier.class.getDeclaredField("conflicts");
-        conflictsField.setAccessible(true);
-        conflictsField.set(serVerifier, Pair.of(new ArrayList<>(), new ArrayList<>()));
+        serVerifier.getConflicts().getLeft().clear();
+        serVerifier.getConflicts().getRight().clear();
         AnomalyInterpreter.resetSolvePasses();
         Path serFallbackDot = dir.resolve("polyser-fallback.dot");
         serVerifier.outputDotFile(serFallbackDot.toString());

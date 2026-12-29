@@ -8,6 +8,7 @@ import history.History;
 import history.Operation;
 import org.junit.jupiter.api.Test;
 import util.ConfigParser;
+import util.Profiler;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -85,10 +86,15 @@ class CheckerCatalogTest {
         history.addOperation(transaction, Operation.Type.WRITE, 1L, 2L);
         assertEquals(CheckerStatus.SKIPPED, CheckerRunner.run(type, IsolationLevel.SERIALIZABLE,
                 key, config, history, "elle", "abc", 0).getStatus());
+        var profiler = Profiler.getInstance();
+        int construction = profiler.getCounter("ONESHOT_CONS");
+        int consistency = profiler.getCounter("SER_VERIFY_INT");
         var failed = CheckerRunner.run(type, IsolationLevel.SERIALIZABLE,
                 key, config, history, "text", "abc", 0);
         assertEquals(CheckerStatus.ERROR, failed.getStatus());
         assertTrue(failed.getError().contains("unique write values"));
+        assertEquals(consistency + 1, profiler.getCounter("SER_VERIFY_INT"));
+        assertEquals(construction + 1, profiler.getCounter("ONESHOT_CONS"));
     }
 
     private static void parse(String json) throws Exception {

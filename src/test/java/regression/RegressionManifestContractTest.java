@@ -1,71 +1,17 @@
 package regression;
 
 import org.junit.jupiter.api.Test;
-import org.opentest4j.AssertionFailedError;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * Manifest contract for benchmarks/regression (88 checks across explicit case IDs).
- * Adding or removing a regression case or check requires an explicit update to the
- * constants below so accidental deletions cannot silently shrink the regression suite.
- */
 class RegressionManifestContractTest {
-    private static final Set<String> EXPECTED_CASE_IDS = Set.of(
-            "balance-pair",
-            "balance-split",
-            "balance-stable",
-            "duty-abort",
-            "duty-deadlock",
-            "duty-read-retry",
-            "duty-retry",
-            "duty-serial",
-            "duty-serial-spare",
-            "duty-skew",
-            "duty-spare",
-            "duty-ydb-retry",
-            "elle-internal-read-reject",
-            "elle-list-append-accept",
-            "range-omitted",
-            "range-outside",
-            "range-phantom",
-            "range-stable",
-            "rubis-first",
-            "rubis-mixed",
-            "rubis-split",
-            "rubis-stable",
-            "rubis-tie",
-            "scan-shift",
-            "scan-stable",
-            "ser-pg-reject",
-            "ser-valid-accept",
-            "si-dgraph-reject",
-            "si-long-accept",
-            "si-long-reject",
-            "si-lost-update",
-            "si-sparse-accept",
-            "si-valid-accept",
-            "si-write-chain",
-            "si-write-chain-blind",
-            "stock-stable",
-            "stock-swap",
-            "tcc-valid-accept",
-            "tcc-yugabyte-reject",
-            "timeline-frozen",
-            "timeline-mixed",
-            "timeline-silent",
-            "timeline-stable"
-    );
-
-
+    // One explicit baseline protects both case IDs and individual checker verdicts.
     private static final Set<String> EXPECTED_CHECKS = Set.of(
             "balance-pair|BalanceSnapshot|BALANCE_SNAPSHOT_ISOLATION|reject",
             "balance-pair|PolySI|SNAPSHOT_ISOLATION|reject",
@@ -157,76 +103,33 @@ class RegressionManifestContractTest {
             "timeline-stable|TimelineSnapshot|TIMELINE_SNAPSHOT_ISOLATION|accept"
     );
 
-
-    private static List<RegressionCase> loadAllCases() throws Exception {
-        Path root = Path.of("benchmarks", "regression");
-        assertTrue(Files.isDirectory(root), "benchmarks/regression directory is missing");
-        List<RegressionCase> cases = new ArrayList<>();
-        try (var stream = Files.list(root)) {
-            for (Path dir : stream.filter(Files::isDirectory).sorted().collect(Collectors.toList())) {
-                Path manifest = dir.resolve("case.yaml");
-                if (Files.isRegularFile(manifest)) {
-                    cases.add(RegressionSuite.loadCase(manifest));
-                }
-            }
-        }
-        return cases;
-    }
-
-    private static Set<String> idsOf(List<RegressionCase> cases) {
-        return cases.stream().map(RegressionCase::getId).collect(Collectors.toCollection(HashSet::new));
-    }
-
-    private static List<String> tuplesOf(List<RegressionCase> cases) {
-        List<String> tuples = new ArrayList<>();
-        for (RegressionCase c : cases) {
-            for (RegressionCheck check : c.getChecks()) {
-                tuples.add(c.getId() + "|" + check.getChecker() + "|" + check.getIsolation() + "|" + check.getVerdict());
-            }
-        }
-        return tuples;
-    }
-
-    static void assertMatchesBaseline(Set<String> actualIds, List<String> actualTuples) {
-        Set<String> missingIds = new HashSet<>(EXPECTED_CASE_IDS);
-        missingIds.removeAll(actualIds);
-        Set<String> unexpectedIds = new HashSet<>(actualIds);
-        unexpectedIds.removeAll(EXPECTED_CASE_IDS);
-        assertTrue(missingIds.isEmpty() && unexpectedIds.isEmpty(),
-                () -> "Regression case IDs changed. Missing: " + missingIds + ", unexpected: " + unexpectedIds
-                        + ". If intentional, update EXPECTED_CASE_IDS explicitly.");
-
-        Set<String> actualTupleSet = new HashSet<>(actualTuples);
-        Set<String> missingChecks = new HashSet<>(EXPECTED_CHECKS);
-        missingChecks.removeAll(actualTupleSet);
-        Set<String> unexpectedChecks = new HashSet<>(actualTupleSet);
-        unexpectedChecks.removeAll(EXPECTED_CHECKS);
-        assertTrue(actualTuples.size() == EXPECTED_CHECKS.size() && missingChecks.isEmpty() && unexpectedChecks.isEmpty(),
-                () -> "Regression check tuples changed (expected " + EXPECTED_CHECKS.size() + ", got " + actualTuples.size()
-                        + "). Missing: " + missingChecks + ", unexpected: " + unexpectedChecks
-                        + ". If intentional, update EXPECTED_CHECKS explicitly.");
-    }
-
     @Test
     void manifestMatchesExplicitCaseAndCheckBaseline() throws Exception {
-        List<RegressionCase> cases = loadAllCases();
-        assertEquals(EXPECTED_CASE_IDS.size(), cases.size(), "number of case.yaml manifests differs from baseline");
-        assertMatchesBaseline(idsOf(cases), tuplesOf(cases));
-    }
-
-    @Test
-    void deletingOneCaseOrOneCheckFailsTheContract() {
-        Set<String> ids = new HashSet<>(EXPECTED_CASE_IDS);
-        String victimId = ids.iterator().next();
-        Set<String> reducedIds = new HashSet<>(ids);
-        reducedIds.remove(victimId);
-        List<String> fullTuples = new ArrayList<>(EXPECTED_CHECKS);
-        assertThrows(AssertionFailedError.class,
-                () -> assertMatchesBaseline(reducedIds, fullTuples), "removing case " + victimId + " must fail");
-
-        String victimTuple = fullTuples.remove(fullTuples.size() - 1);
-        assertThrows(AssertionFailedError.class,
-                () -> assertMatchesBaseline(new HashSet<>(EXPECTED_CASE_IDS), fullTuples),
-                "removing check " + victimTuple + " must fail");
+        var ids = new HashSet<String>();
+        var checks = new HashSet<String>();
+        try (var directories = Files.list(Path.of("benchmarks", "regression"))) {
+            for (var dir : directories.filter(Files::isDirectory).sorted().collect(Collectors.toList())) {
+                var manifest = dir.resolve("case.yaml");
+                if (!Files.isRegularFile(manifest)) continue;
+                var entry = RegressionSuite.loadCase(manifest);
+                String id = entry.getId();
+                assertFalse(id.isBlank(), manifest.toString());
+                assertTrue(ids.add(id), "Duplicate case ID: " + id);
+                assertTrue(Files.isRegularFile(dir.resolve(entry.getHistory())), id + " points to a missing history");
+                assertFalse(entry.getChecks().isEmpty(), id + " has no checks");
+                boolean rejects = false;
+                for (var check : entry.getChecks()) {
+                    if (Set.of("PolySI", "PolySER", "SMT_SI", "SMT_SER").contains(check.getChecker())) {
+                        assertTrue(check.requiresOrEmpty().contains("native-monosat"), manifest.toString());
+                    }
+                    rejects |= "reject".equalsIgnoreCase(check.getVerdict());
+                    String key = String.join("|", id, check.getChecker(), check.getIsolation(), check.getVerdict());
+                    assertTrue(checks.add(key), "Duplicate check: " + key);
+                }
+                assertEquals(rejects, !entry.anomaliesOrEmpty().isEmpty(),
+                        id + " must declare anomalies exactly when it expects a rejection");
+            }
+        }
+        assertEquals(EXPECTED_CHECKS, checks, "Update the baseline only for intentional changes");
     }
 }

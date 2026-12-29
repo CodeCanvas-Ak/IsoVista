@@ -1,44 +1,28 @@
 package collector.maria;
 
-import collector.Collector;
-import history.History;
-import lombok.SneakyThrows;
+import collector.DBClient;
+import collector.RegisterCollector;
 
 import java.util.Properties;
 
-public class MariaCollector extends Collector<Long, Long> {
+public class MariaCollector extends RegisterCollector {
     public static final String NAME = "MARIA";
 
     static {
-        try {
-            Class.forName("org.mariadb.jdbc.Driver");
-        } catch (ClassNotFoundException e) {
-            throw new RuntimeException(e);
-        }
+        loadDriver("org.mariadb.jdbc.Driver");
     }
 
-    @SneakyThrows
     public MariaCollector(Properties config) {
         super(config);
     }
 
     @Override
-    public History<Long, Long> collect(History<Long, Long> history) {
-        return collectRegisters(history, () -> new MariaClient(url, username, password, registerTable));
+    protected DBClient newClient() {
+        return new MariaClient(url, username, password, registerTable);
     }
 
     @Override
     protected void createTable() {
         createRegisterTable("DATABASE", "var BIGINT(64) UNSIGNED NOT NULL PRIMARY KEY, val BIGINT(64) UNSIGNED NOT NULL");
-    }
-
-    @Override
-    protected void createVariables(long nKey) {
-        initializeRegisterRows(nKey);
-    }
-
-    @Override
-    protected void dropDatabase() {
-        dropRegisterTable();
     }
 }
