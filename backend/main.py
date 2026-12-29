@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from .jdbc_cleanup import WARNING as CLEANUP_WARNING, pending_tables
     from .metrics import build_profile_result, runtime_info, runtime_stages
     from .graph_view import graph_response, read_dot
     from .result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, refresh_indexes, write_json
@@ -33,6 +34,7 @@ if __package__:
         load_checker_catalog, normalize_options, packaged_history, property_value, save_upload,
     )
 else:
+    from jdbc_cleanup import WARNING as CLEANUP_WARNING, pending_tables
     from metrics import build_profile_result, runtime_info, runtime_stages
     from graph_view import graph_response, read_dot
     from result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, refresh_indexes, write_json
@@ -587,12 +589,11 @@ def execute_run(run):
             run.error = str(error)
         # Pending DDL is evidence for manual inspection, never authorization to drop a table.
         try:
-            pending = sorted(p.stem for p in work_dir.glob("dbtest.variables_*.pending")
-                             if re.fullmatch(r"dbtest\.variables_[0-9a-f]{32}", p.stem))
+            pending = pending_tables(work_dir)
         except OSError:
             pending = []
         if pending:
-            error = RuntimeError(f"{error}. JDBC cleanup unconfirmed. Check table(s) " + ", ".join(pending))
+            error = RuntimeError(f"{error}. {CLEANUP_WARNING}" + ", ".join(pending))
             with run_lock:
                 run.error = str(error)
         print(f"Run {status.lower()}: {error}")

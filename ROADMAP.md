@@ -136,7 +136,7 @@ docker run --init --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /works
 
 ## 3. 当前风险
 
-- **停止与清理**　Windows 在 Job Object 挂接失败时也会给退出钩子 3 秒清理时间，再按根 PID 终止进程树。强制结束或 JDBC 阻塞仍可能留下私有表。新版 Web 与 JAR 会把未确认删除的寄存器表名写入失败或停止归档的 `error`，须在原库核实。`Stopped` 只表示任务停止。[三库停止探针](scripts/standalone/README.md#stop-a-running-jdbc-workload)核对会话、表和恢复。
+- **停止与清理**　Windows 在 Job Object 挂接失败时也会给退出钩子 3 秒清理时间，再按根 PID 终止进程树。强制结束或 JDBC 阻塞仍可能留下私有表。新版 Web 与 JAR 会把未确认删除的寄存器表名写入失败或停止归档的 `error`，须在原库核实。`Stopped` 只表示任务停止。[三库停止探针](scripts/standalone/README.md#stop-a-running-jdbc-workload)核对会话、表和恢复。后端进程中断时，可用[只读核查工具](scripts/standalone/README.md#inspect-possible-jdbc-leftovers-without-modifying-the-database)汇总工作目录和归档证据，再与原库表清单比对。
 - **超时**　支持当前格式的 PolySI、PolySER、SMT_SI、SMT_SER 在 `checker.timeout_ms>0` 时进入[独立 JVM](src/main/java/checker/result/IsolatedCheckerRunner.java)。超时销毁子进程树。固定回归每项自带独立 JVM，避免嵌套。外部工具使用独立进程，退出失败或缺失结果不能计作判定。
 - **判定与解释**　读来源推断要求同键写值唯一，PolySI、PolySER 和 SMT 对重复写值报错。PolySI 和 PolySER 先复用首轮冲突，必要时再做一次无剪枝求解。无法确认有向环时保留拒绝和说明。更换版本或求解顺序可能改变所选环。Elle 的 SVG 依赖 Graphviz，Viper 无反例图。
 - **SMT_SI 边界**　稀疏事务号在原生输入中压紧。寄存器历史的原生接受还要经过[写冲突、提交与事件顺序复核](docs/guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance)。事件检查按每键隐式段扫描、读屏障压缩与延迟开启/写汇拓扑调度消除跨会话热键的二次项展开，在 2,048 事务和 8,192 事件以内使用有界搜索。超过任一限制、仍在 16,384 事务和 65,536 事件以内时，跳过可达矩阵，检查一次拓扑排序。必需边成环可判不可行，满足全部约束的顺序可判可行。候选顺序不满足约束、超过新上限或搜索耗尽时记录不完整并尝试投影复核（依次剥离只读观察者、未观测盲写与未观测写者）。投影可行不能证明原历史可行，仍可能漏判。

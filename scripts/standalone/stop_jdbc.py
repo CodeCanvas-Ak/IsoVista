@@ -1,7 +1,8 @@
 """Run the Web stop path against disposable local JDBC databases."""
 import argparse
-from contextlib import chdir, nullcontext
+from contextlib import chdir, contextmanager, nullcontext
 import json
+import multiprocessing
 import re
 from unittest.mock import patch
 from pathlib import Path
@@ -35,7 +36,57 @@ def wait_for(check, seconds=45):
 IMAGES = {"postgres": "postgres:16-alpine", "mysql": "mysql:9.3", "mariadb": "mariadb:11.4"}
 
 
-def exercise(base, engine, password, mode):
+def serve_crash_target(jar, endpoint):
+    """Spawned in the temporary workspace. Its Windows job owns the Java tree."""
+    from backend import main as worker
+    worker.dbtest_path = str(jar)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        endpoint.send(f"http://127.0.0.1:{sock.getsockname()[1]}")
+        endpoint.close()
+        uvicorn.Server(uvicorn.Config(worker.app, log_level="warning")).run(sockets=[sock])
+
+
+@contextmanager
+def crash_target(jar):
+    reader, writer = multiprocessing.Pipe(duplex=False)
+    with reader, writer:
+        process = multiprocessing.Process(target=serve_crash_target, args=(jar, writer))
+        process.start()
+        try:
+            writer.close()
+            if not reader.poll(20):
+                raise TimeoutError("Crash target did not bind")
+            url = reader.recv()
+
+            def ready():
+                try:
+                    with urlopen(url + "/run_list", timeout=2) as response:
+                        return response.status == 200
+                except OSError:
+                    return False
+
+            wait_for(ready)
+            yield url, process
+        finally:
+            if process.is_alive():
+                process.kill()
+            process.join(10)
+            process.close()
+
+
+def inspect_pending(uid, table, inventory, source):
+    path = Path("inventory.txt")
+    path.write_text(inventory, encoding="utf8")
+    tool = Path(__file__).resolve().parents[2] / "backend" / "jdbc_cleanup.py"
+    result = subprocess.run([sys.executable, str(tool), "--run", uid, "--inventory", str(path)],
+                            capture_output=True, text=True, timeout=10)
+    expected = dict(run_uid=uid, table="dbtest." + table, evidence=source, inventory="visible")
+    if result.returncode != 1 or json.loads(result.stdout) != {"candidates": [expected], "issues": []}:
+        raise RuntimeError("Unexpected pending-table inspection: " + result.stdout + result.stderr)
+
+
+def exercise(base, engine, password, mode, jar):
     pg = engine == "postgres"
     port = 5432 if pg else 3306
     settings = ["-e", "POSTGRES_PASSWORD=" + password] if pg else [
@@ -47,12 +98,15 @@ def exercise(base, engine, password, mode):
     container = docker("run", "--rm", "-d", "-p", f"127.0.0.1::{port}", *settings, IMAGES[engine], *options)
     try:
         mapped = docker("port", container, f"{port}/tcp").split(":")[-1]
-        check_database(base, engine, container, password, mapped, mode)
+        target = crash_target(jar) if mode == "worker-crash" else nullcontext((base, None))
+        with target as (endpoint, worker):
+            check_database(endpoint, engine, container, password, mapped, mode, worker, base)
     finally:
         docker("rm", "-f", container)
 
 
-def check_database(base, engine, container, password, port, mode):
+def check_database(base, engine, container, password, port, mode, worker, recovery_base):
+    interrupted = mode in ("hard", "worker-crash")
     pg = engine == "postgres"
     kind = {"postgres": "POSTGRES-SAVE", "mysql": "MYSQL", "mariadb": "MARIA"}[engine]
     if pg:
@@ -131,9 +185,11 @@ def check_database(base, engine, container, password, port, mode):
                     "SELECT count(*) FROM information_schema.processlist WHERE user='stop_probe'")
         wait_for(lambda: sql(sessions) == "0", 5)
         remaining = sql("SELECT table_name FROM information_schema.tables WHERE table_schema='dbtest' ORDER BY table_name")
-        expected = "keep_me" + ("\n" + table if mode == "hard" else "")
+        expected = "keep_me" + ("\n" + table if interrupted else "")
         if remaining != expected:
             raise RuntimeError("Unexpected tables after cleanup: " + remaining)
+        if interrupted:
+            inspect_pending(uid, table, remaining, ["workspace"] if worker else ["metadata.json", "run.json"])
 
     wait_for(ready)
     sql("CREATE SCHEMA IF NOT EXISTS dbtest; CREATE TABLE dbtest.keep_me (id int)")
@@ -141,20 +197,28 @@ def check_database(base, engine, container, password, port, mode):
     table = wait_for(locked)
     if not re.fullmatch(r"variables_[0-9a-f]{32}", table):
         raise RuntimeError("Expected one locked private table")
-    start = time.monotonic()
-    request("/stop?run=" + uid, "PUT")
-    print(uid, table, "stop ms", round(1000 * (time.monotonic() - start)))
-    archived(uid, "Stopped")
-    try:
-        request("/stop?run=" + uid, "PUT")
-    except HTTPError as error:
-        if error.code != 409:
-            raise
+    if worker:
+        worker.kill()
+        worker.join(10)
+        if worker.is_alive():
+            raise RuntimeError("Probe worker did not stop")
+        base = recovery_base
+        print(uid, table, "worker interrupted")
     else:
-        raise RuntimeError("Duplicate stop accepted")
+        start = time.monotonic()
+        request("/stop?run=" + uid, "PUT")
+        print(uid, table, "stop ms", round(1000 * (time.monotonic() - start)))
+        archived(uid, "Stopped")
+        try:
+            request("/stop?run=" + uid, "PUT")
+        except HTTPError as error:
+            if error.code != 409:
+                raise
+        else:
+            raise RuntimeError("Duplicate stop accepted")
     check_cleanup()
     print("JDBC sessions closed, unrelated table preserved, private table",
-          "identified in both archives and retained until container removal" if mode == "hard" else "dropped")
+          "confirmed by inventory until container removal" if interrupted else "dropped")
     next_uid = launch(2)
     wait_for(lambda: status(next_uid) not in ("Pending", "Running"))
     archived(next_uid, "Finished")
@@ -166,8 +230,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
     parser.add_argument("--engine", choices=[*IMAGES, "all"], default="postgres")
-    parser.add_argument("--mode", choices=["normal", "no-job", "hard"], default="normal",
-                        help="Windows fault injection: deny the Job Object or close the stop pipe")
+    parser.add_argument("--mode", choices=["normal", "no-job", "hard", "worker-crash"], default="normal",
+                        help="Windows fault injection: deny the Job Object, close the stop pipe or kill a disposable worker")
     args = parser.parse_args()
     if args.mode != "normal" and sys.platform != "win32":
         parser.error("fault injection requires the Windows worker")
@@ -197,7 +261,7 @@ def main():
             with fault:
                 for engine in (IMAGES if args.engine == "all" else [args.engine]):
                     print("Testing", IMAGES[engine], args.mode, flush=True)
-                    exercise(f"http://127.0.0.1:{sock.getsockname()[1]}", engine, password, args.mode)
+                    exercise(f"http://127.0.0.1:{sock.getsockname()[1]}", engine, password, args.mode, jar)
         finally:
             server.should_exit = True
             thread.join(10)
