@@ -176,6 +176,8 @@ The last command works offline. It rechecks measurements, resource limits, hashe
 
 ## Register behaviour coverage
 
+Before counting retries, delivery verification walks each session in plan order. Every attempt must start with a begin record, match the planned requests and responses up to any failure, and end with a confirmed commit or rollback. A failed request can lack a response. Sessions may interleave. Extra transaction records, missing rollback evidence and attempts beyond the recorded limit invalidate the capture.
+
 For complete version 2 PostgreSQL archives, count captures that exhibit each behaviour. A checker repeat never adds a capture. The report rejects duplicate trace hashes and uses the delivery checks above. It pools observations by isolation and retains archive paths, versions and hashes for review. Supply comparable environments when interpreting differences.
 
 ```sh

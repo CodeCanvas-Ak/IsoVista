@@ -8,6 +8,47 @@ from analyze import analyze, collect, completed, load, observed_summary, sha256,
 from run import ROOT, load_config, schedule, write_json
 
 
+class AttemptTest(unittest.TestCase):
+    def test_interleaved_retries(self):
+        step = dict(type="WRITE", key=1, value=2)
+        sessions = [dict(id=i, transactions=[dict(id=i, operations=[step])]) for i in (1, 2)]
+        summary = dict(capture_id="sample", max_attempts=3)
+
+        def events(sid, attempt, kinds):
+            for kind in kinds.split():
+                row = dict(session_id=sid, capture_id="sample", record_type=kind)
+                if kind != "session":
+                    row.update(txn_id=sid, attempt=attempt)
+                if kind in ("request", "operation"):
+                    row.update(op_id=1, type="write", key=1, value=2)
+                if kind == "transaction":
+                    row.update(status="aborted" if "rollback" in kinds else "committed")
+                yield row
+
+        success = "begin request operation commit_request transaction"
+        trace = [*events(1, 0, "session begin request"),
+                 *events(2, 0, "session " + success),
+                 *events(1, 0, "rollback transaction"),
+                 *events(1, 1, "begin request operation commit_request rollback transaction"),
+                 *events(1, 2, success)]
+        capture.validate_attempts(sessions, trace, summary)
+        for index in (0, 1, 8, 9, -2, -1):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                invalid = trace.copy()
+                invalid.pop(index)
+                capture.validate_attempts(sessions, invalid, summary)
+        for extra in (trace[0], dict(trace[0], session_id=3), dict(trace[-1], txn_id=99999)):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                capture.validate_attempts(sessions, trace + [extra], summary)
+        for field in ("key", "attempt", "capture_id", "op_id", "value"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                invalid = trace.copy()
+                invalid[2] = dict(trace[2], **{field: 42})
+                capture.validate_attempts(sessions, invalid, summary)
+        with self.assertRaises(ValueError):
+            capture.validate_attempts(sessions, trace, dict(summary, max_attempts=2))
+
+
 class CaptureExperimentTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

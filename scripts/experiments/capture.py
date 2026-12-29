@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 
 from analyze import load, sha256, verify_evidence
 from protocol import CAPABILITIES
@@ -201,6 +201,68 @@ def validate_projection(sessions, events, outcomes, history):
         raise ValueError("Frozen history differs from committed trace")
 
 
+def validate_attempts(sessions, events, summary):
+    """Reconcile each session independently. Other sessions can interleave at any point."""
+    streams = defaultdict(deque)
+    for event in events:
+        sid = event["session_id"]
+        if type(sid) is not int or event.get("capture_id") != summary["capture_id"]:
+            raise ValueError("Invalid session or capture identity")
+        streams[sid].append(event)
+
+    for session in sessions:
+        sid = session["id"]
+        stream = streams.pop(sid, None)
+        if not stream or stream.popleft().get("record_type") != "session":
+            raise ValueError(f"Missing session start: {sid}")
+        for txn in session["transactions"]:
+            tid = txn["id"]
+            attempt = 0
+            while True:
+                def take():
+                    event = stream.popleft() if stream else {}
+                    if (type(event.get("txn_id")) is not int or event["txn_id"] != tid
+                            or type(event.get("attempt")) is not int or event["attempt"] != attempt):
+                        raise ValueError(f"Unexpected transaction or attempt: {sid}/{tid}/{attempt}")
+                    return event
+
+                if attempt >= summary["max_attempts"] or take()["record_type"] != "begin":
+                    raise ValueError(f"Invalid attempt start: {tid}/{attempt}")
+                event = take()
+                for index, step in enumerate(txn["operations"], 1):
+                    if event["record_type"] == "wait" and event.get("op_id") == index:
+                        event = take()
+                    if event["record_type"] == "rollback":
+                        break
+                    for kind in ("request", "operation"):
+                        if (event["record_type"] != kind or event.get("op_id") != index
+                                or event.get("type") != step["type"].lower() or event.get("key") != step["key"]
+                                or (step["type"] == "WRITE" and event.get("value") != step["value"])):
+                            raise ValueError(f"Invalid {kind}: {tid}/{attempt}/{index}")
+                        event = take()
+                        if event["record_type"] == "rollback":
+                            break  # a failed request need not have a response
+                    if event["record_type"] == "rollback":
+                        break
+                if event["record_type"] == "commit_request":
+                    event = take()
+                elif event["record_type"] != "rollback":
+                    raise ValueError(f"Missing commit request or rollback: {tid}/{attempt}")
+                aborted = event["record_type"] == "rollback"
+                if aborted:
+                    event = take()
+                if (event["record_type"] != "transaction"
+                        or event["status"] != ("aborted" if aborted else "committed")):
+                    raise ValueError(f"Invalid attempt outcome: {tid}/{attempt}")
+                if not aborted or not stream or stream[0].get("txn_id") != tid:
+                    break
+                attempt += 1
+        if stream:
+            raise ValueError(f"Unexpected trailing events in session {sid}")
+    if streams:
+        raise ValueError("Unexpected session in capture")
+
+
 def inspect_capture(source, plan, evidence):
     summary = load(evidence / "capture.json")
     isolation = source["db_isolation"]
@@ -218,6 +280,7 @@ def inspect_capture(source, plan, evidence):
             or summary["planned"] != len(summary["outcomes"])
             or summary["planned"] != sum(len(s["transactions"]) for s in sessions)):
         raise ValueError("Capture did not reconcile with plan, isolation or history")
+    validate_attempts(sessions, events, summary)
     validate_projection(sessions, events, summary["outcomes"], history)
     result = {"sha256": summary["history_sha256"], "transactions": summary["committed"],
               "database_version": summary["database_version"], "driver_version": summary["driver_version"]}
