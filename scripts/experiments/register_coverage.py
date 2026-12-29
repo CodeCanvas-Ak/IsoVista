@@ -77,6 +77,8 @@ def select(rows, goals, *, distinct_plans=False):
             break
         source = ({"candidate": best["candidate"]} if "candidate" in best
                   else {"archive": best["archive"], "case": best["case"]})
+        if "retry" in added and "opposing_writes" in best:
+            source["opposing_writes"] = best["opposing_writes"]
         examples.append(dict(source, plan=best["plan"], adds=sorted(added)))
         remaining -= added
         if distinct_plans:
@@ -152,7 +154,28 @@ def predict_features(sessions):
     return features
 
 
-def generated_candidates(directory, seen):
+def opposing_writes(sessions):
+    """Find two shared keys acquired in reverse order by different sessions."""
+    previous = {}
+    for session in sessions:
+        for txn in session["transactions"]:
+            order = dict.fromkeys(op["key"] for op in txn["operations"] if op["type"] == "WRITE")
+            for sid, transactions in previous.items():
+                if sid == session["id"]:
+                    continue
+                for tid, positions in transactions:
+                    last = None
+                    for key in order:
+                        if key not in positions:
+                            continue
+                        if last is not None and positions[key] < positions[last]:
+                            return dict(transactions=[tid, txn["id"]], keys=[key, last])
+                        last = key
+            previous.setdefault(session["id"], []).append(
+                (txn["id"], {key: i for i, key in enumerate(order)}))
+
+
+def generated_candidates(directory, seen, probe_retry=False):
     """Read a Java --save-plans batch in manifest order, checking each exact input."""
     for line in (directory / "manifest.jsonl").read_text(encoding="utf-8").splitlines():
         entry = json.loads(line)
@@ -174,11 +197,15 @@ def generated_candidates(directory, seen):
             raise ValueError(f"Expected a matching general register plan: {name}")
         if digest not in seen:
             features = predict_features(plan["sessions"])
-            yield dict(candidate=path.as_posix(), plan=digest,
+            row = dict(candidate=path.as_posix(), plan=digest,
                        events={key: int(key in features) for key in FEATURES})
+            if probe_retry and (pair := opposing_writes(plan["sessions"])):
+                row["opposing_writes"] = pair
+                row["events"]["retry"] = 1
+            yield row
 
 
-def propose(results, target, pool=None):
+def propose(results, target, pool=None, probe_retry=False):
     if target not in results:
         raise ValueError("Missing target baseline")
     baseline = results[target]
@@ -187,7 +214,7 @@ def propose(results, target, pool=None):
         candidates = [row for level, group in results.items() if level != target
                       for row in group["observations"] if not row["scheduled"] and row["plan"] not in seen]
     else:
-        candidates = list(generated_candidates(pool, seen))
+        candidates = list(generated_candidates(pool, seen, probe_retry and "retry" in baseline["missing"]))
     picks = select(candidates, baseline["missing"], distinct_plans=True)
     if not picks:
         raise ValueError("No untried free-running plan covers a gap")
@@ -202,8 +229,8 @@ def propose(results, target, pool=None):
     return config, dict(template=str(template), target=target, missing=baseline["missing"], picks=picks)
 
 
-def evaluate(results, target, output, pool=None):
-    config, selection = propose(results, target, pool)
+def evaluate(results, target, output, pool=None, probe_retry=False):
+    config, selection = propose(results, target, pool, probe_retry)
     if yaml.safe_load((output / "experiment.yaml").read_text(encoding="utf-8")) != config:
         raise ValueError("Different probe configuration")
     observations = report([output])[target]["observations"]
@@ -226,6 +253,8 @@ if __name__ == "__main__":
     parser.add_argument("archives", type=Path, nargs="+")
     parser.add_argument("--target", choices=ISOLATIONS)
     parser.add_argument("--candidates", type=Path, help="select from a general --save-plans directory")
+    parser.add_argument("--probe-retry", action="store_true",
+                        help="try reverse write orders for a missing retry without assuming a deadlock")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--prepare", type=Path)
     action.add_argument("--evaluate", type=Path)
@@ -234,16 +263,18 @@ if __name__ == "__main__":
         parser.error("Pair --target with --prepare or --evaluate")
     if args.candidates and not args.target:
         parser.error("--candidates requires --target and --prepare or --evaluate")
+    if args.probe_retry and not args.candidates:
+        parser.error("--probe-retry requires --candidates")
     results = report(args.archives)
     if args.prepare:
         try:
-            config, selection = propose(results, args.target, args.candidates)
+            config, selection = propose(results, args.target, args.candidates, args.probe_retry)
         except ValueError as error:
             parser.error(str(error))
         args.prepare.mkdir(parents=True, exist_ok=False)
         (args.prepare / "experiment.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
         (args.prepare / "selection.json").write_text(json.dumps(selection, indent=2), encoding="utf-8")
     elif args.evaluate:
-        print(json.dumps(evaluate(results, args.target, args.evaluate, args.candidates), indent=2))
+        print(json.dumps(evaluate(results, args.target, args.evaluate, args.candidates, args.probe_retry), indent=2))
     else:
         print(json.dumps(results, indent=2))

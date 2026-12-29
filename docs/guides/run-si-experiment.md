@@ -237,6 +237,8 @@ python scripts/experiments/register_coverage.py result/write-conflicts
 python scripts/experiments/read_changes.py result/write-conflicts
 ```
 
+To target a missing retry, pass the optional flag `--probe-retry` alongside `--candidates` during both preparation and evaluation. The selector considers pairs of transactions in different sessions that first write two shared keys in reverse order. The selection records the transaction IDs and keys in the first transaction's order. This is a contention opportunity only. A completed run without retries records a miss. Repeated writes do not change the order, and checker repeats do not rerun the database. The selector never predicts final aborts.
+
 The general generator produced 64 plans with seed 43, two sessions, one transaction per session, eight operations, two uniform keys and read proportion 0.5. Plan 17 first writes keys in opposite orders. Plan 42 first writes them in the same order. They differ in other operations too. Both run at READ COMMITTED without scheduled waits. Outcomes depend on interleaving, so the experiment leaves expectations unknown.
 
 For a retry, inspect the abort SQLSTATE, rollback and subsequent attempt in trace.jsonl. Only committed attempts enter history.txt. For lost updates, look for two committed transactions that read the same version of one key before both updating it. SI forbids overlapping writers of that key. If they were serialized, the second could no longer read that same predecessor under the unique-version assumption. This is an SI check on an RC history.

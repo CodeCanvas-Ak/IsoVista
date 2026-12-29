@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from register_coverage import FEATURES, count_events, evaluate, generated_candidates, predict_features, propose, summarize
+from register_coverage import opposing_writes, FEATURES, count_events, evaluate, generated_candidates, predict_features, propose, summarize
 from reduce import TextHistory
 
 
@@ -59,6 +59,43 @@ class CoverageTest(unittest.TestCase):
         results["rc"] = summarize([row("a"), row("c")])
         with self.assertRaisesRegex(ValueError, "No untried"):
             propose(results, "rc")
+
+    def test_opposing_first_writes_require_two_sessions_and_two_shared_keys(self):
+        def transaction(tid, *keys):
+            return dict(id=tid, operations=[dict(type="WRITE", key=k) for k in keys])
+
+        a = transaction(1, 4, 2, 1, 2)
+        b = transaction(2, 1, 3, 2)
+        first = dict(id=1, transactions=[a])
+        other = dict(id=2, transactions=[b])
+        self.assertEqual({"transactions": [1, 2], "keys": [2, 1]}, opposing_writes([first, other]))
+        self.assertIsNone(opposing_writes([dict(id=1, transactions=[a, b])]))
+        for txns in ([transaction(2, 2, 1, 2)], [transaction(2, 1), transaction(3, 2)]):
+            self.assertIsNone(opposing_writes([first, dict(id=2, transactions=txns)]))
+
+    @patch("register_coverage.inspect", return_value=({"image_id": "fixed"}, {}, {}, {}))
+    def test_retry_selection_is_opt_in_and_stops_after_hit(self, _):
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = Path(tmp)
+            plan = pool / "point-1-history-1.json"
+            doc = json.loads(Path("examples/plans/repeat-read.json").read_bytes())
+            for session, keys in zip(doc["sessions"], [(1, 2), (2, 1)], strict=True):
+                session["transactions"][0]["operations"] = [
+                    dict(type="WRITE", key=k, value=session["id"]) for k in keys]
+            plan.write_text(json.dumps(doc))
+            entry = dict(file=plan.name, plan_sha256=hashlib.sha256(plan.read_bytes()).hexdigest(),
+                         history_index=doc["historyIndex"], instance_id=doc["instanceId"],
+                         seed=doc["parameters"]["seed"])
+            (pool / "manifest.jsonl").write_text(json.dumps(entry))
+            groups = {"rc": summarize([row("base", "multi_session_write")])}
+            with self.assertRaisesRegex(ValueError, "No untried"):
+                propose(groups, "rc", pool)
+            _, selection = propose(groups, "rc", pool, probe_retry=True)
+            self.assertEqual(["retry"], selection["picks"][0]["adds"])
+            self.assertEqual([1, 2], selection["picks"][0]["opposing_writes"]["keys"])
+            groups["rc"] = summarize([row("new", "multi_session_write", "retry")])
+            with self.assertRaisesRegex(ValueError, "No untried"):
+                propose(groups, "rc", pool, probe_retry=True)
 
     def test_prediction_respects_transaction_boundaries_and_competing_writers(self):
         read, write = dict(type="READ", key=1), dict(type="WRITE", key=1)
