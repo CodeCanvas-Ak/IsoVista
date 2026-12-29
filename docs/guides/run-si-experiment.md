@@ -22,7 +22,7 @@ python scripts/experiments/run.py benchmarks/experiments/viper-tail.yaml --outpu
 python scripts/experiments/analyze.py result/viper-tail
 ```
 
-Read `analysis/report.md` alongside `measurements.csv` and `stages.csv` in the same directory. Rebuilding the report requires only the archive. An incomplete experiment returns a nonzero exit code and retains its recorded outcomes.
+Read `analysis/report.md` alongside `measurements.csv` and `stages.csv` in the same directory. In mixed experiments, the phase table and `stages.csv` include verified observations with unknown expectations, grouped in the table by actual verdict. Timing plots for known cases use only checks that match their expected verdicts. Rebuilding the report requires only the archive. An incomplete experiment returns a nonzero exit code and retains its recorded outcomes.
 
 | Metric | Interpretation |
 | --- | --- |

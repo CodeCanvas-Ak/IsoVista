@@ -16,6 +16,20 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("| free | Viper | accept | Solving | 1 | 0 | 0 |", lines)
         self.assertIn("| free | Viper | reject | Solving | 1 | 100 | 100 |", lines)
 
+    def test_mixed_expectations_keep_verified_observed_phases_separate(self):
+        base = dict(checker="PolySI", transactions=2, expected="unknown", case="free",
+                    limits_verified=True, status="reject", checker_ms=25, stages_ms={"Solve": 20})
+        rows = [dict(base, id="known", case="control", expected="reject"),
+                dict(base, id="wrong", case="control", expected="reject", status="accept"),
+                dict(base, id="observed"), dict(base, id="other", status="accept"),
+                dict(base, id="timeout", status="timeout"), dict(base, id="mismatch", input_mismatch=True),
+                dict(base, id="unverified", limits_verified=False)]
+        summary, phases = summarize(rows)
+        self.assertEqual([1, 0], [group["eligible"] for group in summary])
+        self.assertEqual({"known", "observed", "other"}, {phase["id"] for phase in phases})
+        for verdict in ("accept", "reject"):
+            self.assertIn(f"| free | PolySI | {verdict} | Solve | 1 | 20 | 20 |", phase_table(phases, rows))
+
     def test_nearest_rank_counts_only_measured_values(self):
         rows = [{"cpu_ms": n} for n in range(20, 0, -1)] + [{}, {"cpu_ms": None}]
         stats = table_stats(rows, "cpu_ms")

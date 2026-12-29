@@ -223,7 +223,6 @@ def summarize(rows):
         groups.setdefault((row["case"], row["checker"]), []).append(row)
     summary = []
     stage_rows = []
-    unknown_only = all(row["expected"] == "unknown" for row in rows)
     for (case, checker), group in groups.items():
         expected = group[0]["expected"]
         valid = [row for row in group if row["status"] == expected and completed(row)]
@@ -234,7 +233,7 @@ def summarize(rows):
         for metric in METRICS:
             result.update(table_stats(valid, metric))
         summary.append(result)
-        for row in (filter(completed, group) if unknown_only else valid):
+        for row in (filter(completed, group) if expected == "unknown" else valid):
             stages = row.get("stages_ms")
             if not stages or row["checker_ms"] is None:
                 continue
@@ -403,6 +402,9 @@ def report(directory, manifest, rows, summary, stages):
         lines += ["", note]
     if len(rows) > len(known):
         lines += ["", "[Observations grouped by actual verdict](observed.csv) are excluded from known-case timing curves."]
+    if known and len(rows) > len(known):
+        lines.append("The phase table and stages.csv include verified observations by actual verdict. "
+                     "The stage chart uses only matched checks with known expectations.")
     if not known:
         lines += ["", "[Per-size summary](by-size.csv) pools the capture medians by committed size, checker and verdict. "
                   "It includes all seeds and other workload parameters at each size.",
@@ -452,7 +454,8 @@ def analyze(archive):
     if cases:
         metric_plot(directory, summary, cases, checkers, "wall_ms", 1000, "time.svg", "End-to-end time (s)")
         metric_plot(directory, summary, cases, checkers, "peak_cgroup_bytes", 1024 ** 2, "memory.svg", "Cgroup peak (MiB)")
-        stage_plot(directory, stages)
+        known_ids = {row["id"] for row in rows if row["expected"] != "unknown"}
+        stage_plot(directory, [stage for stage in stages if stage["id"] in known_ids])
     else:
         from observations import scatter, stages_by_size, timeline
         save_csv(directory / "by-size.csv", ["transactions", "checker", "verdict", "captures", "checks"]
