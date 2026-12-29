@@ -22,7 +22,7 @@ import java.util.Properties;
 
 import static history.PredicateHistory.JSON;
 
-/** Two scheduled JDBC transactions. Return from each blocking call is the next synchronization point. */
+/** Scheduled JDBC transactions. Return from each blocking call is the next synchronization point. */
 public abstract class ScheduledCollector<P extends PredicatePlan, E> {
     protected final PredicateHistory<E> history;
     protected Path captureDirectory;
@@ -36,7 +36,7 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
     }
 
     protected abstract E initialize(Connection setup, P plan, Tables tables) throws SQLException;
-    protected abstract Map<String, String> schedule(Connection a, Connection b, P plan, BufferedWriter trace)
+    protected abstract Map<String, String> schedule(Connection a, Connection b, Connection c, P plan, BufferedWriter trace)
             throws Exception;
 
     protected String productName(String db) {
@@ -172,7 +172,7 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
         summary.putIfAbsent("schedule_complete", true);
         summary.put("trace_enabled", true);
         summary.put("trace_sha256", HistoryFingerprint.sha256(dir.resolve("trace.jsonl")));
-        summary.put("planned", 2);
+        summary.put("planned", plan.sessionCount());
         summary.put("elapsed_ns", System.nanoTime() - start);
         summary.put("status", "complete");
         JSON.writeValue(capture.toFile(), summary);
@@ -182,20 +182,22 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
     }
 
     private void execute(Properties config, P plan, int level, BufferedWriter trace) throws Exception {
-        try (var a = connect(config); var b = connect(config)) {
-            for (var session : List.of(a, b)) {
+        try (var a = connect(config); var b = connect(config);
+             var c = plan.sessionCount() == 3 ? connect(config) : null) {
+            for (var session : c == null ? List.of(a, b) : List.of(a, b, c)) {
                 session.setTransactionIsolation(level);
                 if (session.getTransactionIsolation() != level) throw new SQLException("Isolation mismatch");
-                configureSession(session, session == a ? "A" : "B", level);
+                configureSession(session, session == a ? "A" : session == b ? "B" : "C", level);
                 session.setAutoCommit(false);
                 if (session.getAutoCommit()) throw new SQLException("Auto-commit still enabled");
             }
             summary.put("jdbc_isolation", level);
             try {
-                var outcomes = schedule(a, b, plan, trace);
+                var outcomes = schedule(a, b, c, plan, trace);
                 summary.put("outcomes", outcomes);
                 summary.put("committed", outcomes.values().stream().filter("committed"::equals).count());
             } catch (Exception failure) {
+                if (c != null) rollback(c, failure);
                 rollback(b, failure);
                 rollback(a, failure);
                 throw failure;

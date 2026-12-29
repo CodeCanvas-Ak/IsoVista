@@ -1,6 +1,6 @@
 # Reproduce a YCSB scan whose last row is displaced
 
-The [YCSB scan API](https://github.com/brianfrankcooper/YCSB/blob/master/core/src/main/java/site/ycsb/DB.java) takes a starting key and a record count. The [default JDBC binding](https://github.com/brianfrankcooper/YCSB/blob/master/jdbc/src/main/java/site/ycsb/db/flavors/DefaultDBFlavor.java) includes the starting key, orders by primary key and limits the result. IsoVista repeats this operation inside transaction A. Between the two reads, transaction B inserts one fresh key and commits. This is a controlled snapshot isolation (SI) experiment over a single table. The repeated reads, schedule and extra key observations are instrumentation. The experiment covers a subset of YCSB and makes no throughput claim.
+The [YCSB scan API](https://github.com/brianfrankcooper/YCSB/blob/master/core/src/main/java/site/ycsb/DB.java) takes a starting key and a record count. The [default JDBC binding](https://github.com/brianfrankcooper/YCSB/blob/master/jdbc/src/main/java/site/ycsb/db/flavors/DefaultDBFlavor.java) includes the starting key, orders by primary key and limits the result. IsoVista repeats this operation inside transaction A. In v1, transaction B inserts one fresh key and commits between the reads. The [v2 extension](#two-overlapping-writers) adds a field filter and another writer. This is a controlled snapshot isolation (SI) experiment over a single table. The repeated reads, schedule and extra key observations are instrumentation. The experiment covers a subset of YCSB and makes no throughput claim.
 
 ## Run the experiment
 
@@ -31,6 +31,33 @@ The initial keys are user1, user10, user20, user30 and user40. The table below o
 
 In *shift*, user30 still exists. Seeing user15 pushes it past the limit. In *start*, the starting key initially does not exist. String order places user10 before user2, so the first qualifying key is user20. In *grow*, space remains for a new row and no row leaves the result. An SI rejection at RC is expected when the two reads see different windows. A stable result alone cannot establish the database's isolation level.
 
+## Two overlapping writers
+
+The [dual plan](../../benchmarks/ycsb-scan/dual.json) uses `ycsb-scan/v2` and requires an additional distinct fresh row (`secondInsert`) and a signed BIGINT lower bound (`minField0`). This controlled extension adds a filter to the YCSB-style scan. The CLI history type stays `ycsb-scan`. Use the image built above.
+
+```sh
+python scripts/experiments/ycsb_scan_dual.py --image isovista:scan --output result/dual-pg
+python scripts/experiments/ycsb_scan_dual.py --image isovista:scan --h2 --output result/dual-h2
+python scripts/experiments/ycsb_scan_dual.py --image isovista:scan --recheck result/dual-pg --output result/dual-recheck
+python scripts/experiments/ycsb_scan_dual.py --report-only result/dual-pg --output result/dual-report
+```
+
+A runs `WHERE ycsb_key >= ? AND field0 >= ? ORDER BY ycsb_key ASC LIMIT ?` on a private table. B and C use separate connections. Both INSERT calls return before either writer commits. The calls are issued sequentially, with overlapping transactions. The eight events in `ycsb-scan-history/v2` must follow this order.
+
+```text
+initial → a_read_1 → b_insert → c_insert → b_commit → c_commit → a_read_2 → a_commit
+```
+
+Both reads record the same query and field bound. Both inserts must affect exactly one row. In the table below, keys omit the `user` prefix and each field value equals the numeric suffix. At RR the expected second window equals the first.
+
+| Plan | Field minimum | B, C | First window | Second at RC | Displaced at RC |
+| --- | ---: | --- | --- | --- | --- |
+| dual | 10 | 15, 18 | 10, 20, 30 | 10, 15, 18 | 20, 30 |
+| filtered | 20 | 15, 25 | 20, 30, 40 | 20, 25, 30 | 40 |
+| hidden | 20 | 15, 18 | 20, 30, 40 | 20, 30, 40 | none |
+
+In v2, `expected_after_insert` includes both commits. The diff adds `second_inserted` and `minField0`. ScanSnapshot still requires both reads to match the initial filtered window. PolySI projects only the original or fully recomputed window. A partial transition with a correct first read [fails the scan check](../../src/test/java/ScanTest.java) and skips projection. Each writer has its own synthetic register. B and C write keys 1 and 2 respectively when their rows enter the final prefix, or disjoint keys 3 and 4 when they do not. If neither enters, A reads a constant window marker. This avoids inferring visibility from filtered rows. The schedule excludes intermediate reads, updates, deletes, retries and same-key conflicts.
+
 ## Run a single plan
 
 Use JDK 11 with Maven and the native dependencies for PolySI.
@@ -45,7 +72,7 @@ java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchm
 
 Add `--collect-only` to the execution command for capture alone. Use `--sha256 HASH` to pin the plan. The [offline configuration](../../benchmarks/ycsb-scan/offline.properties) checks the [shift fixture](../../benchmarks/regression/scan-shift/history.json). Set `history.path` in a copy to check a different `captures/capture-1/history.json`. The [stable fixture](../../benchmarks/regression/scan-stable/history.json) retains the original window. This CLI format is separate from [YCSB point operations](workload-defaults.md#ycsb-point-operations).
 
-## Evidence and limitations
+## Evidence and limitations for v1
 
 - The [plan](../../src/main/java/generator/ycsb/ScanPlan.java) uses `ycsb-scan/v1`, strictly increasing unique initial keys, an insert and a query. Keys match `user[0-9]{1,20}`. Each row has one signed BIGINT `field0`. The query specifies `startKey`, positive 32-bit `recordCount` and `order=key_asc`. PostgreSQL uses C collation and H2 uses its default ordering. No other writers, updates, deletes, field selection or custom collations are modeled.
 - The [collector](../../src/main/java/collector/ScanCollector.java) checks the full preload, executes `WHERE ycsb_key >= ? ORDER BY ycsb_key ASC LIMIT ?` twice and records rows in JDBC order. The fixed schedule requires tracing and H2 or POSTGRES-SAVE at RC or RR. Inspect `capture.json` for SQL and isolation, `trace.jsonl` for observed steps and `history.json` for the six ordered events including both commit confirmations.

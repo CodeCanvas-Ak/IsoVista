@@ -123,13 +123,38 @@ class ScanTest {
     }
 
     @Test
-    void h2FullAndShortWindowsAcrossOneCommit() throws Exception {
+    void dualScanRequiresBothCommitsAndTheSameBound() throws Exception {
+        var path = Path.of("benchmarks/regression/scan-dual/history.json");
+        var plan = Files.readString(ROOT.resolve("dual.json"));
+        for (var bad : List.of(plan.replace("user18", "user15"), plan.replace("user18", "user10"),
+                plan.replace("scan/v2", "scan/v1"), plan.replace("minField0", "other"))) {
+            assertThrows(IOException.class, () -> ScanPlan.parse(bad.getBytes()));
+        }
+        for (int i = 0; i < 5; i++) {
+            var h = ScanHistory.load(path);
+            if (i == 0) h.events.remove(5);
+            if (i == 1) h.events.get(3).affected_rows = 0;
+            if (i == 2) h.second().minField0 = 11L;
+            if (i == 3) h.events.get(3).inserted = h.inserted();
+            if (i == 4) Collections.swap(h.events, 3, 4);
+            assertEquals(SKIPPED, check(h, false));
+            assertEquals(SKIPPED, check(h, true));
+        }
+        var partial = ScanHistory.load(path);
+        partial.second().rows.set(2, new Row("user20", 20));
+        assertEquals(REJECT, check(partial, false));
+        assertEquals(SKIPPED, check(partial, true));
+        assertEquals(List.of(), partial.difference().get("displaced"));
+    }
+
+    @Test
+    void h2FullAndShortWindowsAcrossCommits() throws Exception {
         var config = new Properties();
         try (var stream = Files.newInputStream(ROOT.resolve("h2.properties"))) { config.load(stream); }
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
         config.setProperty(Config.DB_URL, url);
         try (var anchor = DriverManager.getConnection(url, "sa", ""); var ddl = anchor.createStatement()) {
-            for (String name : List.of("shift", "start", "below", "beyond", "grow")) {
+            for (String name : List.of("shift", "start", "below", "beyond", "grow", "dual", "filtered", "hidden")) {
                 var plan = (ScanPlan) ExecutionPlan.load(ROOT.resolve(name + ".json"), null);
                 for (String level : List.of("READ_COMMITTED", "REPEATABLE_READ")) {
                     config.setProperty(Config.DB_ISOLATION, "TRANSACTION_" + level);
@@ -141,16 +166,25 @@ class ScanTest {
                     var h = ScanHistory.load(path);
                     assertNull(h.incompleteReason());
                     boolean rc = level.equals("READ_COMMITTED");
-                    boolean changed = rc && List.of("shift", "start", "grow").contains(name);
+                    boolean changed = rc && List.of("shift", "start", "grow", "dual", "filtered").contains(name);
+                    assertEquals(plan.sessionCount() == 3, h.dual());
+                    if (h.dual()) {
+                        assertEquals(plan.secondInsert(), h.secondInsert());
+                        assertEquals(plan.minField0(), h.first().minField0);
+                        assertEquals(3, ScanHistory.JSON.readTree(path.resolveSibling("capture.json").toFile()).get("committed").asInt());
+                    }
                     if (name.equals("start")) {
                         assertEquals("user20", h.first().rows.get(0).getKey());
                         assertEquals(rc ? "user2" : "user20", h.second().rows.get(0).getKey());
                     }
                     assertEquals(h.snapshot(), h.first().rows);
                     assertEquals(rc ? h.afterInsert() : h.snapshot(), h.second().rows);
-                    assertEquals(changed ? List.of(plan.insert()) : List.of(), h.difference().get("added"));
+                    var added = name.equals("dual") ? List.of(plan.insert(), plan.secondInsert())
+                            : List.of(name.equals("filtered") ? plan.secondInsert() : plan.insert());
+                    assertEquals(changed ? added : List.of(), h.difference().get("added"));
                     var displaced = rc && name.equals("shift") ? List.of(new Row("user30", 30))
-                            : rc && name.equals("start") ? List.of(new Row("user40", 40)) : List.of();
+                            : rc && List.of("start", "filtered").contains(name) ? List.of(new Row("user40", 40))
+                            : rc && name.equals("dual") ? List.of(new Row("user20", 20), new Row("user30", 30)) : List.of();
                     assertEquals(displaced, h.difference().get("displaced"));
                     assertEquals(changed ? REJECT : ACCEPT, check(h, false));
                 }

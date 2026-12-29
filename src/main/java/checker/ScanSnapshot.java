@@ -7,7 +7,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.Properties;
 
-/** Exact SI oracle only for ycsb-scan/v1. The first scan precedes the only writer. */
+/** Exact SI oracle for both scan schedules. The first scan precedes all writes. */
 public final class ScanSnapshot implements Checker<Long, Long> {
     public static final String NAME = "ScanSnapshot";
 

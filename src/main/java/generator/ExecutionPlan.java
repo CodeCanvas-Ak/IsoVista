@@ -53,7 +53,7 @@ public interface ExecutionPlan {
                     if (TimelinePlan.TEMPLATE.equals(parser.getValueAsString())) return TimelinePlan.parse(bytes);
                     if (AuctionPlan.TEMPLATE.equals(parser.getValueAsString())) return AuctionPlan.parse(bytes);
                     if (BalancePlan.TEMPLATE.equals(parser.getValueAsString())) return BalancePlan.parse(bytes);
-                    if (ScanPlan.TEMPLATE.equals(parser.getValueAsString())) return ScanPlan.parse(bytes);
+                    if (ScanPlan.supports(parser.getValueAsString())) return ScanPlan.parse(bytes);
                     if (RangePlan.TEMPLATE.equals(parser.getValueAsString())) return RangePlan.parse(bytes);
                     if (SmallBankPlan.TEMPLATE.equals(parser.getValueAsString())) return SmallBankPlan.parse(bytes);
                     break;

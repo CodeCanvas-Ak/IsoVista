@@ -1,0 +1,19 @@
+schema_version: 1
+id: scan-dual
+kind: regression
+model: ycsb-scan
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/scan-dual/history.json
+  description: Two new rows displace user20 and user30.
+anomalies: [phantom]
+assumptions: [ascending-string-keys, inclusive-start, bounded-prefix, two-overlapping-inserts, field-lower-bound]
+checks:
+  - checker: ScanSnapshot
+    isolation: SCAN_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]

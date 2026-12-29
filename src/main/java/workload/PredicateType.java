@@ -50,7 +50,7 @@ public final class PredicateType<H extends PredicateHistory<?>, P extends Predic
                     "Fixed named accounts, Balance reads around one committed Amalgamate"),
             new PredicateType<>(ScanHistory.TYPE, ScanHistory.class, ScanHistory::load,
                     ScanPlan.class, ScanCollector::new, Checker::scanLimitation, Checker::verifyScan,
-                    "Two identical ascending YCSB scans around one committed fresh insert"),
+                    "Two identical ascending YCSB scans around one or two committed fresh inserts"),
             new PredicateType<>(StockLevelHistory.TYPE, StockLevelHistory.class, StockLevelHistory::load,
                     StockLevelPlan.class, StockLevelCollector::new, Checker::stockLimitation, Checker::verifyStockLevel,
                     "Fixed district and order lines, two Stock-Level reads around one committed stock writer"));

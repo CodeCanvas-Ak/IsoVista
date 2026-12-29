@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
     public static final String TYPE = "ycsb-scan";
     public static final String FORMAT = "ycsb-scan-history/v1";
+    public static final String DUAL = "ycsb-scan-history/v2";
     private static final Pattern KEY = Pattern.compile("user[0-9]{1,20}");
 
     @Value
@@ -50,8 +51,9 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
             return startKey != null && KEY.matcher(startKey).matches() && recordCount > 0 && "key_asc".equals(order);
         }
 
-        public List<Row> window(List<Row> rows) {
+        public List<Row> window(List<Row> rows, Long minimum) {
             return rows.stream().filter(r -> r.key.compareTo(startKey) >= 0)
+                    .filter(r -> minimum == null || r.field0 >= minimum)
                     .limit(recordCount).collect(Collectors.toList());
         }
     }
@@ -60,6 +62,7 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
     public static class Event {
         public String event;
         public Query query;
+        public Long minField0;
         public List<Row> rows;
         public Integer row_count;
         public Boolean complete;
@@ -86,7 +89,7 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
 
     public static ScanHistory load(Path path) throws IOException {
         var h = JSON.readValue(path.toFile(), ScanHistory.class);
-        if (h == null || !FORMAT.equals(h.format)) throw new IOException("Unsupported YCSB Scan history");
+        if (h == null || (!FORMAT.equals(h.format) && !DUAL.equals(h.format))) throw new IOException("Unsupported YCSB Scan history");
         return h;
     }
 
@@ -107,39 +110,52 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
     public Event initial() { return events.get(0); }
     public Event first() { return events.get(1); }
     public Row inserted() { return events.get(2).inserted; }
-    public Event second() { return events.get(4); }
+    public boolean dual() { return DUAL.equals(format); }
+    public Row secondInsert() { return dual() ? events.get(3).inserted : null; }
+    public Event second() { return events.get(dual() ? 6 : 4); }
 
     public String incompleteReason() {
-        var order = List.of("initial", "a_read_1", "b_insert", "b_commit", "a_read_2", "a_commit");
+        var order = dual()
+                ? List.of("initial", "a_read_1", "b_insert", "c_insert", "b_commit", "c_commit", "a_read_2", "a_commit")
+                : List.of("initial", "a_read_1", "b_insert", "b_commit", "a_read_2", "a_commit");
         if (events == null || events.size() != order.size()) return "Missing scan observations or commits";
         for (int i = 0; i < order.size(); i++) {
             var e = events.get(i);
             if (e == null || !order.get(i).equals(e.event)) return "Unconfirmed step " + order.get(i);
-            if (i == 0 || i == 1 || i == 4) {
+            boolean scan = i == 1 || i == order.size() - 2;
+            boolean write = i == 2 || (dual() && i == 3);
+            if (i == 0 || scan) {
                 if (!Boolean.TRUE.equals(e.complete) || e.rows == null || !Integer.valueOf(e.rows.size()).equals(e.row_count)
                         || !e.rows.stream().allMatch(ScanHistory::validRow)) return "Incomplete result at " + e.event;
             } else if (e.rows != null || e.row_count != null || e.complete != null) {
                 return "Unexpected result at " + e.event;
             }
-            if (i != 1 && i != 4 && e.query != null) return "Unexpected predicate at " + e.event;
-            if (i != 2 && (e.inserted != null || e.affected_rows != null)) return "Unexpected write at " + e.event;
+            if ((dual() && scan) != (e.minField0 != null)) return "Unexpected or missing field bound at " + e.event;
+            if (!scan && e.query != null) return "Unexpected predicate at " + e.event;
+            if (!write && (e.inserted != null || e.affected_rows != null)) return "Unexpected write at " + e.event;
         }
+        if (dual() && !first().minField0.equals(second().minField0)) return "Changed field bound";
         if (first().query == null || !first().query.valid() || !first().query.equals(second().query)) {
             return "Expected two identical ascending scans with positive recordCount";
         }
         if (!Integer.valueOf(1).equals(events.get(2).affected_rows) || !validSetup(initial().rows, inserted())) {
-            return "Expected an ordered initial table and a single successful fresh insert";
+            return "Expected an ordered initial table and a successful fresh insert";
+        }
+        if (dual() && (!Integer.valueOf(1).equals(events.get(3).affected_rows)
+                || !validSetup(initial().rows, secondInsert()) || inserted().key.equals(secondInsert().key))) {
+            return "Expected a distinct successful second insert";
         }
         return null;
     }
 
-    public List<Row> snapshot() { return first().query.window(initial().rows); }
+    public List<Row> snapshot() { return first().query.window(initial().rows, first().minField0); }
 
     public List<Row> afterInsert() {
         var rows = new ArrayList<>(initial().rows);
         rows.add(inserted());
+        if (dual()) rows.add(secondInsert());
         rows.sort(Comparator.comparing(Row::getKey));
-        return first().query.window(rows);
+        return first().query.window(rows, first().minField0);
     }
 
     private static List<Row> minus(List<Row> left, List<Row> right) {
@@ -156,6 +172,10 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
         var diff = new LinkedHashMap<String, Object>();
         diff.put("query", first().query);
         diff.put("inserted", inserted());
+        if (dual()) {
+            diff.put("minField0", first().minField0);
+            diff.put("second_inserted", secondInsert());
+        }
         diff.put("expected_snapshot", before);
         diff.put("expected_after_insert", after);
         diff.put("first", first);

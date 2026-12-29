@@ -312,7 +312,7 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
     }
 
     @Override
-    protected Map<String, String> schedule(Connection a, Connection b, DutyPlan plan, BufferedWriter trace)
+    protected Map<String, String> schedule(Connection a, Connection b, Connection unused, DutyPlan plan, BufferedWriter trace)
             throws Exception {
         if (cockroach() || yugabyte()) {
             return new RetryingDuty(a, b, summary, (db, id) -> {
