@@ -17,7 +17,23 @@ FEATURES = ("initial_read", "own_write_read", "same_session_read", "other_sessio
             "stable_reread", "changed_reread", "multi_session_write", "retry", "final_abort")
 
 
-def count_events(history, trace):
+def abort_evidence(trace):
+    """Attribute each retry to its preceding aborted attempt in a verified trace."""
+    pending = {}
+    for event in trace:
+        if event["record_type"] != "transaction":
+            continue
+        tid = event["txn_id"]
+        if tid in pending:
+            yield dict(pending.pop(tid), outcome="retry")
+        if event["status"] == "aborted":
+            pending[tid] = dict(txn_id=tid, attempt=event["attempt"],
+                                sql_state=event.get("sql_state") or "unknown")
+    for row in pending.values():
+        yield dict(row, outcome="final_abort")
+
+
+def count_events(history, trace, *, evidence=None):
     counts = Counter()
     writers = defaultdict(set)
     last_read = {}
@@ -42,13 +58,10 @@ def count_events(history, trace):
             counts["stable_reread" if last_read[slot] == op.value else "changed_reread"] += 1
         last_read[slot] = op.value
     counts["multi_session_write"] = sum(len(sessions) > 1 for sessions in writers.values())
-    outcomes = {}
-    for event in trace:
-        if event["record_type"] == "transaction":
-            outcomes[event["txn_id"]] = event["status"]
-            if event["attempt"] > 0:
-                counts["retry"] += 1
-    counts["final_abort"] = sum(status == "aborted" for status in outcomes.values())
+    for abort in abort_evidence(trace):
+        counts[abort["outcome"]] += 1
+        if evidence is not None:
+            evidence.append(abort)
     return {feature: counts[feature] for feature in FEATURES}
 
 
@@ -74,7 +87,9 @@ def select(rows, goals, *, distinct_plans=False):
 def summarize(rows):
     hits = {feature: sum(row["events"][feature] > 0 for row in rows) for feature in FEATURES}
     examples = select(rows, [feature for feature in FEATURES if hits[feature]])
-    return dict(captures=len(rows), hits=hits, missing=[key for key in FEATURES if not hits[key]],
+    states = {key: dict(Counter(item["sql_state"] for row in rows for item in row.get("aborts", [])
+                                if item["outcome"] == key)) for key in ("retry", "final_abort")}
+    return dict(by_sql_state=states, captures=len(rows), hits=hits, missing=[key for key in FEATURES if not hits[key]],
                 examples=examples, observations=rows)
 
 
@@ -90,11 +105,12 @@ def report(paths):
             traces.add(digest)
             history = TextHistory((root / case["history"]).read_bytes())
             with (root / "captures" / name / "trace.jsonl").open(encoding="utf-8") as stream:
-                counts = count_events(history, map(json.loads, stream))
+                aborts = []
+                counts = count_events(history, map(json.loads, stream), evidence=aborts)
             groups[case["db_isolation"]].append(dict(archive=str(root), case=name, trace=digest,
                 plan=case["plan_sha256"], history=case["sha256"], database=case["database_version"],
                 scheduled=f"plans/{name}/schedule.json" in case["evidence"],
-                driver=case["driver_version"], events=counts))
+                driver=case["driver_version"], events=counts, aborts=aborts))
     return {isolation: summarize(rows) for isolation, rows in groups.items()}
 
 

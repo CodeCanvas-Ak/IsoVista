@@ -24,6 +24,17 @@ class CoverageTest(unittest.TestCase):
                     "stable_reread", "changed_reread", "multi_session_write"):
             self.assertEqual(1, counts[key])
 
+    def test_sql_states_are_from_the_failed_attempt(self):
+        trace = [dict(record_type="transaction", txn_id=tid, attempt=i, status=status, sql_state=state)
+                 for tid, i, status, state in [(1, 0, "aborted", "40001"), (2, 0, "aborted", None),
+                                               (1, 1, "aborted", "40P01"), (1, 2, "committed", None)]]
+        evidence = []
+        counts = count_events(TextHistory(b"w(1,0,0,0)\nw(1,1,1,1)\n"), iter(trace), evidence=evidence)
+        report = summarize([dict(row("a"), events=counts, aborts=evidence)])
+        self.assertEqual({"retry": {"40001": 1, "40P01": 1}, "final_abort": {"unknown": 1}},
+                         report["by_sql_state"])
+        self.assertEqual([(1, 0), (1, 1), (2, 0)], [(a["txn_id"], a["attempt"]) for a in evidence])
+
     def test_retries_and_terminal_abort(self):
         trace = [dict(record_type="transaction", txn_id=tid, attempt=i, status=status)
                  for tid, i, status in [(1, 0, "aborted"), (1, 1, "aborted"), (1, 2, "committed"),
