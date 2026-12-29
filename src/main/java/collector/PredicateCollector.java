@@ -29,7 +29,7 @@ public abstract class PredicateCollector<P extends PredicatePlan, E> extends Sch
     protected abstract E commit(String name);
 
     @Override
-    protected final Map<String, String> schedule(Connection a, Connection b, Connection c, P plan, BufferedWriter trace)
+    protected Map<String, String> schedule(Connection a, Connection b, Connection c, P plan, BufferedWriter trace)
             throws Exception {
         record(trace, read(a, plan, "a_read_1"));
         record(trace, write(b, plan));

@@ -7,7 +7,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.Properties;
 
-/** Exact SI oracle for both scan schedules. The first scan precedes all writes. */
+/** Exact SI oracle for the supported scan schedules. The first scan precedes all writes. */
 public final class ScanSnapshot implements Checker<Long, Long> {
     public static final String NAME = "ScanSnapshot";
 
@@ -21,7 +21,8 @@ public final class ScanSnapshot implements Checker<Long, Long> {
     @Override
     public boolean verifyScan(ScanHistory history, Path archive) {
         var expected = history.snapshot();
-        return history.first().rows.equals(expected) && history.second().rows.equals(expected);
+        return history.first().rows.equals(expected) && history.second().rows.equals(expected)
+                && (!history.mutation() || history.third().rows.equals(expected));
     }
 
     @Override public boolean verify(History<Long, Long> history) { throw new UnsupportedOperationException(); }

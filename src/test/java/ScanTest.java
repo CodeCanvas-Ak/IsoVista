@@ -148,6 +148,59 @@ class ScanTest {
     }
 
     @Test
+    void validateMutationScheduleAndMiddleRead() throws Exception {
+        var path = Path.of("benchmarks/regression/scan-mutate-cb/history.json");
+        var plan = Files.readString(ROOT.resolve("mutate-bc.json"));
+        for (var bad : List.of(plan.replace("BC", "BB"), plan.replace("user10", "user30"),
+                plan.replace("\"field0\": 25", "\"field0\": 10"),
+                plan.replace("scan/v3", "scan/v2"))) {
+            assertThrows(IOException.class, () -> ScanPlan.parse(bad.getBytes()));
+        }
+        for (int i = 0; i < 6; i++) {
+            var h = ScanHistory.load(path);
+            if (i == 0) h.events.get(6).event = "c_commit";
+            if (i == 1) h.events.get(2).affected_rows = 0;
+            if (i == 2) h.events.get(3).deleted = new Row("user30", 31);
+            if (i == 3) h.third().minField0 = 21L;
+            if (i == 4) h.events.remove(5);
+            if (i == 5) h.events.get(2).inserted = h.events.get(2).updated;
+            assertEquals(SKIPPED, check(h, false));
+            assertEquals(SKIPPED, check(h, true));
+        }
+        var h = ScanHistory.load(path);
+        h.second().rows = h.mutationWindow(true, true); // not yet committed
+        assertEquals(REJECT, check(h, false));
+        assertEquals(SKIPPED, check(h, true));
+        h.second().rows = h.intermediate();
+        h.second().row_count = h.second().rows.size();
+        assertEquals(REJECT, check(h, false)); // first and last still match
+    }
+
+    @Test
+    void h2MutationCommitOrderChangesOnlyTheIntermediateWindow() throws Exception {
+        var config = new Properties();
+        try (var stream = Files.newInputStream(ROOT.resolve("h2.properties"))) { config.load(stream); }
+        for (String name : List.of("bc", "cb", "out", "hidden")) {
+            var plan = (ScanPlan) ExecutionPlan.load(ROOT.resolve("mutate-" + name + ".json"), null);
+            for (String level : List.of("READ_COMMITTED", "REPEATABLE_READ")) {
+                config.setProperty(Config.DB_ISOLATION, "TRANSACTION_" + level);
+                var root = Files.createDirectory(temp.resolve(name + level));
+                plan.save(root.resolve("plan.json"));
+                var capture = new ScanCollector().collect(root, config, plan, "plan.json");
+                var h = ScanHistory.load(root.resolve((String) capture.get("history_path")));
+                assertNull(h.incompleteReason());
+                assertEquals(!name.equals("cb"), h.updateFirst());
+                boolean rc = level.equals("READ_COMMITTED");
+                assertEquals(h.snapshot(), h.first().rows);
+                assertEquals(rc ? h.intermediate() : h.snapshot(), h.second().rows);
+                assertEquals(rc ? h.mutationWindow(true, true) : h.snapshot(), h.third().rows);
+                assertEquals(rc && !name.equals("hidden") ? REJECT : ACCEPT, check(h, false));
+                if (rc && name.equals("cb")) assertEquals(List.of(new Row("user20", 20), new Row("user40", 40)), h.second().rows);
+            }
+        }
+    }
+
+    @Test
     void h2FullAndShortWindowsAcrossCommits() throws Exception {
         var config = new Properties();
         try (var stream = Files.newInputStream(ROOT.resolve("h2.properties"))) { config.load(stream); }

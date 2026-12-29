@@ -1,0 +1,19 @@
+schema_version: 1
+id: scan-mutate-bc
+kind: regression
+model: ycsb-scan
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/scan-mutate-bc/history.json
+  description: Updating user10 admits it before deleting user30 brings back user40.
+anomalies: [phantom]
+assumptions: [ascending-string-keys, inclusive-start, bounded-prefix, distinct-update-delete, field-lower-bound]
+checks:
+  - checker: ScanSnapshot
+    isolation: SCAN_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]

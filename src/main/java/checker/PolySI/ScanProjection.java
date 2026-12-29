@@ -3,18 +3,26 @@ package checker.PolySI;
 import history.History;
 import history.Operation;
 import history.ScanHistory;
+import history.Transaction;
 import history.serializer.TextHistorySerializer;
 
 import java.nio.file.Path;
 import java.util.List;
 
-/** Project only observations explainable by the initial or fully committed window. */
+/** Project only observations explainable by the scheduled committed windows. */
 final class ScanProjection {
     private ScanProjection() {}
 
     static String limitation(ScanHistory h) {
         var before = h.snapshot();
-        if (!h.first().rows.equals(before)) return "First scan must precede the insert";
+        if (!h.first().rows.equals(before)) return "First scan must precede all writes";
+        if (h.mutation()) {
+            var middle = h.intermediate();
+            if (!h.second().rows.equals(before) && !h.second().rows.equals(middle)) return "Unexplained intermediate scan";
+            if (!h.third().rows.equals(before) && !h.third().rows.equals(middle)
+                    && !h.third().rows.equals(h.mutationWindow(true, true))) return "Unexplained final scan";
+            return null;
+        }
         if (!h.second().rows.equals(before) && !h.second().rows.equals(h.afterInsert())) {
             return "Second scan cannot be mapped to a complete ordered prefix";
         }
@@ -25,6 +33,44 @@ final class ScanProjection {
         var result = new History<Long, Long>();
         var initial = result.addTransaction(result.addSession(0), 0);
         var reader = result.addTransaction(result.addSession(1), 1);
+        if (h.mutation()) projectMutation(h, result, initial, reader);
+        else projectInserts(h, result, initial, reader);
+        for (var txn : result.getTransactions().values()) txn.setSuccess(true);
+        if (archive != null) {
+            new TextHistorySerializer().serializeHistory(result, archive.resolve("scan_versions.txt").toString());
+        }
+        return result;
+    }
+
+    private static void projectMutation(ScanHistory h, History<Long, Long> result,
+                                        Transaction<Long, Long> initial, Transaction<Long, Long> reader) {
+        var windows = List.of(h.snapshot(), h.intermediate(), h.mutationWindow(true, true));
+        var scans = List.of(h.first(), h.second(), h.third());
+        for (long key = 1; key <= 2; key++) {
+            var writer = result.addTransaction(result.addSession(key + 1), key + 1);
+            result.addOperation(initial, Operation.Type.WRITE, key, 0L);
+            result.addOperation(writer, Operation.Type.WRITE, key, 1L);
+        }
+        // Each scan can match several committed prefixes. Record a writer's
+        // version only if every matching prefix agrees on its visibility.
+        for (int i = 0; i < scans.size(); i++) {
+            int earliest = i, latest = 0;
+            for (int phase = 0; phase <= i; phase++) {
+                if (windows.get(phase).equals(scans.get(i).rows)) {
+                    earliest = Math.min(earliest, phase);
+                    latest = phase;
+                }
+            }
+            for (int step = 1; step <= 2; step++) {
+                if (earliest < step && latest >= step) continue;
+                long key = (step == 1) == h.updateFirst() ? 1L : 2L;
+                result.addOperation(reader, Operation.Type.READ, key, earliest >= step ? 1L : 0L);
+            }
+        }
+    }
+
+    private static void projectInserts(ScanHistory h, History<Long, Long> result,
+                                       Transaction<Long, Long> initial, Transaction<Long, Long> reader) {
         var before = h.snapshot();
         var after = h.afterInsert();
         var inserts = h.dual() ? List.of(h.inserted(), h.secondInsert()) : List.of(h.inserted());
@@ -46,10 +92,5 @@ final class ScanProjection {
                 }
             }
         }
-        for (var txn : result.getTransactions().values()) txn.setSuccess(true);
-        if (archive != null) {
-            new TextHistorySerializer().serializeHistory(result, archive.resolve("scan_versions.txt").toString());
-        }
-        return result;
     }
 }

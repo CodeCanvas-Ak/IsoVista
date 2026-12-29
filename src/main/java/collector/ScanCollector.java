@@ -5,6 +5,8 @@ import history.ScanHistory;
 import history.ScanHistory.Event;
 import history.ScanHistory.Row;
 
+import java.io.BufferedWriter;
+import java.util.Map;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -18,6 +20,9 @@ public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
     private String query;
     private final String insert = "INSERT INTO " + table + " (ycsb_key, field0) VALUES (?, ?)";
 
+    private final String update = "UPDATE " + table + " SET field0 = ? WHERE ycsb_key = ?";
+    private final String delete = "DELETE FROM " + table + " WHERE ycsb_key = ? AND field0 = ?";
+
     public ScanCollector() {
         super(new ScanHistory(), ScanHistory.FORMAT);
         summary.put("insert_sql", insert);
@@ -25,8 +30,14 @@ public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
 
     @Override
     protected Event initialize(Connection setup, ScanPlan plan, Tables tables) throws SQLException {
-        boolean dual = plan.secondInsert() != null;
+        boolean dual = plan.sessionCount() == 3;
         history.format = dual ? ScanHistory.DUAL : ScanHistory.FORMAT;
+        if (plan.update() != null) {
+            history.format = ScanHistory.MUTATION;
+            summary.put("update_sql", update);
+            summary.put("delete_sql", delete);
+            summary.put("commit_order", plan.commitOrder());
+        }
         query = scan + " WHERE ycsb_key >= ?" + (dual ? " AND field0 >= ?" : "") + " ORDER BY ycsb_key ASC LIMIT ?";
         summary.put("select_sql", query);
         String collation = "PostgreSQL".equals(setup.getMetaData().getDatabaseProductName()) ? " COLLATE \"C\"" : "";
@@ -52,6 +63,38 @@ public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
     @Override
     protected Event secondWrite(Connection writer, ScanPlan plan) throws SQLException {
         return writeRow(writer, "c_insert", plan.secondInsert());
+    }
+
+    @Override
+    protected Map<String, String> schedule(Connection a, Connection b, Connection c, ScanPlan plan, BufferedWriter trace)
+            throws Exception {
+        if (plan.update() == null) return super.schedule(a, b, c, plan, trace);
+        record(trace, read(a, plan, "a_read_1"));
+        var change = Event.named("b_update");
+        change.updated = plan.update();
+        change.affected_rows = changeOne(b, update, change.updated.getField0(), change.updated.getKey());
+        record(trace, change);
+        var removal = Event.named("c_delete");
+        removal.deleted = plan.delete();
+        removal.affected_rows = changeOne(c, delete, removal.deleted.getKey(), removal.deleted.getField0());
+        record(trace, removal);
+        boolean bFirst = "BC".equals(plan.commitOrder());
+        (bFirst ? b : c).commit();
+        record(trace, commit(bFirst ? "b_commit" : "c_commit"));
+        record(trace, read(a, plan, "a_read_2"));
+        (bFirst ? c : b).commit();
+        record(trace, commit(bFirst ? "c_commit" : "b_commit"));
+        record(trace, read(a, plan, "a_read_3"));
+        a.commit();
+        record(trace, commit("a_commit"));
+        return Map.of("A", "committed", "B", "committed", "C", "committed");
+    }
+
+    @Override
+    protected void auditFinal(Connection setup, ScanPlan plan) throws SQLException {
+        if (plan.update() != null && !read(setup, null).equals(((ScanHistory) history).mutatedTable(true, true))) {
+            throw new SQLException("Final table disagrees with the committed update and delete");
+        }
     }
 
     private Event writeRow(Connection writer, String name, Row row) throws SQLException {

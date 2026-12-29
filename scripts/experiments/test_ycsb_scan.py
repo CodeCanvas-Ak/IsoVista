@@ -3,12 +3,28 @@ import unittest
 from predicate import ROOT, read
 from ycsb_scan import observations, rows
 from ycsb_scan_dual import observations as dual_observations
+from ycsb_scan_mutation import observations as mutation_observations
 
 
 class ScanAuditTest(unittest.TestCase):
     def setUp(self):
         self.plan = read(ROOT / "benchmarks/ycsb-scan/shift.json")
         self.events = read(ROOT / "benchmarks/regression/scan-shift/history.json")["events"]
+
+    def test_mutation_audit_checks_middle_window_and_order(self):
+        for order, isolation in (("bc", "rc"), ("cb", "rr")):
+            case = "mutate-" + order
+            plan = read(ROOT / f"benchmarks/ycsb-scan/{case}.json")
+            events = read(ROOT / f"benchmarks/regression/scan-{case}/history.json")["events"]
+            diff = mutation_observations(plan, events, case, isolation)
+            self.assertEqual(isolation == "rr", diff["matches_snapshot"])
+            events[4], events[6] = events[6], events[4]
+            with self.assertRaises(ValueError):
+                mutation_observations(plan, events, case, isolation)
+            events[4], events[6] = events[6], events[4]
+            events[5]["rows"][0]["field0"] = 99
+            with self.assertRaises(ValueError):
+                mutation_observations(plan, events, case, isolation)
 
     def test_dual_observations_require_ordered_commits_and_exact_rows(self):
         plan = read(ROOT / "benchmarks/ycsb-scan/dual.json")

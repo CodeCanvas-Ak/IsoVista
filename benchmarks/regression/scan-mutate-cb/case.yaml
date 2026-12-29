@@ -1,0 +1,19 @@
+schema_version: 1
+id: scan-mutate-cb
+kind: regression
+model: ycsb-scan
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/scan-mutate-cb/history.json
+  description: The reader keeps its original window across two commits.
+anomalies: []
+assumptions: [ascending-string-keys, inclusive-start, bounded-prefix, distinct-update-delete, field-lower-bound]
+checks:
+  - checker: ScanSnapshot
+    isolation: SCAN_SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [native-monosat]

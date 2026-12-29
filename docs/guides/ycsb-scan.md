@@ -58,6 +58,43 @@ Both reads record the same query and field bound. Both inserts must affect exact
 
 In v2, `expected_after_insert` includes both commits. The diff adds `second_inserted` and `minField0`. ScanSnapshot still requires both reads to match the initial filtered window. PolySI projects only the original or fully recomputed window. A partial transition with a correct first read [fails the scan check](../../src/test/java/ScanTest.java) and skips projection. Each writer has its own synthetic register. B and C write keys 1 and 2 respectively when their rows enter the final prefix, or disjoint keys 3 and 4 when they do not. If neither enters, A reads a constant window marker. This avoids inferring visibility from filtered rows. The schedule excludes intermediate reads, updates, deletes, retries and same-key conflicts.
 
+## Update and delete
+
+The [v3 plan](../../benchmarks/ycsb-scan/mutate-bc.json) repeats the filtered scan three times. Both writers run on separate connections and finish their SQL statements before the first commit. B changes the value of an existing row. C deletes a distinct row by key and old value. Each operation must affect one row. The collector also checks the full committed table on the setup connection before dropping it.
+
+```text
+A scans → B updates → C deletes → first writer commits → A scans
+        → second writer commits → A scans → A commits
+```
+
+The plan uses `ycsb-scan/v3` with `update`, `delete`, `minField0` and `commitOrder` (`BC` or `CB`). A `ycsb-scan-history/v3` records nine events including the initial table. The ordered commit confirmations establish the actual order. Missing evidence skips verification. The CLI history type stays `ycsb-scan`.
+
+Use the image built above and fresh output directories.
+
+```sh
+python scripts/experiments/ycsb_scan_mutation.py --image isovista:scan --output result/mutation-pg
+python scripts/experiments/ycsb_scan_mutation.py --image isovista:scan --h2 --output result/mutation-h2
+python scripts/experiments/ycsb_scan_mutation.py --image isovista:scan --recheck result/mutation-pg --output result/mutation-recheck
+python scripts/experiments/ycsb_scan_mutation.py --report-only result/mutation-pg --output result/mutation-report
+```
+
+All plans start at `user10` with a minimum value of 20 and a limit of three. Keys below omit the `user` prefix. The initial window is 20, 30, 40. At RR all three reads are expected to retain that window. At RC the two orders produce different intermediate results even though the final windows match.
+
+| Plan | Updated key and value | Deleted key | Between commits at RC | Final at RC |
+| --- | --- | --- | --- | --- |
+| mutate-bc | 10 → 25 | 30 | 10, 20, 30 | 10, 20, 40 |
+| mutate-cb | 10 → 25 | 30 | 20, 40 | 10, 20, 40 |
+| mutate-out | 20 → 5 | 1 | 30, 40 | 30, 40 |
+| mutate-hidden | 10 → 15 | 1 | 20, 30, 40 | 20, 30, 40 |
+
+ScanSnapshot compares all three ordered key/value lists to the initial window. The v3 diff records the expected window at each commit boundary and all three observations. `matches_snapshot` checks a fixed snapshot. `matches_committed` checks the latest committed state at every read. Both may be true if all changes are invisible. A rejection against SI at RC can be expected.
+
+PolySI matches each read to the possible committed prefixes at that point. It skips a history if any read matches none of them. Register 1 tracks B and register 2 tracks C. Version 0 precedes the change and version 1 follows it. A read contributes a register version only when all matching prefixes agree on that writer. These registers describe the scheduled window observations, not general SQL dependencies.
+
+### Same-key lock control
+
+Run `python scripts/experiments/ycsb_scan_conflict.py --image isovista:scan --output result/scan-lock` to test H2 and PostgreSQL at RC and RR in isolated containers. The standalone JDBC control sets a 300 ms lock timeout and holds an update on `user20` while C tries to delete the same row. After the expected timeout C rolls back, B commits and C starts a new transaction. The retry checks the new value, tries the stale predicate, deletes using the current value, commits and checks absence on another connection. The output contains image IDs, the source hash and one JSONL record per isolation level for each database. This control tests lock handling separately. It does not submit aborted attempts to the committed-history checkers.
+
 ## Run a single plan
 
 Use JDK 11 with Maven and the native dependencies for PolySI.

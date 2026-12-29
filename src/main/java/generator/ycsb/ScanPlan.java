@@ -14,8 +14,10 @@ public final class ScanPlan implements PredicatePlan {
 
     public static final String DUAL = "ycsb-scan/v2";
 
+    public static final String MUTATION = "ycsb-scan/v3";
+
     public static boolean supports(String template) {
-        return TEMPLATE.equals(template) || DUAL.equals(template);
+        return TEMPLATE.equals(template) || DUAL.equals(template) || MUTATION.equals(template);
     }
 
     private static class Document {
@@ -25,6 +27,21 @@ public final class ScanPlan implements PredicatePlan {
         public Row insert;
         public Row secondInsert;
         public Long minField0;
+        public Row update;
+        public Row delete;
+        public String commitOrder;
+
+        boolean validWrites() {
+            if (MUTATION.equals(template)) {
+                return insert == null && secondInsert == null && minField0 != null
+                        && ("BC".equals(commitOrder) || "CB".equals(commitOrder))
+                        && ScanHistory.validMutation(initial, update, delete);
+            }
+            if (update != null || delete != null || commitOrder != null || !ScanHistory.validSetup(initial, insert)) return false;
+            if (TEMPLATE.equals(template)) return minField0 == null && secondInsert == null;
+            return minField0 != null && ScanHistory.validSetup(initial, secondInsert)
+                    && !insert.getKey().equals(secondInsert.getKey());
+        }
     }
 
     private final Document data;
@@ -38,12 +55,8 @@ public final class ScanPlan implements PredicatePlan {
     public static ScanPlan parse(byte[] bytes) throws IOException {
         var p = ScanHistory.JSON.readValue(bytes, Document.class);
         if (p == null || !supports(p.template) || p.query == null || !p.query.valid()
-                || !ScanHistory.validSetup(p.initial, p.insert)
-                || (DUAL.equals(p.template)
-                    ? p.minField0 == null || !ScanHistory.validSetup(p.initial, p.secondInsert)
-                        || p.insert.getKey().equals(p.secondInsert.getKey())
-                    : p.minField0 != null || p.secondInsert != null)) {
-            throw new IOException("Expected an ascending bounded scan, sorted unique user keys and distinct fresh inserts matching the template");
+                || !p.validWrites()) {
+            throw new IOException("Expected an ascending bounded scan, sorted unique user keys and distinct writes matching the template");
         }
         return new ScanPlan(p, bytes);
     }
@@ -53,7 +66,10 @@ public final class ScanPlan implements PredicatePlan {
     public Row insert() { return data.insert; }
     public Row secondInsert() { return data.secondInsert; }
     public Long minField0() { return data.minField0; }
-    public int sessionCount() { return data.secondInsert == null ? 2 : 3; }
+    public Row update() { return data.update; }
+    public Row delete() { return data.delete; }
+    public String commitOrder() { return data.commitOrder; }
+    public int sessionCount() { return TEMPLATE.equals(data.template) ? 2 : 3; }
     public String instanceId() { return HistoryFingerprint.sha256(input); }
     public byte[] bytes() { return input.clone(); }
     public String historyType() { return ScanHistory.TYPE; }
