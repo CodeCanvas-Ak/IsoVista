@@ -17,6 +17,9 @@ final class SnapshotEvents {
     // Bound transaction and auxiliary reader-barrier events for the reachability matrix.
     private static final int MAX_TRANSACTIONS = 2048;
     private static final int MAX_EVENTS = 8192;
+    // Larger groups can still check one schedule without a reachability matrix.
+    private static final int MAX_CANDIDATE_TRANSACTIONS = 16384;
+    private static final int MAX_CANDIDATE_EVENTS = 65536;
 
     private static final int PRIORITY_BARRIER = 0;
     private static final int PRIORITY_COMMIT = 1;
@@ -28,8 +31,12 @@ final class SnapshotEvents {
     private SnapshotEvents() {}
 
     static <K, V> Optional<Boolean> feasible(List<Transaction<K, V>> group) {
+        return feasible(group, true);
+    }
+
+    static <K, V> Optional<Boolean> feasible(List<Transaction<K, V>> group, boolean allowSearch) {
         int n = group.size();
-        if (n > MAX_TRANSACTIONS) return limited(n, "transaction count");
+        if (n > MAX_CANDIDATE_TRANSACTIONS) return limited(n, "transaction count");
         var sources = new HashMap<Map.Entry<K, V>, Integer>();
         var keys = new LinkedHashMap<K, KeyOrder>();
         boolean[] hasRead = new boolean[n];
@@ -68,7 +75,7 @@ final class SnapshotEvents {
                 for (var segment : chain) {
                     var readers = key.externalReaders.get(segment.last);
                     if (readers != null && readers.size() >= 2) {
-                        if (++totalEvents > MAX_EVENTS) return limited(n, "event count");
+                        if (++totalEvents > MAX_CANDIDATE_EVENTS) return limited(n, "event count");
                     }
                 }
             }
@@ -141,8 +148,10 @@ final class SnapshotEvents {
             order.addKeySegments(keySegments);
         }
 
-        var result = order.feasible();
-        return result.isPresent() ? result : limited(n, "search budget");
+        if (!allowSearch) return order.checkCandidate();
+        boolean large = n > MAX_TRANSACTIONS || totalEvents > MAX_EVENTS;
+        var result = large ? order.checkCandidate() : order.feasible();
+        return result.isPresent() ? result : limited(n, large ? "inconclusive candidate" : "search budget");
     }
 
     private static final class Segment {

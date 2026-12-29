@@ -301,10 +301,40 @@ class RegisterUpdateTest {
     }
 
     @Test
+    void largeHotKeyChecksOneScheduleAndDetectsRequiredCycles() throws Exception {
+        var ops = new StringBuilder("w(3,0,0,0)");
+        for (int i = 1; i <= 10000; i++) {
+            ops.append(" r(1,0,").append(i).append(',').append(i)
+                    .append(") w(3,").append(i).append(',').append(i).append(',').append(i).append(')');
+        }
+        assertEquals(java.util.Optional.of(true), SnapshotEvents.feasible(load(ops.toString()).getFlatTransactions()));
+        ops.append(" r(1,0,10001,10001) r(4,1,10001,10001) w(5,1,10001,10001)")
+                .append(" r(5,1,10002,10002) w(4,1,10002,10002)");
+        assertEquals(java.util.Optional.of(false), SnapshotEvents.feasible(load(ops.toString()).getFlatTransactions()));
+    }
+
+    @Test
+    void manyReaderBarriersCanExceedDenseEventBudget() {
+        var history = new History<Long, Long>();
+        var source = history.addTransaction(history.addSession(0), 0);
+        var left = history.addTransaction(history.addSession(1), 1);
+        var right = history.addTransaction(history.addSession(2), 2);
+        source.setSuccess(true);
+        left.setSuccess(true);
+        right.setSuccess(true);
+        for (long key = 0; key < 8200; key++) {
+            history.addOperation(source, Operation.Type.WRITE, key, 1L);
+            history.addOperation(left, Operation.Type.READ, key, 1L);
+            history.addOperation(right, Operation.Type.READ, key, 1L);
+        }
+        assertEquals(java.util.Optional.of(true), SnapshotEvents.feasible(history.getFlatTransactions()));
+    }
+
+    @Test
     void oversizedGroupsStillFallBackToProjectionWithoutNativeCode() throws Exception {
-        // Exceed MAX_TRANSACTIONS with read+write unobserved writers so projection must drop them.
+        // Exceed the candidate limit with unobserved writers so projection must drop them.
         var rwPadding = new StringBuilder(" w(9,0,0,0)");
-        for (int i = 4; i < 2055; i++) rwPadding.append(String.format(" r(9,0,%d,%d) w(1,%d,%d,%d)", i, i, i, i, i));
+        for (int i = 4; i < 16390; i++) rwPadding.append(String.format(" r(9,0,%d,%d) w(1,%d,%d,%d)", i, i, i, i, i));
         String chain = "r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) r(2,0,3,3) w(1,3,3,3)";
         var bad = load(chain + " w(2,3,3,3)" + rwPadding);
         assertTrue(SnapshotEvents.feasible(bad.getFlatTransactions()).isEmpty());
@@ -379,6 +409,8 @@ class RegisterUpdateTest {
             assertNull(checker.PolySI.verifier.Utils.verifyInternalConsistency(history));
             var flat = history.getFlatTransactions();
             boolean exactFeasible = !SnapshotOrder.hasInfeasibleGroup(history);
+            var candidate = SnapshotEvents.feasible(flat, false);
+            if (candidate.isPresent()) assertEquals(exactFeasible, candidate.get(), "Candidate mismatch on trial " + trial);
             var eventResult = SnapshotEvents.feasible(flat);
             assertTrue(eventResult.isPresent(), "Trial " + trial + " hit search budget");
             assertEquals(exactFeasible, eventResult.get(), "Mismatch on trial " + trial);

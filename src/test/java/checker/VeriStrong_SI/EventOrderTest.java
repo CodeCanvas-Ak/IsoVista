@@ -2,11 +2,25 @@ package checker.VeriStrong_SI;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class EventOrderTest {
+    @Test
+    void lateTailReaderInvalidatesOnlyTheCandidate() {
+        var order = new EventOrder(5);
+        order.before(0, 1);
+        order.before(1, 4);
+        order.before(2, 3);
+        order.addKeySegments(List.of(new EventOrder.Segment(0, 1, 1, 4),
+                new EventOrder.Segment(2, 3, 3, -1)));
+        // The first schedule reads after commit 3. Moving event 4 before 3 works.
+        assertEquals(Optional.empty(), order.checkCandidate());
+        assertEquals(Optional.of(true), order.feasible());
+    }
+
     @Test
     void failedBranchDoesNotConstrainItsSibling() {
         var order = new EventOrder(4);
@@ -15,6 +29,7 @@ class EventOrderTest {
         // Backtracking must discard those edges to find 0, 1, 3, 2.
         order.either(0, 1, 2, 3);
         order.either(0, 1, 3, 2);
+        assertEquals(Optional.empty(), order.checkCandidate());
         assertEquals(Optional.of(true), order.feasible());
     }
 

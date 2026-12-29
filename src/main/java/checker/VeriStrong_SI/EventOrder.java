@@ -81,7 +81,6 @@ final class EventOrder {
         Arrays.fill(beginOf, -1);
         for (int i = 0; i < events; i++) {
             outgoing.add(new ArrayList<>());
-            reachable[i] = new BitSet(events);
         }
     }
 
@@ -110,14 +109,39 @@ final class EventOrder {
     }
 
     Optional<Boolean> feasible() {
+        for (int i = 0; i < rank.length; i++) reachable[i] = new BitSet(rank.length);
         return search(0);
+    }
+
+    // A cycle in required edges rules out every schedule. A failed candidate
+    // alone proves nothing, so leave it to the caller's fallback.
+    Optional<Boolean> checkCandidate() {
+        if (!topologicalOrder(false)) return Optional.of(false);
+        for (var choice : choices) {
+            if (rank[choice.a.from] >= rank[choice.a.to]
+                    && rank[choice.b.from] >= rank[choice.b.to]) return Optional.empty();
+        }
+        for (var segments : keySegments) {
+            Arrays.sort(segments, Comparator.comparingInt(s -> rank[s.beginFirst]));
+            // Disjoint adjacent intervals order all later starts and commits.
+            // The next first commit is thus the tightest tail-reader bound.
+            for (int i = 1; i < segments.length; i++) {
+                var prev = segments[i - 1];
+                var next = segments[i];
+                if (rank[prev.commitLast] >= rank[next.beginFirst]
+                        || (prev.readEnd >= 0 && rank[prev.readEnd] >= rank[next.commitFirst])) {
+                    return Optional.empty();
+                }
+            }
+        }
+        return Optional.of(true);
     }
 
     private Optional<Boolean> search(int depth) {
         // All branches share the pass budget. Each pass rebuilds the closure
         // from required edges, so only that list needs rollback on backtracking.
         while (remaining-- > 0) {
-            if (!topologicalOrder()) return Optional.of(false);
+            if (!topologicalOrder(true)) return Optional.of(false);
             int mark = required.size();
             var addedThisPass = new HashSet<Long>();
             Split split = null;
@@ -301,7 +325,7 @@ final class EventOrder {
         if (second != null) required.add(second);
     }
 
-    private boolean topologicalOrder() {
+    private boolean topologicalOrder(boolean computeClosure) {
         int n = rank.length;
         int[] incoming = new int[n], order = new int[n];
         for (var list : outgoing) list.clear();
@@ -373,6 +397,7 @@ final class EventOrder {
                 }
             }
         }
+        if (!computeClosure) return true;
         for (int i = n - 1; i >= 0; i--) {
             int node = order[i];
             reachable[node].clear();
