@@ -7,7 +7,8 @@
 
 | 日期 | 样本与结论 | 适用边界 |
 | --- | --- | --- |
-| 2026-12-29 | [会话内连续覆盖](../src/test/java/checker/VeriStrong_SI/RegisterUpdateTest.java)的 310 笔历史中，键 3 的 45,150 对选择压缩为 299 条固定顺序和 300 对跨会话选择。独立 JAR 判对正反例，另与 20,000 组六笔随机历史的枚举结果一致 | 多个不同会话集中写一个键仍可能用尽预算 |
+| 2026-12-29 | [跨会话热键复核](../src/test/java/checker/VeriStrong_SI/RegisterUpdateTest.java)改为隐式每键段扫描、读屏障压缩与延迟开启/写汇调度后，300 至 1,000 个独立会话写入同一热键的正反例（含 100 读者共享单版本屏障和 300 对读写隐藏失配）均在预算内直接判定，20,000 组随机历史与穷举零分歧，原生 300 会话 `SMT_SI` 正反例均判对 | 超过 2,048 事务、8,192 事件或 512 轮遍历上限后仍回退到投影复核 |
+| 2026-12-29 | [会话内连续覆盖](../src/test/java/checker/VeriStrong_SI/RegisterUpdateTest.java)的 310 笔历史中，键 3 的 45,150 对选择压缩为 299 条固定顺序和 300 对跨会话选择。独立 JAR 判对正反例，另与 20,000 组六笔随机历史的枚举结果一致 | 已被上方隐式段扫描进一步泛化到跨会话热键场景 |
 | 2026-12-29 | [PolySI 组合图](guides/run-si-experiment.md#measure-polysi-composition-memory)的 210 笔合法例，1 核、6 GiB、零交换时，边数从 3,281,982 降至 538,962，cgroup v1 峰值从 5,111.5 降至 891.9 MiB。2 GiB 下旧版堆不足，改动后正反例均判对 | 同一 Linux 运行时替换 JAR，每种条件单次观测，不能外推总体性能 |
 | 2026-12-28 至 29 | [长链正例](../benchmarks/regression/si-long-accept/history.txt)、[反例](../benchmarks/regression/si-long-reject/history.txt)及各自扩至 210 笔的连续和分段更新，推动 SMT_SI 从小组枚举扩展到[有预算的事件顺序检查](guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance) | 超出预算后检查投影，未发现矛盾仍可能漏判 |
 | 2026-12-28 | [合成历史枚举](guides/run-si-experiment.md#enumerate-small-si-histories)中，`2979a13` 的 SMT_SI 误接受 192 份三写者历史。修复后，28,529 份三写者和 441 份双写者样本分别接受 4,712 和 271 份，逐项与独立模型一致 | 合成输入。含[盲写的反例](../benchmarks/regression/si-write-chain-blind/history.txt)另行验证 |
@@ -17,7 +18,10 @@
 <a id="delivery"></a>
 ## 重放、重采与 Web
 
-以下记录来自 2026-12-27。重放固定输入，重采允许出现新的事务交错。
+以下记录补充 2026-12-29 实测，以及 2026-12-27 基线。重放固定输入，重采允许出现新的事务交错。
+
+- [PostgreSQL SER 采集与交付复核](guides/run-si-experiment.md#compare-serializability-checkers)（2026-12-29）：在同一候选镜像中使用 `ser-captured.yaml` 对 PostgreSQL 16.16（pgJDBC 42.7.2）执行 `repeat-ser`（SERIALIZABLE）、`skew-rr`（RR 受控写偏斜）、`repeat-rc`（RC）及 `free-ser`/`free-rr`，分别完成采集、无库离线重放与第二个全新 PostgreSQL 16.16 实例重采。三份归档共 90 项（`PolySER` 与 `SMT_SER` 各 3 轮，1 核、2 GiB、零交换、240 秒）全部在已验证限额下完成并零分歧；`skew-rr` 在 RR 下双拒绝，`repeat-ser` 双接受，`verify_delivery.py --verify` 确认 5 组用例 × 30 项一致。另在固定回归新增 `ser-write-skew`（SI 三方接受、SER 两方拒绝），镜像严格回归 93/93 通过。
+- [Web 共享目录与安全升级](guides/use-cases.md)（2026-12-29）：`GET /checkers` 读取共用 `isovista-checkers.json`，`GET /packaged_histories` 列出内置样例与回归历史，`GET /run/{run_id}` 透传归档反例索引。前端升级至 Vue 3.5.48、Element Plus 2.14.10、ECharts 6.1.0、Axios 1.23.0、Vite 7.3.8，`npm audit` 归零（16 → 0），Chromium 静态构建 3/3 与真实 Docker Web 冒烟 5/5（含内置 `ser-write-skew` 与运行详情直达反例图）全部通过。
 
 - [交付复核](guides/run-si-experiment.md#verify-replay-and-recapture)在同一镜像中使用 `a9b355f` 的 JAR 和后端。PostgreSQL 16.16 的四组计划分别采集、离线重放和新库重采，三份归档共 36 项判定一致。受控双读 RR 得到 (0,0)，RC 得到 (0,1)。改动轨迹、输入或移走测量记录均被拒绝。
 - [反例候选](guides/run-history-reduction.md#compare-marked-cycles)中，7 份 PolySI DOT 归为 3 组。另建三个 PostgreSQL 16.16 实例，每组计划重采三次，36 项判定与基线一致，受控 RC 双读的 WR/RW 环匹配 3/3。重复轨迹、离线重放和被改写的 `bug_hist.txt` 均被拒绝。分组不能证明根因相同。

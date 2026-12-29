@@ -50,8 +50,9 @@
 
 | 接口或边界 | 当前行为 |
 | --- | --- |
-| `POST /upload/`、`POST /run` | multipart 上传返回 `upload_id`，提交时将字节复制进 `workspaces/run_<uid>/`。也支持仓库样例和回归历史。归档写入 `result/run_<uid>/` |
-| `GET /run/{run_id}` | 列表与详情透传 `checker_results`。Vue 以 `run_uid` 定位详情、日志、停止和下载，以 `bug_uid` 定位反例。旧档仍可用数字 ID。实时端点支持 `?run=<uid>` |
+| `GET /checkers`、`GET /packaged_histories` | `GET /checkers` 从共用的 `isovista-checkers.json` 返回支持 `text`/`elle` 的检查器目录与格式限制；`GET /packaged_histories` 列出 `examples/histories/` 与 `benchmarks/regression/` 内置历史。Vue 配置页动态加载目录并支持选择内置样例、超时与种子 |
+| `POST /upload/`、`POST /run` | multipart 上传返回 `upload_id`，提交时将字节复制进 `workspaces/run_<uid>/`。也支持内置仓库样例和回归历史（`history_path`）。归档写入 `result/run_<uid>/` |
+| `GET /run/{run_id}` | 列表与详情透传 `checker_results` 和归档反例索引 `bugs`（`bug_uid`、`checker`、`isolation`）。Vue 以 `run_uid` 定位详情、日志、停止和下载，在运行详情页可直接跳转到对应 `bug_uid` 的反例图。旧档仍可用数字 ID。实时端点支持 `?run=<uid>` |
 | `PUT /stop?run=<uid>` | 可停止排队或执行中的任务。Linux 终止进程组，Windows 挂接 Job Object 后先通过专用标准输入管道通知 Java 退出，最多等 3 秒让 JDBC 退出钩子运行。仍在运行则用 `taskkill /T /F`，Job Object 兜底清理子孙进程。挂接失败时直接走强制停止。锁内仅标记状态，终止与归档收尾在线程池完成且不阻塞事件循环，返回前归档 `metadata.json` 与 `run.json` 已一致落盘。主动停止归档为 `Stopped`，准备或执行异常为 `Failed`。Java 已完整产出合法 `Finished` 归档时不被迟到停止覆盖 |
 | `GET /view/{bug_id}` | 版本 1 返回 `name`、`nodes`、`edges`、`warnings` 和 `context`，可附 `message` 与 `counterexample`。`in_cycle` 为布尔值，`style` 默认 `solid`，平行边各有 ID，`relate_to` 指向边 ID |
 | 图预览和下载 | 聚焦标记环，可展开推导、切完整图、导出 PNG/TikZ。超过 100 个节点或 250 条边时使用网格。解析失败、DOT 超过 4 MiB 或仅有 SVG 时给出说明。`GET /download_dot/{bug_id}` 下载归档原字节 |
@@ -137,9 +138,9 @@ docker run --init --rm -v "${PWD}:/workspace" -v isovista-m2:/root/.m2 -w /works
 - **停止与清理**　Windows 优先等待退出钩子，强制结束、JDBC 阻塞或 Job Object 挂接失败仍可能留下私有表。`Stopped` 只表示任务停止。[三库停止探针](scripts/standalone/README.md#stop-a-running-jdbc-workload)核对会话、表和恢复。
 - **超时**　支持当前格式的 PolySI、PolySER、SMT_SI、SMT_SER 在 `checker.timeout_ms>0` 时进入[独立 JVM](src/main/java/checker/result/IsolatedCheckerRunner.java)。超时销毁子进程树。固定回归每项自带独立 JVM，避免嵌套。外部工具使用独立进程，退出失败或缺失结果不能计作判定。
 - **判定与解释**　读来源推断要求同键写值唯一，PolySI、PolySER 和 SMT 对重复写值报错。PolySI 和 PolySER 先复用首轮冲突，必要时再做一次无剪枝求解。无法确认有向环时保留拒绝和说明。更换版本或求解顺序可能改变所选环。Elle 的 SVG 依赖 Graphviz，Viper 无反例图。
-- **SMT_SI 边界**　稀疏事务号在原生输入中压紧。寄存器历史的原生接受还要经过[写冲突、提交与事件顺序复核](docs/guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance)。超出预算后记录不完整并尝试投影复核。投影可行不能证明原历史可行，仍可能漏判。
+- **SMT_SI 边界**　稀疏事务号在原生输入中压紧。寄存器历史的原生接受还要经过[写冲突、提交与事件顺序复核](docs/guides/run-si-experiment.md#how-smt_si-confirms-a-register-acceptance)。事件检查按每键隐式段扫描、读屏障压缩与延迟开启/写汇拓扑调度消除跨会话热键的二次项展开，可直接在预算内复核 1,000+ 独立会话同键并发写入。超出事件/遍历预算后记录不完整并尝试投影复核（依次剥离只读观察者、未观测盲写与未观测写者）。投影可行不能证明原历史可行，仍可能漏判。
 - **采集与重放**　同一计划可以有不同的交错和读值。硬中断可能丢失未刷新的 trace 尾部。提交意图缺少结果时不能推断提交成功。带 `incomplete` 标记的采集不能用于判定。text 导入保留提交结果，不能直接用于 JDBC 重放。
-- **比较范围**　同预算比较限 text 寄存器历史，三种 SI 实现和两种 SER 实现各自成组。采集矩阵限 PostgreSQL RC、RR 与 SI 检查。未知预期分组报告。谓词仅覆盖上表的受控场景。完整 TPC-C、任意 SQL 和任意多写者未验证。
+- **比较范围**　同预算比较限 text 寄存器历史，三种 SI 实现和两种 SER 实现各自成组。v2 采集矩阵与参数扫描均支持 PostgreSQL 的 RC、RR、SERIALIZABLE 及 SI/SER 检查（受控交错含 repeat-read 与 write-skew）。未知预期分组报告。谓词仅覆盖上表的受控场景。完整 TPC-C、任意 SQL 和任意多写者未验证。
 - **性能口径**　[实验统计](docs/plans/checking-and-analysis.md#metrics)中的 `peak_cgroup_bytes` 包含子进程及计费缓存。`*-profile.csv` 的 `memory(KB)` 按 1024 字节计，取同一扫描点各次检查的最大采样值。JVM 堆由线程共享，阶段采样不能表示单线程独占内存。阶段时间取末次，缺失阶段填 0。`runtime_info.csv` 另计 JVM 堆和登记子进程 RSS。Web 并发共享机器和数据库资源。
 
 ## 4. 执行路线

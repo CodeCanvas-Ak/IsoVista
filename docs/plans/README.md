@@ -16,8 +16,8 @@
 
 | 目标 | 达标条件 | 已有基础与主要缺口 |
 | --- | --- | --- |
-| C1 工具接入 | 可编译模板，新增适配代码 ≤200 行，贯通判定、反例和性能记录 | 已有共用清单、`CheckerRunner` 和 PolySER 适配器样例。仍需统一更多运行时假设。[M5](11-roadmap.md#m5) |
-| C2 公平比较 | 任意两个规格和输入假设兼容的实现可同机、同历史、同预算一键比较，保留可比阶段和原始指标 | 三种 SI 实现可比较导入和采集历史，两种 SER 实现可比较导入的 text。[M3](11-roadmap.md#m3) · [M5](11-roadmap.md#m5) |
+| C1 工具接入 | 可编译模板，新增适配代码 ≤200 行，贯通判定、反例和性能记录 | 已有共用清单、`CheckerRunner`、PolySER 适配器样例，以及后端 `/checkers` 驱动的前端选项和格式校验。仍需统一更多运行时假设。[M5](11-roadmap.md#m5) |
+| C2 公平比较 | 任意两个规格和输入假设兼容的实现可同机、同历史、同预算一键比较，保留可比阶段和原始指标 | 三种 SI 实现和两种 SER 实现均可比较导入历史、PostgreSQL v2 采集（含受控 repeat-read 与 write-skew）及多维参数扫描。[M3](11-roadmap.md#m3) · [M5](11-roadmap.md#m5) |
 | C3 基准覆盖 | 支持 KV 和 SQL 谓词，逐项标明 TPC 系、YCSB、SmallBank、RUBiS、Twitter 和文献用例的覆盖范围 | 已有寄存器、blind-write、list-append 导入、YCSB 点读写和 SmallBank 五类业务的 KV 投影，已验证单表范围双读和 Stock-Level、YCSB Scan、SmallBank Balance、RUBiS StoreBid、[Twitter 时间线](../guides/twitter-timeline.md)子集及[医生值班写偏斜](../guides/doctor-duty.md)文献用例。[M5](11-roadmap.md#m5) · [M6](11-roadmap.md#m6) |
 | C4 数据库覆盖 | 实测至少 12 种独立产品，包含云 NewSQL 和 NoSQL | 通用采集器的 5 个注册名对应 4 种产品，加上仅限[医生值班](../guides/doctor-duty.md#cockroachdb)的 CockroachDB、TiDB、YugabyteDB、OceanBase、[MongoDB](../guides/doctor-duty.md#mongodb)、[Dgraph](../guides/doctor-duty.md#dgraph)、[DB9 云端](../guides/doctor-duty.md#db9) 和 [YDB](../guides/doctor-duty.md#ydb)，共实测 12 种。DB9 有独立 SQL 引擎，使用 PostgreSQL 协议和 TiKV 存储。TiDB 两种事务模式只计一次。PostgreSQL 两种策略只计一次，导入样本不计。[M2](11-roadmap.md#m2) · [M7](11-roadmap.md#m7) |
 | C5 自动化 | 一份配置驱动生成、采集、扫描、检查、续跑和复现 | Python 可展开寄存器多维矩阵并调用 Java 生成，已接固定计划采集与检查。采集中断需另建归档。[M1](11-roadmap.md#m1) 至 [M4](11-roadmap.md#m4) |

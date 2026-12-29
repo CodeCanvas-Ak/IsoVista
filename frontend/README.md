@@ -43,9 +43,9 @@ npm run build
 npm run test:browser
 ```
 
-The tests start a local preview of `dist/` and serve fixed archive API responses inside Chromium. They cover the archived run charts, the counterexample cycle and full graph, and the original DOT download when the graph has no preview. The frontend CI job runs the same tests after building and saves traces for failures.
+The tests start a local preview of `dist/` and serve fixed archive API responses inside Chromium. They cover the archived run charts, direct navigation from run results to counterexample graphs, the counterexample cycle and full graph, original DOT download when the graph has no preview, and catalog-driven built-in fixture submission. The frontend CI job runs the same tests after building and saves traces for failures.
 
-To exercise the real upload, queue, checker, and archive flow, [start a disposable Docker container](../README.md#run-this-checkout-with-docker) and run `npm run test:docker-web`. The tests upload SI and SER fixtures plus malformed input and create four runs in that container. They verify the uploaded bytes and SHA-256 in each run archive and compare the rejected run's DOT and bug artifacts across the downloads. Set `ISOVISTA_WEB_URL` if the container's frontend is published at an address other than `http://127.0.0.1:8080`. The container's `VITE_BACKEND_URL` must be reachable from the browser.
+To exercise the real upload, queue, checker, and archive flow, [start a disposable Docker container](../README.md#run-this-checkout-with-docker) and run `npm run test:docker-web`. The tests upload SI and SER fixtures plus malformed input and also run a built-in regression fixture from `/packaged_histories`, verifying the archived bytes, SHA-256, DOT downloads, and direct `RunView` → `BugView` navigation. Set `ISOVISTA_WEB_URL` if the container's frontend is published at an address other than `http://127.0.0.1:8080`. The container's `VITE_BACKEND_URL` must be reachable from the browser.
 
 Docker Image CI tests the candidate image before updating the `main` tag. Pull requests use an image artifact, and main-branch builds use the candidate digest in GHCR. A failed run records container logs and uploads any available Playwright traces.
 
