@@ -29,6 +29,8 @@ jobs:
         run: mvn -B -DexcludedGroups=native test
       - name: Package the shaded JAR
         run: mvn -B -DskipTests package
+      - name: Verify JDBC auto-discovery from the shaded JAR
+        run: java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar scripts/standalone/CheckJdbcDrivers.java
 
   backend:
     runs-on: ubuntu-latest
