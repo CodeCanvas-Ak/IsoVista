@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {checkerDetails, runStatus} from './runStatus.js'
+import {checkerDetails, matchingBugUid, runStatus} from './runStatus.js'
 
 test('checkerDetails explains rejected checks whose counterexample graph is unavailable', () => {
     const reason = 'checker produced a non-empty DOT file with no graph statements'
@@ -25,4 +25,14 @@ test('checkerDetails keeps normal verdicts and errors clean', () => {
 test('runStatus still aggregates rejected checks with unavailable graphs as violations', () => {
     const run = {status: 'Finished', bug_count: 1, checker_results: [{status: 'reject', counterexample_ref: null}]}
     assert.deepEqual(runStatus(run), {label: 'Violations found', type: 'danger'})
+})
+
+test('matchingBugUid maps rejected checker results to archived counterexample links', () => {
+    const bugs = [
+        {bug_uid: 'run_1:bug_0', checker: 'PolySI', isolation: 'SNAPSHOT_ISOLATION'},
+        {bug_uid: 'run_1:bug_1', checker: 'PolySER', isolation: 'POLYSI_SERIALIZABLE'},
+    ]
+    assert.equal(matchingBugUid({checker: 'PolySER', isolation: 'POLYSI_SERIALIZABLE', status: 'reject'}, bugs), 'run_1:bug_1')
+    assert.equal(matchingBugUid({checker: 'PolySI', isolation: 'SNAPSHOT_ISOLATION', status: 'accept'}, bugs), null)
+    assert.equal(matchingBugUid({checker: 'PolySI', isolation: 'SNAPSHOT_ISOLATION', status: 'reject'}, []), null)
 })

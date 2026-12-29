@@ -182,3 +182,46 @@ for (const scenario of cases) {
     })
   })
 }
+
+test('runs a built-in fixture from the shared catalog and navigates directly to its counterexample', async ({page, request}) => {
+  await page.goto('/#/configuration')
+  await page.locator('.el-carousel__arrow--right').click()
+  await page.locator('.el-switch').filter({hasText: 'Skip Generator'}).click()
+  await page.getByRole('button', {name: 'Built-in fixture', exact: true}).click()
+  await page.locator('.el-form-item').filter({hasText: 'Fixture'}).locator('.el-select').click()
+  await page.getByRole('option', {name: 'regression: ser-write-skew/history.txt', exact: true}).click()
+
+  await page.locator('.el-carousel__arrow--right').click()
+  const settings = page.locator('.el-carousel__item').filter({hasText: 'Checker Setting'})
+  await settings.locator('.el-select').click()
+  await page.getByRole('option', {name: 'Serializable(PolySER)', exact: true}).click()
+  await page.getByRole('option', {name: 'Snapshot Isolation(PolySI)', exact: true}).click()
+  await page.keyboard.press('Escape')
+
+  const [submission] = await Promise.all([
+    postResponse(page, '/run'),
+    page.getByRole('button', {name: 'Start', exact: true}).click(),
+  ])
+  expect(submission.ok()).toBe(true)
+  expect(submission.request().postDataJSON()).toMatchObject({
+    workload_skipgeneration: true,
+    history_type: 'text',
+    history_path: 'benchmarks/regression/ser-write-skew/history.txt',
+  })
+  const {run_uid: uid} = await submission.json()
+  await page.waitForURL('**/#/runs')
+
+  const runURL = new URL(`/run/${encodeURIComponent(uid)}`, submission.url()).href
+  await expect.poll(async () => {
+    const response = await request.get(runURL)
+    return response.ok() ? (await response.json())?.status : response.status()
+  }, {timeout: 60_000, message: `Wait for built-in fixture run ${uid}`}).toBe('Finished')
+  const run = await (await request.get(runURL)).json()
+  expect(run.bugs).toHaveLength(1)
+
+  await page.goto(`/#/run_view/${encodeURIComponent(uid)}`)
+  await page.getByRole('button', {name: 'Inspect counterexample', exact: true}).click()
+  await page.waitForURL('**/#/bug_view/**')
+  await expect(page.getByRole('region', {name: 'Dependency graph'}).getByRole('status'))
+    .toContainText('Counterexample cycle')
+})

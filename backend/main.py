@@ -29,16 +29,16 @@ if __package__:
     from .graph_view import graph_response, read_dot
     from .result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, refresh_indexes, write_json
     from .run_inputs import (
-        HISTORY_EXTENSIONS, file_sha256, find_upload, normalize_options,
-        packaged_history, property_value, save_upload,
+        HISTORY_EXTENSIONS, file_sha256, find_upload, list_packaged_histories,
+        load_checker_catalog, normalize_options, packaged_history, property_value, save_upload,
     )
 else:
     from metrics import build_profile_result, runtime_info, runtime_stages
     from graph_view import graph_response, read_dot
     from result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, refresh_indexes, write_json
     from run_inputs import (
-        HISTORY_EXTENSIONS, file_sha256, find_upload, normalize_options,
-        packaged_history, property_value, save_upload,
+        HISTORY_EXTENSIONS, file_sha256, find_upload, list_packaged_histories,
+        load_checker_catalog, normalize_options, packaged_history, property_value, save_upload,
     )
 
 
@@ -78,6 +78,16 @@ async def get_history_count():
 @app.get("/bug_count")
 async def get_bug_count():
     return bug_store.bug_count
+
+
+@app.get("/checkers")
+async def get_checkers():
+    return await run_in_threadpool(load_checker_catalog)
+
+
+@app.get("/packaged_histories")
+async def get_packaged_histories():
+    return await run_in_threadpool(list_packaged_histories)
 
 
 @dataclass

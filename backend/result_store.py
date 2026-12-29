@@ -12,9 +12,10 @@ class Bug:
     """Archived counterexample, its run artifacts and its editable tag."""
 
     def __init__(self, bug_id, db_type, db_isolation, checker_isolation, timestamp, bug_dir, config_path,
-                 metadata_path, log_path, tag_name, tag_type, bug_uid=None):
+                 metadata_path, log_path, tag_name, tag_type, bug_uid=None, checker=None):
         self.bug_id = bug_id
         self.bug_uid = bug_uid
+        self.checker = checker
         self.db_type = db_type
         self.db_isolation = db_isolation
         self.checker_isolation = checker_isolation
@@ -118,7 +119,16 @@ def refresh_indexes(bugs, runs, exclude=(), *, names=None):
         return
     snapshot = list(scan_metadata(runs.directory, exclude, names))
     bugs.scan(snapshot=snapshot)
-    runs.scan(snapshot=snapshot)
+    bugs_by_run = {}
+    for bug in bugs.bug_map.values():
+        if bug.bug_uid and ":" in bug.bug_uid:
+            run_uid = bug.bug_uid.split(":", 1)[0]
+            bugs_by_run.setdefault(run_uid, []).append({
+                "bug_uid": bug.bug_uid,
+                "checker": bug.checker,
+                "isolation": bug.checker_isolation,
+            })
+    runs.scan(snapshot=snapshot, bugs_by_run=bugs_by_run)
 
 
 class BugStore:
@@ -158,7 +168,7 @@ class BugStore:
                                     checker_isolation, run_meta["timestamp"],
                                     bug_path,
                                     config_path, metadata_path, log_path, tag_name, tag_type,
-                                    bug_uid=f"{run_dir}:{bug_dir}"))
+                                    bug_uid=f"{run_dir}:{bug_dir}", checker=bug_meta.get("checker")))
         bug_list.sort(key=lambda bug: (bug.timestamp, bug.bug_uid))
         for index, bug in enumerate(bug_list):
             bug.bug_id = index + 1
@@ -182,7 +192,7 @@ class BugStore:
 class Run:
     def __init__(self, run_id, db_type, db_isolation, checker_isolation, timestamp, hist_count, bug_count,
                  dir_path, status="Finished", percentage=100, error='', run_uid=None, checker_results=None,
-                 *, files=None):
+                 bugs=None, *, files=None):
         self.run_id = run_id
         self.db_type = db_type
         self.db_isolation = db_isolation
@@ -196,6 +206,7 @@ class Run:
         self.error = error
         self.run_uid = run_uid or os.path.basename(str(dir_path))
         self.checker_results = checker_results
+        self.bugs = list(bugs) if bugs else []
         if files is None:
             try:
                 files = os.listdir(dir_path) if dir_path else []
@@ -224,18 +235,35 @@ class RunStore:
         self.run_map = {}
         self.run_uid_map = {}
 
-    def scan(self, exclude=(), *, snapshot=None):
+    def scan(self, exclude=(), *, snapshot=None, bugs_by_run=None):
         run_list = []
         if snapshot is None:
             snapshot = scan_metadata(self.directory, exclude)
         for run_dir, run_meta, files in snapshot:
+            if bugs_by_run is not None:
+                run_bugs = bugs_by_run.get(run_dir, [])
+            else:
+                run_bugs = []
+                for entry in sorted(files):
+                    if not entry.startswith("bug_"):
+                        continue
+                    bug_path = os.path.join(self.directory, run_dir, entry)
+                    if not os.path.isdir(bug_path):
+                        continue
+                    bug_meta = load_bug_metadata(bug_path)
+                    run_bugs.append({
+                        "bug_uid": f"{run_dir}:{entry}",
+                        "checker": bug_meta.get("checker"),
+                        "isolation": bug_meta.get("isolation") or run_meta["checker_isolation"],
+                    })
             run_list.append(Run(0, run_meta["db_type"], run_meta["db_isolation"],
                                 run_meta["checker_isolation"], run_meta["timestamp"],
                                 run_meta["history_count"], run_meta["bug_count"],
                                 os.path.join(self.directory, run_dir),
                                 status=run_meta.get("status", "Finished"),
                                 error=run_meta.get("error", ""),
-                                checker_results=run_meta.get("checker_results"), files=files))
+                                checker_results=run_meta.get("checker_results"),
+                                bugs=run_bugs, files=files))
         run_list.sort(key=lambda run: (run.timestamp, run.run_uid))
         for index, run in enumerate(run_list):
             run.run_id = index + 1

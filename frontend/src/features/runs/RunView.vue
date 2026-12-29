@@ -1,5 +1,6 @@
 <script setup>
 import {computed, onMounted, onUnmounted, ref} from 'vue'
+import {useRouter} from 'vue-router'
 import {createRunCharts} from './runCharts.js'
 import {
   get_current_profile,
@@ -8,7 +9,9 @@ import {
   get_run_profile,
   get_runtime_info, get_runtime_stage,
 } from "@/api/api.js";
-import {checkerDetails, runStatus} from './runStatus.js';
+import {checkerDetails, matchingBugUid, runStatus} from './runStatus.js';
+
+const router = useRouter()
 
 const props = defineProps({
   run_id: {
@@ -51,6 +54,19 @@ async function refresh() {
   }
 }
 
+function bugUidForRow(row, rowIndex) {
+  const checks = run.value?.checker_results || []
+  let rejectIndex = 0
+  for (let i = 0; i < rowIndex; i++) {
+    if (checks[i]?.status === 'reject') rejectIndex++
+  }
+  return matchingBugUid(row, run.value?.bugs, rejectIndex)
+}
+
+function inspectBug(bugUid) {
+  router.push('/bug_view/' + encodeURIComponent(bugUid))
+}
+
 onMounted(() => {
   charts = createRunCharts()
   refresh()
@@ -77,7 +93,15 @@ onUnmounted(() => {
           <el-table-column prop="status" label="Status" width="140" />
           <el-table-column prop="duration_ms" label="Duration (ms)" width="150" />
           <el-table-column label="Details">
-            <template #default="{ row }">{{ checkerDetails(row) }}</template>
+            <template #default="{ row, $index }">
+              <span>{{ checkerDetails(row) }}</span>
+              <el-button
+                  v-if="bugUidForRow(row, $index)"
+                  link
+                  type="primary"
+                  @click="inspectBug(bugUidForRow(row, $index))"
+              >Inspect counterexample</el-button>
+            </template>
           </el-table-column>
         </el-table>
       </template>

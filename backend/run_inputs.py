@@ -1,6 +1,8 @@
 """Validation and staging for the files passed to the Java runner."""
 
 import hashlib
+import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -9,11 +11,102 @@ from pathlib import Path
 OPTION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 HISTORY_EXTENSIONS = {"text": ".txt", "elle": ".edn"}
+EXTENSION_TO_HISTORY_TYPE = {ext: kind for kind, ext in HISTORY_EXTENSIONS.items()}
 PROPERTY_ALIASES = {
     "checker_timeout_ms": "checker.timeout_ms",
     "checker_elle_plot": "checker.elle_plot",
     "output_run_id": "output.run_id",
 }
+WEB_CHECKER_LABELS = {
+    "READ_COMMITTED": "Read Committed",
+    "REPEATABLE_READ": "Repeatable Read",
+    "READ_ATOMICITY": "Read Atomicity",
+    "TRANSACTIONAL_CAUSAL_CONSISTENCY": "Transactional Causal Consistency",
+    "SNAPSHOT_ISOLATION": "Snapshot Isolation(PolySI)",
+    "SERIALIZABLE": "Serializable(VeriStrong)",
+    "POLYSI_SERIALIZABLE": "Serializable(PolySER)",
+    "VIPER_SNAPSHOT_ISOLATION": "Snapshot Isolation(Viper)",
+    "POLYSI+_SNAPSHOT_ISOLATION": "Snapshot Isolation(VeriStrong)",
+    "ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY": "Transactional Causal Consistency(Elle)",
+}
+
+
+def _candidate_roots(root=None):
+    roots = []
+    if root is not None:
+        roots.append(Path(root))
+    env_root = os.environ.get("ISOVISTA_ROOT")
+    if env_root:
+        roots.append(Path(env_root))
+    roots.append(Path.cwd())
+    roots.append(Path(__file__).resolve().parents[1])
+    unique = []
+    seen = set()
+    for item in roots:
+        resolved = item.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(resolved)
+    return unique
+
+
+def _display_label(entry):
+    config = entry["config"]
+    if config in WEB_CHECKER_LABELS:
+        return WEB_CHECKER_LABELS[config]
+    isolation = entry["isolation"].replace("_", " ").title()
+    return f"{isolation}({entry['checker']})"
+
+
+def load_checker_catalog(root=None):
+    """Return Web-supported checkers from the shared Java/Python catalog."""
+    for base in _candidate_roots(root):
+        for rel in ("src/main/resources/isovista-checkers.json", "isovista-checkers.json"):
+            candidate = base / rel
+            if not candidate.is_file():
+                continue
+            entries = json.loads(candidate.read_text(encoding="utf-8"))
+            result = []
+            for entry in entries:
+                formats = [fmt for fmt in entry.get("formats", []) if fmt in HISTORY_EXTENSIONS]
+                if not formats:
+                    continue
+                result.append({
+                    "config": entry["config"],
+                    "checker": entry["checker"],
+                    "isolation": entry["isolation"],
+                    "label": _display_label(entry),
+                    "short_label": entry.get("label") or entry["checker"],
+                    "formats": formats,
+                    "counterexamples": list(entry.get("counterexamples", [])),
+                })
+            return result
+    raise FileNotFoundError("Shared checker catalog isovista-checkers.json not found")
+
+
+def list_packaged_histories(root=None):
+    """List server-side sample and regression histories accepted by packaged_history()."""
+    base = Path(root).resolve() if root is not None else Path.cwd().resolve()
+    items = []
+    for group, rel_dir in (("examples", "examples/histories"), ("regression", "benchmarks/regression")):
+        folder = base / rel_dir
+        if not folder.is_dir():
+            continue
+        for file_path in sorted(folder.rglob("*")):
+            if not file_path.is_file():
+                continue
+            history_type = EXTENSION_TO_HISTORY_TYPE.get(file_path.suffix.lower())
+            if history_type is None:
+                continue
+            relative = file_path.relative_to(base).as_posix()
+            display = file_path.relative_to(folder).as_posix()
+            items.append({
+                "path": relative,
+                "name": display,
+                "history_type": history_type,
+                "group": group,
+            })
+    return items
 
 
 def property_value(value):

@@ -62,7 +62,8 @@ test('archived checker results and counterexample graph render in one session', 
       run_uid: runUid,
       status: 'Finished',
       bug_count: 1,
-      checker_results: [{checker: 'PolySI', isolation, status: 'reject', duration_ms: 14}],
+      checker_results: [{checker: 'PolySI', isolation, status: 'reject', duration_ms: 14, counterexample_ref: 'conflict.dot'}],
+      bugs: [{bug_uid: bugUid, checker: 'PolySI', isolation}],
     },
     [`/runtime_info/${runUid}`]: {x_axis: [100, 200], cpu: [5, 10], memory: [1048576, 2097152]},
     [`/runtime_stage/${runUid}`]: [
@@ -106,12 +107,14 @@ test('archived checker results and counterexample graph render in one session', 
   }
   await expect(page.getByRole('alert')).toHaveCount(0)
 
-  await page.getByRole('menuitem', {name: 'Bugs', exact: true}).click()
-  await page.getByRole('button', {name: 'View', exact: true}).click()
+  await page.getByRole('button', {name: 'Inspect counterexample', exact: true}).click()
   const graph = page.getByRole('region', {name: 'Dependency graph'})
   const status = graph.getByRole('status')
   await expectPainted(graph.locator('canvas'))
   await expect(status).toHaveText(/Counterexample cycle.*2 of 3 transactions.*2 of 3 dependencies/)
+  await page.getByRole('menuitem', {name: 'Bugs', exact: true}).click()
+  await page.getByRole('button', {name: 'View', exact: true}).click()
+  await expectPainted(graph.locator('canvas'))
   await page.getByLabel('Inspect transaction or dependency').selectOption('node:t1')
   await expect(page.getByLabel('Graph item details')).toContainText('w(x, 1)')
   await graph.getByRole('button', {name: 'View full graph'}).click()
@@ -139,5 +142,62 @@ test('an unparseable graph still offers the exact original DOT', async ({page}) 
   expect(await download.failure()).toBeNull()
   expect(download.suggestedFilename()).toBe(`bug-${runUid}_bug_1.dot`)
   expect(await readFile(await download.path())).toEqual(Buffer.from(original))
+  expect(errors).toEqual([])
+})
+
+test('configuration loads shared checker catalog and submits a built-in fixture', async ({page}) => {
+  const submitted = []
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  await page.route('**/*', async route => {
+    const request = route.request()
+    if (!['xhr', 'fetch'].includes(request.resourceType())) return route.continue()
+    const path = decodeURIComponent(new URL(request.url()).pathname)
+    const headers = {'Access-Control-Allow-Origin': '*'}
+    if (request.method() === 'GET' && path === '/checkers') {
+      return route.fulfill({headers, json: [
+        {config: 'SNAPSHOT_ISOLATION', checker: 'PolySI', isolation: 'SNAPSHOT_ISOLATION',
+         label: 'Snapshot Isolation(PolySI)', formats: ['text', 'elle'], counterexamples: ['dot']},
+        {config: 'POLYSI_SERIALIZABLE', checker: 'PolySER', isolation: 'SERIALIZABLE',
+         label: 'Serializable(PolySER)', formats: ['text'], counterexamples: ['dot']},
+      ]})
+    }
+    if (request.method() === 'GET' && path === '/packaged_histories') {
+      return route.fulfill({headers, json: [
+        {path: 'examples/histories/dgraph_si.txt', name: 'dgraph_si.txt', history_type: 'text', group: 'examples'},
+      ]})
+    }
+    if (request.method() === 'GET' && path === '/run_list') {
+      return route.fulfill({headers, json: []})
+    }
+    if (request.method() === 'POST' && path === '/run') {
+      submitted.push(request.postDataJSON())
+      return route.fulfill({headers, json: {run_uid: 'run_fixture'}})
+    }
+    errors.push(`Unexpected request: ${request.method()} ${path}`)
+    return route.abort()
+  })
+
+  await page.goto('/#/configuration')
+  await page.locator('.el-carousel__arrow--right').click()
+  await page.locator('.el-switch').filter({hasText: 'Skip Generator'}).click()
+  await page.getByRole('button', {name: 'Built-in fixture', exact: true}).click()
+  await page.locator('.el-form-item').filter({hasText: 'Fixture'}).locator('.el-select').click()
+  await page.getByRole('option', {name: 'examples: dgraph_si.txt', exact: true}).click()
+  await page.locator('.el-carousel__arrow--right').click()
+  await page.getByPlaceholder('0 (no limit)').fill('5000')
+  await page.getByRole('button', {name: 'Start', exact: true}).click()
+  await page.waitForURL('**/#/runs')
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toMatchObject({
+    workload_skipgeneration: true,
+    history_type: 'text',
+    history_path: 'examples/histories/dgraph_si.txt',
+    checker_timeout_ms: 5000,
+  })
+  expect(submitted[0].upload_id).toBeUndefined()
   expect(errors).toEqual([])
 })

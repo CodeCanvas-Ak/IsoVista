@@ -46,6 +46,7 @@ ENV ISOVISTA_COMMIT=${ISOVISTA_COMMIT}
 
 COPY --from=build_jar /jar/target/DBTest-1.0-SNAPSHOT-shaded.jar ./
 COPY --from=build_frontend /web/dist ./dist
+COPY src/main/resources/isovista-checkers.json ./
 COPY backend ./backend
 COPY examples/histories ./examples/histories
 COPY benchmarks/regression ./benchmarks/regression

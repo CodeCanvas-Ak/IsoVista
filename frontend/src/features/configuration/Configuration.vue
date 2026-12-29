@@ -1,9 +1,9 @@
 <script lang="ts" setup>
-import {compatibilityWarning, sanitizedOption} from './options.js'
-import {computed, reactive, ref, onMounted} from "vue"
+import {DEFAULT_CHECKER_OPTIONS, compatibilityWarning, normalizeCheckerOptions, sanitizedOption} from './options.js'
+import {computed, reactive, ref, onMounted, watch} from "vue"
 import type {UploadProps, UploadUserFile} from "element-plus"
 import {ElMessage, ElMessageBox} from "element-plus"
-import {run} from "@/api/api"
+import {get_checkers, get_packaged_histories, run} from "@/api/api"
 import {InfoFilled, ArrowDown} from "@element-plus/icons-vue"
 import {useRouter} from "vue-router";
 
@@ -54,18 +54,20 @@ const distributionOptions = [
   {label: 'Zipf', value: 'zipf'},
   {label: 'Hotspot', value: 'hotspot'},
 ];
-const checkerIsolationLevelOptions = [
-  {label: 'Read Committed', value: 'READ_COMMITTED'},
-  {label: 'Repeatable Read', value: 'REPEATABLE_READ'},
-  {label: 'Read Atomicity', value: 'READ_ATOMICITY'},
-  {label: 'Transactional Causal Consistency', value: 'TRANSACTIONAL_CAUSAL_CONSISTENCY'},
-  {label: 'Snapshot Isolation(PolySI)', value: 'SNAPSHOT_ISOLATION'},
-  {label: 'Serializable(VeriStrong)', value: 'SERIALIZABLE'},
-  {label: 'Serializable(PolySER)', value: 'POLYSI_SERIALIZABLE'},
-  {label: 'Snapshot Isolation(Viper)', value: 'VIPER_SNAPSHOT_ISOLATION'},
-  {label: 'Snapshot Isolation(VeriStrong)', value: 'POLYSI+_SNAPSHOT_ISOLATION'},
-  {label: 'Transactional Causal Consistency(Elle)', value: 'ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY'},
-];
+const checkerIsolationLevelOptions = ref(DEFAULT_CHECKER_OPTIONS);
+const packagedHistories = ref<Array<{path: string; name: string; history_type: string; group: string}>>([]);
+const historySourceMode = ref<'upload' | 'packaged'>('upload');
+const selectedPackagedPath = ref('');
+const checkerTimeoutMs = ref('');
+const workloadSeed = ref('');
+const filteredPackagedHistories = computed(() =>
+  packagedHistories.value.filter(item => item.history_type === testingOption.history_type)
+);
+watch(() => testingOption.history_type, () => {
+  if (!filteredPackagedHistories.value.some(item => item.path === selectedPackagedPath.value)) {
+    selectedPackagedPath.value = '';
+  }
+});
 const historyTypeOptions = [
   {label: 'Read-Write Register(Text)', value: 'text'},
   {label: 'List-Append(Elle)', value: 'elle'},
@@ -87,8 +89,21 @@ async function handleSubmit() {
   if (submitting.value) {
     return;
   }
-  if (testingOption.workload_skipgeneration && !uploadId.value) {
-    return ElMessage.warning('Upload a history file and wait for it to finish.');
+  if (testingOption.workload_skipgeneration) {
+    if (historySourceMode.value === 'packaged' && !selectedPackagedPath.value) {
+      return ElMessage.warning('Select a built-in history fixture.');
+    }
+    if (historySourceMode.value === 'upload' && !uploadId.value) {
+      return ElMessage.warning('Upload a history file and wait for it to finish.');
+    }
+  }
+  const timeoutText = checkerTimeoutMs.value.trim();
+  if (timeoutText.length > 0 && (!/^\d+$/.test(timeoutText) || Number(timeoutText) < 0)) {
+    return ElMessage.warning('Checker timeout must be a non-negative integer in milliseconds.');
+  }
+  const seedText = workloadSeed.value.trim();
+  if (!testingOption.workload_skipgeneration && seedText.length > 0 && !/^-?\d+$/.test(seedText)) {
+    return ElMessage.warning('Workload seed must be a 64-bit integer.');
   }
   // check input validation
   const hasTrue = Object.values(hasWrongInput).some(value => value === true);
@@ -118,7 +133,7 @@ async function handleSubmit() {
   }
 
   const historyType = testingOption.workload_skipgeneration ? testingOption.history_type : 'text'
-  const warning = compatibilityWarning(historyType, testingOption.checker_isolation, checkerIsolationLevelOptions)
+  const warning = compatibilityWarning(historyType, testingOption.checker_isolation, checkerIsolationLevelOptions.value)
   if (warning) return ElMessage({message: warning, type: 'warning'})
 
   testingOption.db_url = testingOption.db_url.trim()
@@ -136,11 +151,17 @@ async function handleSubmit() {
   }
   submitting.value = true;
   try {
-    await run({
+    const payload = {
       ...testingOption,
       history_type: historyType,
-      ...(testingOption.workload_skipgeneration ? {upload_id: uploadId.value} : {}),
-    });
+      ...(testingOption.workload_skipgeneration
+        ? (historySourceMode.value === 'packaged'
+          ? {history_path: selectedPackagedPath.value}
+          : {upload_id: uploadId.value})
+        : (seedText.length > 0 ? {workload_seed: seedText} : {})),
+      ...(timeoutText.length > 0 && Number(timeoutText) > 0 ? {checker_timeout_ms: Number(timeoutText)} : {}),
+    };
+    await run(payload);
   } catch (error) {
     ElMessage.error(error.response?.data?.detail || 'The run could not be queued.');
     return;
@@ -188,8 +209,24 @@ function clearStorage() {
   savedOptions.splice(0, savedOptions.length);
 }
 
+async function loadCatalogAndFixtures() {
+  try {
+    const {data} = await get_checkers();
+    checkerIsolationLevelOptions.value = normalizeCheckerOptions(data);
+  } catch {
+    // Keep built-in defaults if the catalog endpoint is unavailable.
+  }
+  try {
+    const {data} = await get_packaged_histories();
+    if (Array.isArray(data)) packagedHistories.value = data;
+  } catch {
+    // Optional built-in fixtures stay hidden if unavailable.
+  }
+}
+
 onMounted(() => {
   loadSavedOptions();
+  loadCatalogAndFixtures();
 })
 
 const fileList = ref<UploadUserFile[]>([])
@@ -561,6 +598,14 @@ async function handleReadChange(value) {
                     </el-icon>
                   </el-tooltip>
                 </el-form-item>
+                <el-form-item label="Seed (optional)" v-if="!testingOption.workload_skipgeneration">
+                  <el-input
+                      v-model="workloadSeed"
+                      placeholder="Auto"
+                      clearable
+                      class="fixed-width"
+                  />
+                </el-form-item>
                 <el-form-item label="History Type" v-if="testingOption.workload_skipgeneration">
                   <el-select v-model="testingOption.history_type" placeholder=""
                              class="fixed-width"
@@ -573,6 +618,25 @@ async function handleReadChange(value) {
                     </el-option>
                   </el-select>
                 </el-form-item>
+                <el-form-item label="History Source" v-if="testingOption.workload_skipgeneration && packagedHistories.length">
+                  <el-button-group>
+                    <el-button :type="historySourceMode === 'upload' ? 'primary' : 'default'"
+                               @click="historySourceMode = 'upload'">Upload file</el-button>
+                    <el-button :type="historySourceMode === 'packaged' ? 'primary' : 'default'"
+                               @click="historySourceMode = 'packaged'">Built-in fixture</el-button>
+                  </el-button-group>
+                </el-form-item>
+                <el-form-item label="Fixture" v-if="testingOption.workload_skipgeneration && historySourceMode === 'packaged'">
+                  <el-select v-model="selectedPackagedPath" filterable placeholder="Select built-in history"
+                             class="fixed-width">
+                    <el-option
+                        v-for="item in filteredPackagedHistories"
+                        :key="item.path"
+                        :label="`${item.group}: ${item.name}`"
+                        :value="item.path">
+                    </el-option>
+                  </el-select>
+                </el-form-item>
                 <el-upload
                     v-model:file-list="fileList"
                     class="upload-demo"
@@ -581,7 +645,7 @@ async function handleReadChange(value) {
                     :on-error="handleUploadError"
                     :before-remove="beforeRemove"
                     :on-exceed="handleExceed"
-                    v-if="testingOption.workload_skipgeneration"
+                    v-if="testingOption.workload_skipgeneration && historySourceMode === 'upload'"
                 >
                   <el-button type="primary">Upload</el-button>
                   <template #tip>
@@ -612,7 +676,13 @@ async function handleReadChange(value) {
                     </el-option>
                   </el-select>
                 </el-form-item>
-                <el-form-item>
+                <el-form-item label="Timeout (ms)">
+                  <el-input
+                      v-model="checkerTimeoutMs"
+                      placeholder="0 (no limit)"
+                      clearable
+                      class="fixed-width"
+                  />
                 </el-form-item>
               </el-form>
             </el-carousel-item>

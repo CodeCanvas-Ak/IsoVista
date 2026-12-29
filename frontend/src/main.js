@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import {
   ElAside,
   ElButton,
+  ElButtonGroup,
   ElCarousel,
   ElCarouselItem,
   ElCol,
@@ -39,6 +40,7 @@ const app = createApp(App)
 const components = [
   ElAside,
   ElButton,
+  ElButtonGroup,
   ElCarousel,
   ElCarouselItem,
   ElCol,

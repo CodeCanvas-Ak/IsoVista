@@ -6,6 +6,14 @@ export function run(params) {
     return request.post(runUrl, params)
 }
 
+export function get_checkers() {
+    return request.get("/checkers")
+}
+
+export function get_packaged_histories() {
+    return request.get("/packaged_histories")
+}
+
 export function get_bug_list() {
     return request.get("/bug_list")
 }

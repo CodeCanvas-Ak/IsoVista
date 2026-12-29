@@ -871,6 +871,46 @@ class BackendMainTest(unittest.TestCase):
             self.assertEqual("PolySI", result["series"][0]["checker"])
             self.assertEqual({"Construction": [10]}, result["series"][0]["stage_times"])
 
+    def test_checkers_endpoint_reads_shared_catalog_and_filters_to_web_formats(self):
+        checkers = asyncio.run(self.main.get_checkers())
+        configs = {item["config"]: item for item in checkers}
+        self.assertIn("SNAPSHOT_ISOLATION", configs)
+        self.assertIn("POLYSI_SERIALIZABLE", configs)
+        self.assertIn("ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY", configs)
+        self.assertNotIn("RANGE_SNAPSHOT_ISOLATION", configs)
+        self.assertNotIn("STOCK_SNAPSHOT_ISOLATION", configs)
+        self.assertEqual("Snapshot Isolation(PolySI)", configs["SNAPSHOT_ISOLATION"]["label"])
+        self.assertEqual("Serializable(PolySER)", configs["POLYSI_SERIALIZABLE"]["label"])
+        self.assertEqual(["text"], configs["POLYSI_SERIALIZABLE"]["formats"])
+        self.assertEqual(["elle"], configs["ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY"]["formats"])
+
+    def test_packaged_histories_endpoint_lists_samples_and_regressions(self):
+        histories = asyncio.run(self.main.get_packaged_histories())
+        by_path = {item["path"]: item for item in histories}
+        self.assertIn("examples/histories/dgraph_si.txt", by_path)
+        self.assertEqual("text", by_path["examples/histories/dgraph_si.txt"]["history_type"])
+        self.assertEqual("examples", by_path["examples/histories/dgraph_si.txt"]["group"])
+        self.assertIn("benchmarks/regression/si-valid-accept/history.txt", by_path)
+        self.assertEqual("regression", by_path["benchmarks/regression/si-valid-accept/history.txt"]["group"])
+        self.assertIn("benchmarks/regression/elle-list-append-accept/history.edn", by_path)
+        self.assertEqual("elle", by_path["benchmarks/regression/elle-list-append-accept/history.edn"]["history_type"])
+
+    def test_run_exposes_archived_bugs_for_direct_counterexample_navigation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = self.write_run(root, name="run_nav", timestamp=5, bug_count=1)
+            (run_dir / "bug_0" / "bug.json").write_text(json.dumps({
+                "checker": "PolySI",
+                "isolation": "SNAPSHOT_ISOLATION",
+                "status": "reject",
+            }), encoding="utf-8")
+            bugs = self.main.BugStore(tmp)
+            runs = self.main.RunStore(tmp)
+            self.main.refresh_indexes(bugs, runs)
+            record = runs.get("run_nav")
+            self.assertEqual([{"bug_uid": "run_nav:bug_0", "checker": "PolySI", "isolation": "SNAPSHOT_ISOLATION"}],
+                             record.bugs)
+
 
 if __name__ == "__main__":
     unittest.main()
