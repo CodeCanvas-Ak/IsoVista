@@ -984,6 +984,21 @@ child.wait()
             for path in created_paths:
                 Path(path).unlink(missing_ok=True)
 
+    def test_profile_without_stages_and_missing_samples_is_json_safe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy = Path(tmp) / "BalanceSI-profile.csv"
+            legacy.write_text("null,time(ms),memory(KB),\n0,0.00,0.00,\n", encoding="utf-8")
+            partial = Path(tmp) / "PolySI-profile.csv"
+            partial.write_text("null,time(ms),memory(KB),Solve\n0,,inf,\n", encoding="utf-8")
+            result = self.main.build_profile_result([str(legacy), str(partial)])
+            json.dumps(result, allow_nan=False)
+            first, second = result["series"]
+            self.assertEqual({}, first["stage_times"])
+            self.assertEqual([0.0], first["time"])
+            self.assertEqual([None], second["time"])
+            self.assertEqual([None], second["memory"])
+            self.assertEqual({"Solve": [None]}, second["stage_times"])
+
     def test_profile_result_preserves_dto(self):
         with tempfile.TemporaryDirectory() as tmp:
             profile_path = Path(tmp) / "PolySI-profile.csv"

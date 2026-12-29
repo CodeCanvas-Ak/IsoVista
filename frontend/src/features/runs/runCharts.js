@@ -72,12 +72,12 @@ export function createRunCharts() {
     const xAxis = {name, data: x_axis}
     const legend = {data: series.map(item => item.checker)}
     const lines = (field, divisor) => series.map((item, index) => ({
-      id: JSON.stringify([item.checker, index]), name: item.checker, type: 'line', data: item[field].map(value => (value / divisor).toFixed(2)),
+      id: JSON.stringify([item.checker, index]), name: item.checker, type: 'line', data: item[field].map(value => value == null ? null : (value / divisor).toFixed(2)),
     }))
     const bars = series.flatMap(({checker, stage_times}, index) =>
       Object.entries(stage_times).map(([stage, values]) => ({
         id: JSON.stringify([checker, index, stage]), name: stage, stack: checker, type: 'bar',
-        data: values.map(ms => (ms / 1000).toFixed(2)),
+        data: values.map(ms => ms == null ? null : (ms / 1000).toFixed(2)),
         tooltip: {
           formatter: ({marker, data}) =>
             echarts.format.encodeHTML(checker) + '<br/>' + marker + echarts.format.encodeHTML(stage) + ': <b>' + data + '</b>',

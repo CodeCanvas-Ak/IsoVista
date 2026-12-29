@@ -56,6 +56,7 @@
 | `PUT /stop?run=<uid>` | 可停止排队或执行中的任务。Linux 终止进程组，Windows 挂接 Job Object 后先通过专用标准输入管道通知 Java 退出，最多等 3 秒让 JDBC 退出钩子运行。仍在运行则用 `taskkill /T /F`，Job Object 兜底清理子孙进程。挂接失败时直接走强制停止。锁内仅标记状态，终止与归档收尾在线程池完成且不阻塞事件循环，返回前归档 `metadata.json` 与 `run.json` 已一致落盘。主动停止归档为 `Stopped`，准备或执行异常为 `Failed`。Java 已完整产出合法 `Finished` 归档时不被迟到停止覆盖 |
 | `GET /view/{bug_id}` | 版本 1 返回 `name`、`nodes`、`edges`、`warnings` 和 `context`，可附 `message` 与 `counterexample`。`in_cycle` 为布尔值，`style` 默认 `solid`，平行边各有 ID，`relate_to` 指向边 ID |
 | 图预览和下载 | 聚焦标记环，可展开推导、切完整图、导出 PNG/TikZ。超过 100 个节点或 250 条边时使用网格。解析失败、DOT 超过 4 MiB 或仅有 SVG 时给出说明。`GET /download_dot/{bug_id}` 下载归档原字节 |
+| `GET /run_profile/{run_id}` | 忽略旧版 CSV 末尾无名且全空的阶段列。缺失或非有限的测量值返回 `null`，图表保留空缺，实测零值仍为 0。 |
 | 存储 | `RunStore`、`BugStore` 每次刷新共享目录清单和元数据，损坏记录单独跳过。后台线程在队列锁外构建索引，发布时同步移除已完成任务。标签写入按稳定 UID 与刷新串行执行。ZIP 按请求独立创建，下载名为 `run-<id>.zip` 或 `bug-<id>.zip`。前端保存配置前移除 `db.password`，后端归档也清洗 URL |
 | 环境 | `ISOVISTA_MAX_PARALLEL_RUNS` 默认 1。`ISOVISTA_ROOT` 指向外部工具资产根目录。浏览器通过 `VITE_BACKEND_URL` 访问 API，默认 `http://127.0.0.1:8000/` |
 

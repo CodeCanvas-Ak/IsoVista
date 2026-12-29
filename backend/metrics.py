@@ -9,6 +9,12 @@ def build_profile_result(profile_paths):
     series = []
     for profile_path in profile_paths:
         df = pd.read_csv(profile_path)
+        # Legacy profiles with no stages end in a comma. Pandas creates a phantom NaN column.
+        if len(df.columns) > 3 and df.columns[-1].startswith("Unnamed:") and df.iloc[:, -1].isna().all():
+            df = df.iloc[:, :-1]
+        # Keep missing measurements as gaps. Starlette rejects non-finite JSON numbers.
+        df = df.replace([float("inf"), float("-inf")], float("nan"))
+        df = df.astype(object).where(df.notna(), None)
         result = {
             "name": df.iloc[:, 0].name,
             "x_axis": df.iloc[:, 0].to_list(),
