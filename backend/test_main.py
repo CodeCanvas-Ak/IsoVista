@@ -706,6 +706,22 @@ child.wait()
         for secret in ("userinfo-secret", "query-secret", "pwd-secret", "token-secret", "property-secret"):
             self.assertNotIn(secret, archived)
 
+    def test_shared_run_artifacts_keep_independent_bug_tags(self):
+        from backend import result_store
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.write_run(Path(folder), bug_count=2)
+            (root / "bug_1").mkdir()
+            (root / "bug_0" / "tags.json").write_bytes(b"invalid")
+            (root / "bug_1" / "tags.json").write_text('{"tag_name":"second"}', encoding="utf-8")
+            (root / "bug_note").touch()
+            bugs, runs = result_store.BugStore(folder), result_store.RunStore(folder)
+            result_store.refresh_indexes(bugs, runs)
+            self.assertEqual(["", "second"], [bug.tag_name for bug in bugs.bug_map.values()])
+            for bug in bugs.bug_map.values():
+                self.assertEqual(root / "config.properties", Path(bug.config_path))
+                self.assertEqual(root / "metadata.json", Path(bug.metadata_path))
+                self.assertEqual(root / "output.log", Path(bug.log_path))
+
     def test_shared_index_snapshot_is_fresh_and_excludes_active_runs(self):
         from backend import result_store
         with tempfile.TemporaryDirectory() as folder:

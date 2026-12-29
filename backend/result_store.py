@@ -150,15 +150,17 @@ class BugStore:
         for run_dir, run_meta, files in snapshot:
             bug_count += run_meta["bug_count"]
             hist_count += run_meta["history_count"]
-            for bug_dir in files:
-                if not bug_dir.startswith("bug_"):
-                    continue
-                bug_path = os.path.join(self.directory, run_dir, bug_dir)
+            bug_dirs = [name for name in files if name.startswith("bug_")]
+            if not bug_dirs:
+                continue
+            run_path = os.path.join(self.directory, run_dir)
+            metadata_path = os.path.join(run_path, "metadata.json")
+            config_path = os.path.join(run_path, "config.properties")
+            log_path = os.path.join(run_path, "output.log")
+            for bug_dir in bug_dirs:
+                bug_path = os.path.join(run_path, bug_dir)
                 if not os.path.isdir(bug_path):
                     continue
-                metadata_path = os.path.join(self.directory, run_dir, "metadata.json")
-                config_path = os.path.join(self.directory, run_dir, "config.properties")
-                log_path = os.path.join(self.directory, run_dir, "output.log")
                 bug_meta = load_bug_metadata(bug_path)
                 tags = load_tags(bug_path)
                 tag_name = tags.get("tag_name", run_meta.get("tag_name", ""))
@@ -284,8 +286,10 @@ class RunStore:
 
 
 def load_tags(bug_dir):
+    path = os.path.join(bug_dir, "tags.json")
     try:
-        tags = json.loads((Path(bug_dir) / "tags.json").read_text(encoding="utf-8"))
+        with open(path, encoding="utf-8") as source:
+            tags = json.load(source)
         return tags if isinstance(tags, dict) else {}
     except (OSError, ValueError):
         return {}
