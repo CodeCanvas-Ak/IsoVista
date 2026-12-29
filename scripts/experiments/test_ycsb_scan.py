@@ -5,12 +5,27 @@ from ycsb_scan import observations, rows
 from ycsb_scan_dual import observations as dual_observations
 from ycsb_scan_mutation import observations as mutation_observations
 from ycsb_scan_retry import observations as retry_observations
+from ycsb_scan_interleave import expected_run
 
 
 class ScanAuditTest(unittest.TestCase):
     def setUp(self):
         self.plan = read(ROOT / "benchmarks/ycsb-scan/shift.json")
         self.events = read(ROOT / "benchmarks/regression/scan-shift/history.json")["events"]
+
+    def test_interleaved_windows_and_attempt_numbers(self):
+        for case, level in (("shift", "rc"), ("stable", "rr")):
+            plan, events, diff = expected_run("interleave-late", level, "POSTGRES-SAVE")
+            history = read(ROOT / f"benchmarks/regression/scan-interleave-{case}/history.json")
+            self.assertEqual(plan, read(ROOT / "benchmarks/ycsb-scan/interleave-late.json"))
+            self.assertEqual(history["events"], events)
+            self.assertEqual(history["timing"], plan["timing"])
+            self.assertEqual(diff["probes"][:2], [diff["first"]] * 2)
+            self.assertEqual(level == "rr", diff["matches_snapshot"])
+        _, events, early = expected_run("interleave-early", "rc", "H2")
+        self.assertEqual([early["expected_after_insert"]] * 3, early["probes"])
+        self.assertEqual([1, 2, 3], [e["attempt"] for e in events if e["event"] == "c_rollback"])
+        self.assertEqual(4, events[-3]["attempt"])
 
     def test_same_key_retry_requires_the_recorded_failure_and_new_version(self):
         plan = read(ROOT / "benchmarks/ycsb-scan/retry-enter.json")

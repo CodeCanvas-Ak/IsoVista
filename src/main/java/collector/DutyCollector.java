@@ -312,8 +312,10 @@ public final class DutyCollector extends ScheduledCollector<DutyPlan, Event> {
     }
 
     @Override
-    protected Map<String, String> schedule(Connection a, Connection b, Connection unused, DutyPlan plan, BufferedWriter trace)
+    protected Map<String, String> schedule(List<Connection> sessions, DutyPlan plan, BufferedWriter trace)
             throws Exception {
+        var a = sessions.get(0);
+        var b = sessions.get(1);
         if (cockroach() || yugabyte()) {
             return new RetryingDuty(a, b, summary, (db, id) -> {
                 // Start B only after A's UPDATE. Its first count must resolve A's write

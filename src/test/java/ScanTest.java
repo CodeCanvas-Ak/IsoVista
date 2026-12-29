@@ -148,6 +148,63 @@ class ScanTest {
     }
 
     @Test
+    void interleavingRequiresEveryNumberedAttemptAndProbe() throws Exception {
+        var path = Path.of("benchmarks/regression/scan-interleave-shift/history.json");
+        var plan = Files.readString(ROOT.resolve("interleave-late.json"));
+        for (var bad : List.of(plan.replace("DBC", "BC"), plan.replace("scan/v5", "scan/v4"),
+                plan.replace("user15", "user10"), plan.replace("\"rollbackCount\": 3", "\"rollbackCount\": 9"),
+                plan.replace("\"insertAfterRollback\": 3", "\"insertAfterRollback\": 4"))) {
+            assertNotEquals(plan, bad);
+            assertThrows(IOException.class, () -> ScanPlan.parse(bad.getBytes()));
+        }
+        var valid = ScanHistory.load(path);
+        assertNull(valid.incompleteReason());
+        assertEquals(REJECT, check(valid, false));
+        for (int i = 0; i < 10; i++) {
+            var h = ScanHistory.load(path);
+            if (i == 0) h.events.remove(5);
+            if (i == 1) h.events.get(8).attempt = 1;
+            if (i == 2) h.events.get(7).rows.set(0, h.events.get(2).updated);
+            if (i == 3) h.events.get(8).target = h.events.get(2).updated;
+            if (i == 4) h.probes().get(1).minField0 = 21L;
+            if (i == 5) h.timing = new ScanHistory.Timing(3, 1);
+            if (i == 6) h.events.get(3).inserted = h.events.get(2).updated;
+            if (i == 7) h.events.get(8).vendor_code = 50200;
+            if (i == 8) h.probes().get(0).complete = false;
+            if (i == 9) h.events.get(h.events.size() - 3).attempt = 3;
+            assertEquals(SKIPPED, check(h, false), "case " + i);
+            assertEquals(SKIPPED, check(h, true), "case " + i);
+        }
+        var early = ScanHistory.load(Path.of("benchmarks/regression/scan-interleave-stable/history.json"));
+        early.probes().get(0).rows = early.mutationWindow(false, false);
+        assertEquals(REJECT, check(early, false));
+        assertEquals(SKIPPED, check(early, true));
+    }
+
+    @Test
+    void h2ObservesInsertOnlyAfterTheSelectedRollback() throws Exception {
+        var config = new Properties();
+        try (var stream = Files.newInputStream(ROOT.resolve("h2.properties"))) { config.load(stream); }
+        for (String name : List.of("early", "late", "hidden")) {
+            var plan = (ScanPlan) ExecutionPlan.load(ROOT.resolve("interleave-" + name + ".json"), null);
+            assertEquals(4, plan.sessionCount());
+            var root = Files.createDirectory(temp.resolve(name));
+            plan.save(root.resolve("plan.json"));
+            var capture = new ScanCollector().collect(root, config, plan, "plan.json");
+            var h = ScanHistory.load(root.resolve((String) capture.get("history_path")));
+            assertNull(h.incompleteReason());
+            assertEquals(plan.timing(), h.timing);
+            assertEquals(h.timing.getRollbackCount(), h.probes().size());
+            for (var probe : h.probes()) {
+                var expected = probe.attempt < h.timing.getInsertAfterRollback() ? h.snapshot() : h.mutationWindow(false, false);
+                assertEquals(expected, probe.rows);
+            }
+            assertEquals(true, h.difference().get("matches_committed"));
+            assertEquals(name.equals("hidden") ? ACCEPT : REJECT, check(h, false));
+        }
+    }
+
+    @Test
     void retryMustProveRollbackAndFreshReadBeforeCommittedDelete() throws Exception {
         var path = Path.of("benchmarks/regression/scan-retry-transient/history.json");
         var plan = Files.readString(ROOT.resolve("retry-enter.json"));

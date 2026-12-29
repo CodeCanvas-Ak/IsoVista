@@ -36,7 +36,7 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
     }
 
     protected abstract E initialize(Connection setup, P plan, Tables tables) throws SQLException;
-    protected abstract Map<String, String> schedule(Connection a, Connection b, Connection c, P plan, BufferedWriter trace)
+    protected abstract Map<String, String> schedule(List<Connection> sessions, P plan, BufferedWriter trace)
             throws Exception;
 
     protected String productName(String db) {
@@ -183,23 +183,25 @@ public abstract class ScheduledCollector<P extends PredicatePlan, E> {
 
     private void execute(Properties config, P plan, int level, BufferedWriter trace) throws Exception {
         try (var a = connect(config); var b = connect(config);
-             var c = plan.sessionCount() == 3 ? connect(config) : null) {
-            for (var session : c == null ? List.of(a, b) : List.of(a, b, c)) {
+             var c = plan.sessionCount() >= 3 ? connect(config) : null;
+             var d = plan.sessionCount() == 4 ? connect(config) : null) {
+            var sessions = d != null ? List.of(a, b, c, d) : c != null ? List.of(a, b, c) : List.of(a, b);
+            if (sessions.size() != plan.sessionCount()) throw new IllegalArgumentException("Unsupported session count");
+            for (int i = 0; i < sessions.size(); i++) {
+                var session = sessions.get(i);
                 session.setTransactionIsolation(level);
                 if (session.getTransactionIsolation() != level) throw new SQLException("Isolation mismatch");
-                configureSession(session, session == a ? "A" : session == b ? "B" : "C", level);
+                configureSession(session, String.valueOf((char) ('A' + i)), level);
                 session.setAutoCommit(false);
                 if (session.getAutoCommit()) throw new SQLException("Auto-commit still enabled");
             }
             summary.put("jdbc_isolation", level);
             try {
-                var outcomes = schedule(a, b, c, plan, trace);
+                var outcomes = schedule(sessions, plan, trace);
                 summary.put("outcomes", outcomes);
                 summary.put("committed", outcomes.values().stream().filter("committed"::equals).count());
             } catch (Exception failure) {
-                if (c != null) rollback(c, failure);
-                rollback(b, failure);
-                rollback(a, failure);
+                for (int i = sessions.size() - 1; i >= 0; i--) rollback(sessions.get(i), failure);
                 throw failure;
             }
         }

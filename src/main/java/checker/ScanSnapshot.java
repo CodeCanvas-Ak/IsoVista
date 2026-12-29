@@ -21,7 +21,8 @@ public final class ScanSnapshot implements Checker<Long, Long> {
     @Override
     public boolean verifyScan(ScanHistory history, Path archive) {
         var expected = history.snapshot();
-        return history.first().rows.equals(expected) && history.second().rows.equals(expected)
+        return (!history.interleaved() || history.probes().stream().allMatch(e -> e.rows.equals(expected)))
+                && history.first().rows.equals(expected) && history.second().rows.equals(expected)
                 && (!history.mutation() || history.third().rows.equals(expected));
     }
 

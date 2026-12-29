@@ -1,0 +1,19 @@
+schema_version: 1
+id: scan-interleave-shift
+kind: regression
+model: ycsb-scan
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/scan-interleave-shift/history.json
+  description: A sees the new row after the third rollback.
+anomalies: [phantom]
+assumptions: [ascending-string-keys, inclusive-start, bounded-prefix, three-rollbacks, interleaved-insert, field-lower-bound]
+checks:
+  - checker: ScanSnapshot
+    isolation: SCAN_SNAPSHOT_ISOLATION
+    verdict: reject
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: reject
+    requires: [native-monosat]

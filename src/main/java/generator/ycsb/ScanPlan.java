@@ -18,8 +18,11 @@ public final class ScanPlan implements PredicatePlan {
 
     public static final String RETRY = "ycsb-scan/v4";
 
+    public static final String INTERLEAVED = "ycsb-scan/v5";
+
     public static boolean supports(String template) {
-        return TEMPLATE.equals(template) || DUAL.equals(template) || MUTATION.equals(template) || RETRY.equals(template);
+        return TEMPLATE.equals(template) || DUAL.equals(template) || MUTATION.equals(template) || RETRY.equals(template)
+                || INTERLEAVED.equals(template);
     }
 
     private static class Document {
@@ -32,8 +35,15 @@ public final class ScanPlan implements PredicatePlan {
         public Row update;
         public Row delete;
         public String commitOrder;
+        public ScanHistory.Timing timing;
 
         boolean validWrites() {
+            if (INTERLEAVED.equals(template)) {
+                return timing != null && timing.valid() && "DBC".equals(commitOrder)
+                        && minField0 != null && secondInsert == null && ScanHistory.validSetup(initial, insert)
+                        && ScanHistory.validRetry(initial, update, delete);
+            }
+            if (timing != null) return false;
             if (RETRY.equals(template)) {
                 return insert == null && secondInsert == null && minField0 != null && "BC".equals(commitOrder)
                         && ScanHistory.validRetry(initial, update, delete);
@@ -75,8 +85,9 @@ public final class ScanPlan implements PredicatePlan {
     public Row update() { return data.update; }
     public Row delete() { return data.delete; }
     public String commitOrder() { return data.commitOrder; }
-    public boolean retry() { return RETRY.equals(data.template); }
-    public int sessionCount() { return TEMPLATE.equals(data.template) ? 2 : 3; }
+    public boolean retry() { return data.timing != null || RETRY.equals(data.template); }
+    public ScanHistory.Timing timing() { return data.timing; }
+    public int sessionCount() { return data.timing != null ? 4 : TEMPLATE.equals(data.template) ? 2 : 3; }
     public String instanceId() { return HistoryFingerprint.sha256(input); }
     public byte[] bytes() { return input.clone(); }
     public String historyType() { return ScanHistory.TYPE; }

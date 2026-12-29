@@ -1,0 +1,314 @@
+{
+  "format": "ycsb-scan-history/v5",
+  "events": [
+    {
+      "event": "initial",
+      "rows": [
+        {
+          "key": "user1",
+          "field0": 1
+        },
+        {
+          "key": "user10",
+          "field0": 10
+        },
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        },
+        {
+          "key": "user40",
+          "field0": 40
+        }
+      ],
+      "complete": true,
+      "row_count": 5
+    },
+    {
+      "event": "a_read_1",
+      "query": {
+        "startKey": "user10",
+        "order": "key_asc",
+        "recordCount": 3
+      },
+      "minField0": 20,
+      "rows": [
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        },
+        {
+          "key": "user40",
+          "field0": 40
+        }
+      ],
+      "complete": true,
+      "row_count": 3
+    },
+    {
+      "event": "b_update",
+      "updated": {
+        "key": "user10",
+        "field0": 25
+      },
+      "affected_rows": 1
+    },
+    {
+      "event": "d_insert",
+      "inserted": {
+        "key": "user15",
+        "field0": 35
+      },
+      "affected_rows": 1
+    },
+    {
+      "event": "c_delete_timeout",
+      "target": {
+        "key": "user10",
+        "field0": 10
+      },
+      "sql_state": "55P03",
+      "vendor_code": 0,
+      "attempt": 1
+    },
+    {
+      "event": "c_rollback",
+      "attempt": 1
+    },
+    {
+      "event": "a_read_probe",
+      "query": {
+        "startKey": "user10",
+        "order": "key_asc",
+        "recordCount": 3
+      },
+      "minField0": 20,
+      "rows": [
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        },
+        {
+          "key": "user40",
+          "field0": 40
+        }
+      ],
+      "complete": true,
+      "row_count": 3,
+      "attempt": 1
+    },
+    {
+      "event": "c_retry_old",
+      "attempt": 2,
+      "rows": [
+        {
+          "key": "user10",
+          "field0": 10
+        }
+      ],
+      "row_count": 1,
+      "complete": true
+    },
+    {
+      "event": "c_delete_timeout",
+      "target": {
+        "key": "user10",
+        "field0": 10
+      },
+      "sql_state": "55P03",
+      "vendor_code": 0,
+      "attempt": 2
+    },
+    {
+      "event": "c_rollback",
+      "attempt": 2
+    },
+    {
+      "event": "a_read_probe",
+      "query": {
+        "startKey": "user10",
+        "order": "key_asc",
+        "recordCount": 3
+      },
+      "minField0": 20,
+      "rows": [
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        },
+        {
+          "key": "user40",
+          "field0": 40
+        }
+      ],
+      "complete": true,
+      "row_count": 3,
+      "attempt": 2
+    },
+    {
+      "event": "c_retry_old",
+      "attempt": 3,
+      "rows": [
+        {
+          "key": "user10",
+          "field0": 10
+        }
+      ],
+      "row_count": 1,
+      "complete": true
+    },
+    {
+      "event": "c_delete_timeout",
+      "target": {
+        "key": "user10",
+        "field0": 10
+      },
+      "sql_state": "55P03",
+      "vendor_code": 0,
+      "attempt": 3
+    },
+    {
+      "event": "c_rollback",
+      "attempt": 3
+    },
+    {
+      "event": "d_commit"
+    },
+    {
+      "event": "a_read_probe",
+      "query": {
+        "startKey": "user10",
+        "order": "key_asc",
+        "recordCount": 3
+      },
+      "minField0": 20,
+      "rows": [
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        },
+        {
+          "key": "user40",
+          "field0": 40
+        }
+      ],
+      "complete": true,
+      "row_count": 3,
+      "attempt": 3
+    },
+    {
+      "event": "b_commit"
+    },
+    {
+      "event": "a_read_2",
+      "query": {
+        "startKey": "user10",
+        "order": "key_asc",
+        "recordCount": 3
+      },
+      "minField0": 20,
+      "rows": [
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        },
+        {
+          "key": "user40",
+          "field0": 40
+        }
+      ],
+      "complete": true,
+      "row_count": 3
+    },
+    {
+      "event": "c_retry_read",
+      "rows": [
+        {
+          "key": "user10",
+          "field0": 25
+        }
+      ],
+      "complete": true,
+      "row_count": 1,
+      "attempt": 4
+    },
+    {
+      "event": "c_stale_delete",
+      "target": {
+        "key": "user10",
+        "field0": 10
+      },
+      "affected_rows": 0,
+      "attempt": 4
+    },
+    {
+      "event": "c_delete",
+      "deleted": {
+        "key": "user10",
+        "field0": 25
+      },
+      "affected_rows": 1,
+      "attempt": 4
+    },
+    {
+      "event": "c_commit",
+      "attempt": 4
+    },
+    {
+      "event": "a_read_3",
+      "query": {
+        "startKey": "user10",
+        "order": "key_asc",
+        "recordCount": 3
+      },
+      "minField0": 20,
+      "rows": [
+        {
+          "key": "user20",
+          "field0": 20
+        },
+        {
+          "key": "user30",
+          "field0": 30
+        },
+        {
+          "key": "user40",
+          "field0": 40
+        }
+      ],
+      "complete": true,
+      "row_count": 3
+    },
+    {
+      "event": "a_commit"
+    }
+  ],
+  "timing": {
+    "rollbackCount": 3,
+    "insertAfterRollback": 3
+  }
+}

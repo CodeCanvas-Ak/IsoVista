@@ -6,6 +6,7 @@ import history.PredicateHistory;
 import java.io.BufferedWriter;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Map;
 
 /** A reads twice around one or two committed changes. */
@@ -29,8 +30,11 @@ public abstract class PredicateCollector<P extends PredicatePlan, E> extends Sch
     protected abstract E commit(String name);
 
     @Override
-    protected Map<String, String> schedule(Connection a, Connection b, Connection c, P plan, BufferedWriter trace)
+    protected Map<String, String> schedule(List<Connection> sessions, P plan, BufferedWriter trace)
             throws Exception {
+        var a = sessions.get(0);
+        var b = sessions.get(1);
+        var c = sessions.size() == 3 ? sessions.get(2) : null;
         record(trace, read(a, plan, "a_read_1"));
         record(trace, write(b, plan));
         if (c != null) record(trace, secondWrite(c, plan));

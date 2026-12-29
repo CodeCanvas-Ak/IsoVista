@@ -129,6 +129,36 @@ Missing rollback or commit evidence, an inconsistent retry read, or incorrect af
 
 Run `python scripts/experiments/ycsb_scan_conflict.py --image isovista:scan --output result/scan-lock` to test H2 and PostgreSQL at RC and RR in isolated containers. The standalone JDBC control sets a 300 ms lock timeout and holds an update on `user20` while C tries to delete the same row. After the expected timeout C rolls back, B commits and C starts a new transaction. The retry checks the new value, tries the stale predicate, deletes using the current value, commits and checks absence on another connection. The output contains image IDs, the source hash and one JSONL record per isolation level for each database. This control tests lock handling separately. It does not submit aborted attempts to the committed-history checkers.
 
+## Three writers and repeated rollbacks
+
+The [early](../../benchmarks/ycsb-scan/interleave-early.json) and [late](../../benchmarks/ycsb-scan/interleave-late.json) plans run the same statements on four JDBC connections. They change only the rollback after which D commits. The plan template is `ycsb-scan/v5`, the history format is `ycsb-scan-history/v5` and the CLI history type stays `ycsb-scan`.
+
+1. A reads the initial window. B updates user10 and holds its lock. D inserts user15 and leaves the insert uncommitted.
+2. C tries to delete user10 using its old value. After each lock timeout C rolls back. Starting with the second attempt C first reads user10 again and must see the old version while B is uncommitted.
+3. After rollback number `timing.insertAfterRollback`, D commits before A's next scan. A scans after every rollback, including those before D commits.
+4. After `timing.rollbackCount` confirmed rollbacks, B commits and A scans again. C starts its last attempt, reads the updated value, matches zero rows with the old predicate and deletes one row with the new predicate. C commits. A scans once more and commits.
+
+Set `rollbackCount` from 2 through 8 and `insertAfterRollback` from 1 through that count. The insert must use a fresh key. As in v4, the update and delete target the same existing row. The successful commits follow D, B, C, A. JDBC calls follow the recorded steps, with transactions overlapping. The schedule depends on confirmed rollbacks and does not use sleeps to order commits. The experiment does not search arbitrary interleavings.
+
+```sh
+python scripts/experiments/ycsb_scan_interleave.py --image isovista:scan --output result/interleave-pg
+python scripts/experiments/ycsb_scan_interleave.py --image isovista:scan --h2 --output result/interleave-h2
+python scripts/experiments/ycsb_scan_interleave.py --image isovista:scan --recheck result/interleave-pg --output result/interleave-check
+python scripts/experiments/ycsb_scan_interleave.py --report-only result/interleave-pg --output result/interleave-report
+```
+
+The table shows expected RC keys without the `user` prefix. The original window is 20, 30, 40. At RR, A should retain the original window throughout. The [hidden control](../../benchmarks/ycsb-scan/interleave-hidden.json) places both new values below the field bound.
+
+| Plan | Windows after successive rollbacks at RC | After B | After C |
+| --- | --- | --- | --- |
+| interleave-early | 15,20,30 → 15,20,30 → 15,20,30 | 10,15,20 | 15,20,30 |
+| interleave-late | 20,30,40 → 20,30,40 → 15,20,30 | 10,15,20 | 15,20,30 |
+| interleave-hidden | 20,30,40 → 20,30,40 | 20,30,40 | 20,30,40 |
+
+The capture includes per-session attempt counts and `lock_waits_ms`. The history retains the timing parameters, attempt numbers, failure codes, reads and rollback confirmations. Wait durations stay outside the history hash. The diff lists the failed deletes and A's intermediate windows in `probes`. Each probe must use the original predicate.
+
+ScanSnapshot checks every scan against the initial window. PolySI considers only committed prefixes available by the time of each read. Register 4 marks D's insert. Registers 1–3 retain the v4 meanings. Rolled-back attempts create no committed writes. A complete read inconsistent with any available prefix is rejected by ScanSnapshot and skipped by PolySI. Missing attempts, mixed timeout codes, incorrect retry versions or an unconfirmed commit cause both checks to skip.
+
 ## Run a single plan
 
 Use JDK 11 with Maven and the native dependencies for PolySI.

@@ -22,6 +22,28 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
     public static final String DUAL = "ycsb-scan-history/v2";
     public static final String MUTATION = "ycsb-scan-history/v3";
     public static final String RETRY = "ycsb-scan-history/v4";
+    public static final String INTERLEAVED = "ycsb-scan-history/v5";
+
+    @Value
+    public static class Timing {
+        int rollbackCount;
+        int insertAfterRollback;
+
+        @ConstructorProperties({"rollbackCount", "insertAfterRollback"})
+        public Timing(int rollbackCount, int insertAfterRollback) {
+            this.rollbackCount = rollbackCount;
+            this.insertAfterRollback = insertAfterRollback;
+        }
+
+        public boolean valid() {
+            return rollbackCount >= 2 && rollbackCount <= 8
+                    && insertAfterRollback >= 1 && insertAfterRollback <= rollbackCount;
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Timing timing;
+
     private static final List<String> RETRY_ORDER = List.of("initial", "a_read_1", "b_update",
             "c_delete_timeout", "c_rollback", "b_commit", "a_read_2", "c_retry_read",
             "c_stale_delete", "c_delete", "c_commit", "a_read_3", "a_commit");
@@ -78,6 +100,12 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
         public Row target;
         public String sql_state;
         public Integer vendor_code;
+        public Integer attempt;
+
+        public Event attempt(Integer number) {
+            attempt = number;
+            return this;
+        }
 
         public static Event named(String name) {
             Event e = new Event();
@@ -99,7 +127,7 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
 
     public static ScanHistory load(Path path) throws IOException {
         var h = JSON.readValue(path.toFile(), ScanHistory.class);
-        if (h == null || (!FORMAT.equals(h.format) && !DUAL.equals(h.format) && !MUTATION.equals(h.format) && !RETRY.equals(h.format))) throw new IOException("Unsupported YCSB Scan history");
+        if (h == null || (!FORMAT.equals(h.format) && !DUAL.equals(h.format) && !MUTATION.equals(h.format) && !RETRY.equals(h.format) && !INTERLEAVED.equals(h.format))) throw new IOException("Unsupported YCSB Scan history");
         return h;
     }
 
@@ -142,40 +170,66 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
                 : "HYT00".equals(event.sql_state) && Integer.valueOf(50200).equals(event.vendor_code);
     }
 
-    public boolean retry() { return RETRY.equals(format); }
+    public boolean interleaved() { return INTERLEAVED.equals(format); }
+    public boolean retry() { return RETRY.equals(format) || interleaved(); }
+    private Event fromEnd(int offset) { return events.get(events.size() - offset); }
+    private Event firstTimeout() { return events.get(interleaved() ? 4 : 3); }
+    public List<Event> probes() {
+        return events.stream().filter(e -> "a_read_probe".equals(e.event)).collect(Collectors.toList());
+    }
     public boolean mutation() { return MUTATION.equals(format) || retry(); }
-    private Event deletion() { return events.get(retry() ? 9 : 3); }
-    public Event third() { return events.get(retry() ? 11 : 7); }
+    private Event deletion() { return retry() ? fromEnd(4) : events.get(3); }
+    public Event third() { return fromEnd(2); }
     public boolean updateFirst() { return retry() || "b_commit".equals(events.get(4).event); }
     public Event initial() { return events.get(0); }
     public Event first() { return events.get(1); }
     public Row inserted() { return events.get(2).inserted; }
     public boolean dual() { return DUAL.equals(format); }
     public Row secondInsert() { return dual() ? events.get(3).inserted : null; }
-    public Event second() { return events.get(retry() || dual() ? 6 : mutation() ? 5 : 4); }
+    public Event second() { return retry() ? fromEnd(7) : events.get(dual() ? 6 : mutation() ? 5 : 4); }
+
+    private List<String> interleavedOrder() {
+        var order = new ArrayList<>(List.of("initial", "a_read_1", "b_update", "d_insert"));
+        for (int i = 1; i <= timing.rollbackCount; i++) {
+            if (i > 1) order.add("c_retry_old");
+            order.add("c_delete_timeout");
+            order.add("c_rollback");
+            if (i == timing.insertAfterRollback) order.add("d_commit");
+            order.add("a_read_probe");
+        }
+        order.addAll(RETRY_ORDER.subList(RETRY_ORDER.indexOf("b_commit"), RETRY_ORDER.size()));
+        return order;
+    }
 
     public String incompleteReason() {
+        if (interleaved() != (timing != null) || (timing != null && !timing.valid())) return "Invalid retry timing";
         var order = dual()
                 ? List.of("initial", "a_read_1", "b_insert", "c_insert", "b_commit", "c_commit", "a_read_2", "a_commit")
                 : List.of("initial", "a_read_1", "b_insert", "b_commit", "a_read_2", "a_commit");
         if (retry()) {
-            order = RETRY_ORDER;
+            order = interleaved() ? interleavedOrder() : RETRY_ORDER;
         } else if (mutation()) {
             if (events == null || events.size() != 9 || events.get(4) == null) return "Missing mutation observations";
             order = List.of("initial", "a_read_1", "b_update", "c_delete", updateFirst() ? "b_commit" : "c_commit",
                     "a_read_2", updateFirst() ? "c_commit" : "b_commit", "a_read_3", "a_commit");
         }
         if (events == null || events.size() != order.size()) return "Missing scan observations or commits";
+        int attempt = 1;
         for (int i = 0; i < order.size(); i++) {
             var e = events.get(i);
             if (e == null || !order.get(i).equals(e.event)) return "Unconfirmed step " + order.get(i);
             boolean scan = e.event.startsWith("a_read_");
+            boolean probe = e.event.equals("a_read_probe");
+            if (interleaved() && (probe || e.event.startsWith("c_"))) {
+                if (!Integer.valueOf(attempt).equals(e.attempt)) return "Wrong attempt at " + e.event;
+                if (probe) attempt++;
+            } else if (e.attempt != null) return "Unexpected attempt at " + e.event;
             boolean timeout = e.event.equals("c_delete_timeout");
             boolean stale = e.event.equals("c_stale_delete");
             boolean insert = e.event.endsWith("_insert");
             boolean update = e.event.equals("b_update");
             boolean delete = e.event.equals("c_delete");
-            if (i == 0 || scan || e.event.equals("c_retry_read")) {
+            if (i == 0 || scan || e.event.equals("c_retry_read") || e.event.equals("c_retry_old")) {
                 if (!Boolean.TRUE.equals(e.complete) || e.rows == null || !Integer.valueOf(e.rows.size()).equals(e.row_count)
                         || !e.rows.stream().allMatch(ScanHistory::validRow)) return "Incomplete result at " + e.event;
             } else if (e.rows != null || e.row_count != null || e.complete != null) {
@@ -198,11 +252,21 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
             if (!first().query.equals(third().query) || !first().minField0.equals(third().minField0)) return "Changed final scan";
             var updated = events.get(2).updated;
             if (retry()) {
-                var timeout = events.get(3);
+                var timeout = firstTimeout();
                 if (!lockTimeout(timeout, true) && !lockTimeout(timeout, false)) return "Unsupported lock failure";
-                if (!validRetry(initial().rows, updated, timeout.target) || !timeout.target.equals(events.get(8).target)
-                        || !events.get(7).rows.equals(List.of(updated)) || !updated.equals(deletion().deleted)) {
+                if (!validRetry(initial().rows, updated, timeout.target) || !timeout.target.equals(fromEnd(5).target)
+                        || !fromEnd(6).rows.equals(List.of(updated)) || !updated.equals(deletion().deleted)) {
                     return "Inconsistent retry read or delete predicates";
+                }
+                if (interleaved()) {
+                    if (!validSetup(initial().rows, events.get(3).inserted)) return "Invalid interleaved insert";
+                    for (var e : events) {
+                        if (e.event.equals("c_delete_timeout") && (!timeout.target.equals(e.target)
+                                || !lockTimeout(e, lockTimeout(timeout, true)))) return "Inconsistent timeout";
+                        if (e.event.equals("c_retry_old") && !e.rows.equals(List.of(timeout.target))) return "Wrong retry version";
+                        if (e.event.equals("a_read_probe") && (!first().query.equals(e.query)
+                                || !first().minField0.equals(e.minField0))) return "Changed probe predicate";
+                    }
                 }
             } else if (!validMutation(initial().rows, updated, deletion().deleted)) return "Invalid update or delete";
             return null;
@@ -223,6 +287,10 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
             rows.replaceAll(row -> row.key.equals(replacement.key) ? replacement : row);
         }
         if (deleted) rows.remove(deletion().deleted);
+        if (interleaved()) {
+            rows.add(events.get(3).inserted);
+            rows.sort(Comparator.comparing(Row::getKey));
+        }
         return rows;
     }
 
@@ -254,23 +322,33 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
             var diff = new LinkedHashMap<String, Object>();
             diff.put("query", first().query);
             diff.put("minField0", first().minField0);
-            diff.put("commit_order", updateFirst() ? "BC" : "CB");
+            diff.put("commit_order", interleaved() ? "DBC" : updateFirst() ? "BC" : "CB");
             diff.put("updated", events.get(2).updated);
             diff.put("deleted", deletion().deleted);
             if (retry()) {
-                diff.put("failed_delete", events.get(3));
+                if (interleaved()) {
+                    diff.put("timing", timing);
+                    diff.put("inserted", events.get(3).inserted);
+                    diff.put("failed_deletes", events.stream().filter(e -> e.event.equals("c_delete_timeout")).collect(Collectors.toList()));
+                    diff.put("probes", probes().stream().map(e -> e.rows).collect(Collectors.toList()));
+                    diff.put("expected_after_insert", mutationWindow(false, false));
+                } else diff.put("failed_delete", firstTimeout());
                 diff.put("rollback_confirmed", true);
-                diff.put("retry_read", events.get(7).rows);
-                diff.put("stale_delete", events.get(8));
+                diff.put("retry_read", fromEnd(6).rows);
+                diff.put("stale_delete", fromEnd(5));
             }
             diff.put("expected_snapshot", before);
-            diff.put("expected_after_first_commit", middle);
-            diff.put("expected_after_both", end);
+            diff.put(interleaved() ? "expected_after_update" : "expected_after_first_commit", middle);
+            diff.put(interleaved() ? "expected_after_delete" : "expected_after_both", end);
             diff.put("first", first().rows);
             diff.put("second", second().rows);
             diff.put("third", third().rows);
-            diff.put("matches_snapshot", first().rows.equals(before) && second().rows.equals(before) && third().rows.equals(before));
-            diff.put("matches_committed", first().rows.equals(before) && second().rows.equals(middle) && third().rows.equals(end));
+            var insertedWindow = interleaved() ? mutationWindow(false, false) : before;
+            boolean stable = !interleaved() || probes().stream().allMatch(e -> e.rows.equals(before));
+            boolean current = !interleaved() || probes().stream().allMatch(e ->
+                    e.rows.equals(e.attempt < timing.insertAfterRollback ? before : insertedWindow));
+            diff.put("matches_snapshot", stable && first().rows.equals(before) && second().rows.equals(before) && third().rows.equals(before));
+            diff.put("matches_committed", current && first().rows.equals(before) && second().rows.equals(middle) && third().rows.equals(end));
             return diff;
         }
         var after = afterInsert();
