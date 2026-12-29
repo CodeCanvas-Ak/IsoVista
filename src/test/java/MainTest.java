@@ -7,7 +7,10 @@ import history.loader.ElleHistoryLoader.ElleValue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
@@ -17,6 +20,23 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MainTest {
+    @Test
+    void webConfigurationLeavesControlByteForStopListener() throws IOException {
+        byte[] config = "db.password=\\u4e2d\\\\p\\nXT\n".getBytes(StandardCharsets.US_ASCII);
+        byte[] message = ByteBuffer.allocate(config.length + 5).putInt(config.length)
+                .put(config).put((byte) 'T').array();
+        var pipe = new ByteArrayInputStream(message);
+        assertEquals("\u4e2d\\p\nXT", Main.readWebConfig(pipe).getProperty("db.password"));
+        assertEquals('T', pipe.read());
+    }
+
+    @Test
+    void webConfigurationRejectsIncompleteFrames() {
+        for (byte[] frame : new byte[][]{{}, {0, 0, 0, 0}, {-1, -1, -1, -1}, {0, 0, 0, 3, 1}}) {
+            assertThrows(IOException.class, () -> Main.readWebConfig(new ByteArrayInputStream(frame)));
+        }
+    }
+
     @TempDir
     Path tempDir;
 

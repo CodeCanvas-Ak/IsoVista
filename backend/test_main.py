@@ -175,6 +175,31 @@ class BackendMainTest(unittest.TestCase):
             self.assertNotIn("db.password", archived_config)
             self.assertNotIn("secret", archived_config)
 
+    def test_broken_configuration_pipe_fails_without_staging_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = str(root / "result")
+            process = mock.Mock()
+            process.stdin.write.side_effect = BrokenPipeError("private-value")
+            with mock.patch.multiple(self.main, result_path=result, workspace_path=str(root / "workspaces"),
+                                     active_runs={}, run_store=self.main.RunStore(result),
+                                     bug_store=self.main.BugStore(result)), \
+                    mock.patch.object(self.main.subprocess, "Popen", return_value=process):
+                run = self.main.new_run("db.type=MYSQL\ndb.password=private-value\n")
+                self.main.register_run(run)
+                self.main.execute_run(run)
+                self.assertEqual({}, self.main.active_runs)
+                self.assertTrue(run.done_event.is_set())
+                process.terminate.assert_called_once_with()
+                process.stdin.close.assert_called_once_with()
+                self.assertFalse(Path(run.work_dir).exists())
+                archive = Path(run.result_dir)
+                metadata = json.loads((archive / "metadata.json").read_text(encoding="utf8"))
+                self.assertEqual("Failed", metadata["status"])
+                self.assertIn("JAR matches", metadata["error"])
+                for item in archive.iterdir():
+                    self.assertNotIn(b"private-value", item.read_bytes())
+
     def test_nonzero_java_exit_replaces_stale_finished_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -565,8 +590,16 @@ child.wait()
 
             def fake_popen(command, cwd=None, **kwargs):
                 working_directories.append(cwd)
-                configs.append(Path(command[-1]).read_text(encoding="utf-8"))
+                self.assertEqual("--web-config", command[-1])
+                self.assertFalse((Path(cwd) / "config.properties").exists())
+                self.assertNotIn("pipe-test-secret", repr(command) + repr(kwargs["env"]))
+
+                def receive(data):
+                    self.assertEqual(len(data) - 4, int.from_bytes(data[:4], "big"))
+                    configs.append(data[4:].decode("ascii"))
+
                 process = mock.Mock()
+                process.stdin.write.side_effect = receive
                 process.wait.return_value = 0
                 return process
 
@@ -575,12 +608,14 @@ child.wait()
                     mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
                     mock.patch.object(self.main, "run_store", self.main.RunStore(str(result_path))), \
                     mock.patch.object(self.main.subprocess, "Popen", side_effect=fake_popen):
-                first = self.main.new_run("db.type=MYSQL\nworkload.history=2\n")
+                first = self.main.new_run("db.type=MYSQL\nworkload.history=2\ndb.password=pipe-test-secret\n")
                 second = self.main.new_run("db.type=MYSQL\nworkload.history=3\n")
                 self.main.execute_run(first)
                 self.main.execute_run(second)
 
             self.assertNotEqual(working_directories[0], working_directories[1])
+            self.assertIn("db.password=pipe-test-secret", configs[0])
+            self.assertNotIn("pipe-test-secret", configs[1])
             self.assertIn("output.run_id=" + first.run_uid, configs[0])
             self.assertIn("output.run_id=" + second.run_uid, configs[1])
             self.assertEqual(str(result_path / first.run_uid), first.result_dir)

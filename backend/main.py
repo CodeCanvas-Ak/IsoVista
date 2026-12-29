@@ -58,12 +58,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-dbtest_path = "DBTest-1.0-SNAPSHOT-shaded.jar"
-config_path = "config.properties"
+dbtest_path = os.environ.get("ISOVISTA_JAR") or "DBTest-1.0-SNAPSHOT-shaded.jar"
 result_path = "result"
 current_path = "current"
 # Every run gets its own working directory, so parallel runs cannot overwrite each other's
-# config.properties, current/ log or result directory.
+# history snapshots, current/ log or result directory.
 workspace_path = "workspaces"
 
 
@@ -540,8 +539,9 @@ def execute_run(run):
         work_dir.mkdir(parents=True, exist_ok=True)
         result_dir.mkdir(parents=True, exist_ok=True)
         runtime_config = apply_run_paths(run.config, result_path, run.work_dir, run.run_uid, source_input)
-        config_file = work_dir / config_path
-        config_file.write_text(runtime_config, encoding="ascii")
+        # Never stage JDBC credentials on disk, even if the worker itself is killed.
+        payload = runtime_config.encode("ascii")
+        frame = len(payload).to_bytes(4, "big", signed=True) + payload
         with run_lock:
             if run.stop_requested:
                 raise RuntimeError("Run cancelled before launch")
@@ -554,8 +554,8 @@ def execute_run(run):
         environment["ISOVISTA_TRACK_REGISTER"] = "1"
         if os.name == "nt":
             environment["ISOVISTA_STOP_PIPE"] = "1"
-        process = subprocess.Popen(["java", "-jar", resolve_jar_path(), str(config_file.resolve())],
-                                   stdin=subprocess.PIPE if os.name == "nt" else None, bufsize=0,
+        process = subprocess.Popen(["java", "-jar", resolve_jar_path(), "--web-config"],
+                                   stdin=subprocess.PIPE,
                                    cwd=str(work_dir), env=environment, start_new_session=os.name == "posix")
         job = None
         if os.name == "nt" and isinstance(process.pid, int):
@@ -563,6 +563,22 @@ def execute_run(run):
                 job = _WindowsProcessJob(process.pid)
             except OSError as job_error:
                 print(f"Could not attach {run.run_uid} to a Windows Job Object: {job_error}")
+        # Publish the process only once the configuration frame is complete.
+        # Otherwise a concurrent Windows stop byte could corrupt the payload.
+        try:
+            process.stdin.write(frame)
+            process.stdin.flush()
+        except (OSError, ValueError):
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            try:
+                terminate_run(process, job)
+            finally:
+                if job is not None:
+                    job.close()
+            raise RuntimeError("Failed to deliver Web configuration. Check that the JAR matches the backend.") from None
         with run_lock:
             run.process = process
             run.job = job
@@ -570,7 +586,7 @@ def execute_run(run):
         if stop_requested_here:
             terminate_run(process, job)
         exit_code = process.wait()
-        if os.name == "nt" and getattr(process, "stdin", None) is not None:
+        if getattr(process, "stdin", None) is not None:
             process.stdin.close()
         with run_lock:
             run.finalizing = True

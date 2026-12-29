@@ -197,6 +197,8 @@ def check_database(base, engine, container, password, port, mode, worker, recove
     table = wait_for(locked)
     if not re.fullmatch(r"variables_[0-9a-f]{32}", table):
         raise RuntimeError("Expected one locked private table")
+    if Path("workspaces", uid, "config.properties").exists():
+        raise RuntimeError("Runtime configuration was staged on disk")
     if worker:
         worker.kill()
         worker.join(10)

@@ -28,6 +28,9 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import util.*;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.InputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.reflect.Modifier;
@@ -45,6 +48,18 @@ public class Main implements Callable<Integer> {
 
     @Parameters(index = "0", arity = "0..1", description = "Config file (omit for --load-plan or --list-checkers)")
     private String configFile;
+    private Properties webConfig;
+
+    static Properties readWebConfig(InputStream pipe) throws IOException {
+        var input = new DataInputStream(pipe);
+        int length = input.readInt();
+        if (length <= 0) throw new IOException("Invalid Web configuration length");
+        byte[] bytes = input.readNBytes(length);
+        if (bytes.length != length) throw new IOException("Incomplete Web configuration");
+        var config = new Properties();
+        config.load(new ByteArrayInputStream(bytes));
+        return config;
+    }
 
     @Option(names = "--list-checkers", description = "Print the checker catalog as JSON without starting a run")
     private boolean listCheckers;
@@ -100,9 +115,11 @@ public class Main implements Callable<Integer> {
                     pending.getTransactions().size(), pending.getOperations().size());
             return 0;
         }
-        var config = new Properties();
-        try (var fileInputStream = new FileInputStream(configFile)) {
-            config.load(fileInputStream);
+        var config = webConfig == null ? new Properties() : webConfig;
+        if (webConfig == null) {
+            try (var input = new FileInputStream(configFile)) {
+                config.load(input);
+            }
         }
         if (savePlans != null) {
             new PlanBatch(config).saveAll(savePlans);
@@ -535,6 +552,12 @@ public class Main implements Callable<Integer> {
 
     @SneakyThrows
     public static void main(String... args) {
+        var main = new Main();
+        if (args.length == 1 && "--web-config".equals(args[0])) {
+            // Read exactly one frame before the stop listener consumes any control bytes.
+            main.webConfig = readWebConfig(System.in);
+            args = new String[]{"config.properties"}; // logical base for relative history paths
+        }
         // The Windows Web worker owns this private pipe. Normal CLI stdin is untouched.
         if ("1".equals(System.getenv("ISOVISTA_STOP_PIPE"))) {
             var stop = new Thread(() -> {
@@ -559,7 +582,6 @@ public class Main implements Callable<Integer> {
             stop.setDaemon(true);
             stop.start();
         }
-        var main = new Main();
         var cli = new CommandLine(main);
         int exitCode = cli.execute(args);
         if (exitCode == 0 && !cli.isUsageHelpRequested() && !cli.isVersionHelpRequested()
