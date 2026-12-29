@@ -94,11 +94,14 @@ final class SnapshotOrder {
             }
             if (revisitsVersion(group)) return true;
             // Retry only after a strict reduction. Removing observers can split
-            // a group. A second reduction removes unobserved write-only txns.
-            // Neither step can create new readers or invalidate retained reads.
+            // a group. Further reductions drop unobserved blind writes, then
+            // unobserved writers that read only single-writer keys, and finally
+            // any remaining unobserved writers. Every step preserves feasibility.
             boolean reduced = group.removeIf(txn -> txn.getOps().stream()
                     .noneMatch(op -> op.getType() == Operation.Type.WRITE));
             if (!reduced) reduced = dropUnobservedBlindWrites(group);
+            if (!reduced) reduced = dropUnobservedWriters(group, true);
+            if (!reduced) reduced = dropUnobservedWriters(group, false);
             if (reduced && checkGroups(group)) return true;
         }
         return false;
@@ -140,6 +143,42 @@ final class SnapshotOrder {
         }
         return writers.removeIf(txn -> txn.getOps().stream().allMatch(op ->
                 op.getType() == Operation.Type.WRITE && !observed.contains(Map.entry(op.getKey(), op.getValue()))));
+    }
+
+    // Deleting any transaction whose writes are never read by another
+    // transaction preserves session order, write disjointness and every
+    // remaining transaction's snapshot visibility.
+    private static <K, V> boolean dropUnobservedWriters(List<Transaction<K, V>> txns, boolean uncontestedReadsOnly) {
+        var origins = new HashMap<Map.Entry<K, V>, Long>();
+        var keyWriters = new HashMap<K, HashSet<Long>>();
+        for (var txn : txns) {
+            for (var op : txn.getOps()) {
+                if (op.getType() == Operation.Type.WRITE) {
+                    origins.put(Map.entry(op.getKey(), op.getValue()), txn.getId());
+                    keyWriters.computeIfAbsent(op.getKey(), ignored -> new HashSet<>()).add(txn.getId());
+                }
+            }
+        }
+        var externallyObserved = new HashSet<Long>();
+        for (var txn : txns) {
+            for (var op : txn.getOps()) {
+                if (op.getType() != Operation.Type.READ) continue;
+                Long source = origins.get(Map.entry(op.getKey(), op.getValue()));
+                if (source != null && !source.equals(txn.getId())) {
+                    externallyObserved.add(source);
+                }
+            }
+        }
+        return txns.removeIf(txn -> {
+            if (externallyObserved.contains(txn.getId())) return false;
+            if (!uncontestedReadsOnly) return true;
+            for (var op : txn.getOps()) {
+                if (op.getType() == Operation.Type.READ && keyWriters.get(op.getKey()).size() > 1) {
+                    return false;
+                }
+            }
+            return true;
+        });
     }
 
     private static <K, V> boolean feasible(List<Transaction<K, V>> txns) {

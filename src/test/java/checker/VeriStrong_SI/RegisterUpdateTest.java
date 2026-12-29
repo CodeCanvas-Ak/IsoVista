@@ -210,14 +210,192 @@ class RegisterUpdateTest {
     }
 
     @Test
+    void crossSessionHotKeyWritersAreCheckedDirectlyWithoutBudgetExhaustion() throws Exception {
+        // 300 distinct sessions overwriting hot key 3 while reading key 1 from init
+        // would have produced 44,850 segment pairs under quadratic expansion.
+        var ops = new StringBuilder("w(3,0,0,0)");
+        for (int i = 1; i <= 300; i++) {
+            ops.append(String.format(" r(1,0,%d,%d) w(3,%d,%d,%d)", i, i, i, i, i));
+        }
+        for (int i = 301; i <= 306; i++) {
+            ops.append(String.format(" r(3,%d,%d,%d) w(3,%d,%d,%d)", i - 1, i, i, i, i, i));
+        }
+        ops.append(" w(2,306,306,306) r(1,0,307,307) r(3,306,307,307) w(1,307,307,307)")
+                .append(" r(1,307,308,308) w(2,308,308,308) r(2,306,309,309) w(1,309,309,309)");
+        var good = load(ops.toString());
+        var bad = load(ops + " w(2,309,309,309)");
+        assertEquals(java.util.Optional.of(true), SnapshotEvents.feasible(good.getFlatTransactions()));
+        assertEquals(java.util.Optional.of(false), SnapshotEvents.feasible(bad.getFlatTransactions()));
+    }
+
+    @Test
+    void crossSessionHotKeyWritersWithReadersPerVersionDetectHiddenMismatch() throws Exception {
+        // 300 distinct sessions each write keys 3 and 4, and 300 distinct readers
+        // observe those versions; swapping one pair creates a hidden SI cycle.
+        var ops = new StringBuilder("w(3,0,0,0) w(4,0,0,0)");
+        for (int i = 1; i <= 300; i++) {
+            ops.append(String.format(" w(3,%d,%d,%d) w(4,%d,%d,%d)", i, i, i, i, i, i));
+        }
+        for (int i = 1; i <= 300; i++) {
+            int reader = 300 + i;
+            if (i == 150) continue;
+            ops.append(String.format(" r(3,%d,%d,%d) r(4,%d,%d,%d)", i, reader, reader, i, reader, reader));
+        }
+        var good = load(ops + " r(3,150,450,450) r(4,150,450,450) r(3,151,700,700) r(4,151,700,700)");
+        var bad = load(ops + " r(3,150,450,450) r(4,151,450,450) r(3,151,700,700) r(4,150,700,700)");
+        assertEquals(java.util.Optional.of(true), SnapshotEvents.feasible(good.getFlatTransactions()));
+        assertEquals(java.util.Optional.of(false), SnapshotEvents.feasible(bad.getFlatTransactions()));
+    }
+
+    @Test
+    void readerBarrierCompressionHandlesManyReadersOfOneHotVersion() throws Exception {
+        // 100 readers observe (3,0) and (1,1) while 300 distinct sessions overwrite key 3.
+        var ops = new StringBuilder("w(3,0,0,0) w(1,1,1,1)");
+        for (int i = 2; i <= 301; i++) {
+            ops.append(String.format(" r(2,0,%d,%d) w(3,%d,%d,%d)", i, i, i, i, i));
+        }
+        for (int i = 1; i <= 100; i++) {
+            int r = 400 + i;
+            ops.append(String.format(" r(1,1,%d,%d) r(3,0,%d,%d)", r, r, r, r));
+        }
+        // T1 commits, all 100 readers observe (1,1) and (3,0), then T2..T301 overwrite key 3.
+        assertEquals(java.util.Optional.of(true), SnapshotEvents.feasible(load(ops.toString()).getFlatTransactions()));
+        // Forcing T1 to read T2's write to key 3 makes reading (1,1) and (3,0) impossible.
+        var afterWrite = load(ops.toString().replace("w(1,1,1,1)", "r(3,2,1,1) w(1,1,1,1)"));
+        assertEquals(java.util.Optional.of(false), SnapshotEvents.feasible(afterWrite.getFlatTransactions()));
+        // Forcing all 300 non-overlapping writers of key 3 to read (1,0) prevents them from
+        // all straddling commit(T1) < begin(readers), so at least 299 overwrite key 3 too early.
+        var pigeonhole = load(ops.toString().replace("r(2,0,", "r(1,0,"));
+        assertEquals(java.util.Optional.of(false), SnapshotEvents.feasible(pigeonhole.getFlatTransactions()));
+    }
+
+    @Test
+    @Tag("native")
+    void nativeAcceptanceIsRecheckedAcrossCrossSessionHotKeyOverwrites() throws Exception {
+        var ops = new StringBuilder("w(3,0,0,0)");
+        for (int i = 1; i <= 300; i++) {
+            ops.append(String.format(" r(1,0,%d,%d) w(3,%d,%d,%d)", i, i, i, i, i));
+        }
+        for (int i = 301; i <= 306; i++) {
+            ops.append(String.format(" r(3,%d,%d,%d) w(3,%d,%d,%d)", i - 1, i, i, i, i, i));
+        }
+        ops.append(" w(2,306,306,306) r(1,0,307,307) r(3,306,307,307) w(1,307,307,307)")
+                .append(" r(1,307,308,308) w(2,308,308,308) r(2,306,309,309) w(1,309,309,309)");
+        var checker = new SMTCheckerSI<Long, Long>(new Properties());
+        assertTrue(checker.verify(load(ops.toString())));
+        assertFalse(checker.verify(load(ops + " w(2,309,309,309)")));
+    }
+
+    @Test
+    void thousandDistinctSessionsWritingOneHotKeyStayWithinBudget() throws Exception {
+        var ops = new StringBuilder("w(3,0,0,0)");
+        for (int i = 1; i <= 1000; i++) {
+            ops.append(String.format(" r(1,0,%d,%d) w(3,%d,%d,%d)", i, i, i, i, i));
+        }
+        ops.append(" r(3,1000,1001,1001) w(3,1001,1001,1001) w(2,1001,1001,1001)")
+                .append(" r(1,0,1002,1002) r(3,1001,1002,1002) w(1,1002,1002,1002)")
+                .append(" r(1,1002,1003,1003) w(2,1003,1003,1003)")
+                .append(" r(2,1001,1004,1004) w(1,1004,1004,1004)");
+        assertEquals(java.util.Optional.of(true), SnapshotEvents.feasible(load(ops.toString()).getFlatTransactions()));
+        assertEquals(java.util.Optional.of(false), SnapshotEvents.feasible(load(ops + " w(2,1004,1004,1004)").getFlatTransactions()));
+    }
+
+    @Test
+    void oversizedGroupsStillFallBackToProjectionWithoutNativeCode() throws Exception {
+        // Exceed MAX_TRANSACTIONS with read+write unobserved writers so projection must drop them.
+        var rwPadding = new StringBuilder(" w(9,0,0,0)");
+        for (int i = 4; i < 2055; i++) rwPadding.append(String.format(" r(9,0,%d,%d) w(1,%d,%d,%d)", i, i, i, i, i));
+        String chain = "r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) r(2,0,3,3) w(1,3,3,3)";
+        var bad = load(chain + " w(2,3,3,3)" + rwPadding);
+        assertTrue(SnapshotEvents.feasible(bad.getFlatTransactions()).isEmpty());
+        assertTrue(SnapshotOrder.hasInfeasibleGroup(bad));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(load(chain + rwPadding)));
+    }
+
+    @Test
+    void snapshotEventsMatchesExhaustiveOracleOnRandomHistories() {
+        var rng = new java.util.Random(20261229L);
+        for (int trial = 0; trial < 20000; trial++) {
+            int sessions = 2 + rng.nextInt(4);
+            int txns = 3 + rng.nextInt(5); // 3..7 business txns + init <= 8 total for exact oracle
+            int keys = 2 + rng.nextInt(2); // 2..3 hot keys
+            var history = new History<Long, Long>();
+            var initSession = history.addSession(0L);
+            var init = history.addTransaction(initSession, 0L);
+            init.setSuccess(true);
+            // Track [value, ownerTxnId] for the final write of each (txn, key).
+            var available = new ArrayList<ArrayList<long[]>>();
+            for (int k = 0; k <= keys; k++) available.add(new ArrayList<>());
+            for (long k = 1; k <= keys; k++) {
+                history.addOperation(init, Operation.Type.WRITE, k, 0L);
+                available.get((int) k).add(new long[]{0L, 0L});
+            }
+            var sessionObjs = new ArrayList<history.Session<Long, Long>>(sessions);
+            for (int s = 0; s < sessions; s++) sessionObjs.add(history.addSession(s + 1L));
+            long nextVal = 1L;
+            var plannedOps = new ArrayList<ArrayList<long[]>>(); // [type(0=R,1=W), key, val]
+            for (int t = 1; t <= txns; t++) {
+                int opCount = 1 + rng.nextInt(4);
+                var ops = new ArrayList<long[]>();
+                var localWritten = new java.util.HashMap<Long, Long>();
+                for (int o = 0; o < opCount; o++) {
+                    long k = 1 + rng.nextInt(keys);
+                    if (rng.nextBoolean()) {
+                        long v = nextVal++;
+                        localWritten.put(k, v);
+                        ops.add(new long[]{1, k, v});
+                    } else {
+                        ops.add(new long[]{0, k, localWritten.getOrDefault(k, -1L)});
+                    }
+                }
+                for (var entry : localWritten.entrySet()) {
+                    available.get((int) (long) entry.getKey()).add(new long[]{entry.getValue(), t});
+                }
+                plannedOps.add(ops);
+            }
+            for (int t = 1; t <= txns; t++) {
+                var txn = history.addTransaction(sessionObjs.get(rng.nextInt(sessions)), t);
+                txn.setSuccess(true);
+                var localRead = new java.util.HashMap<Long, Long>();
+                final int self = t;
+                for (long[] op : plannedOps.get(t - 1)) {
+                    long k = op[1];
+                    if (op[0] == 1) {
+                        history.addOperation(txn, Operation.Type.WRITE, k, op[2]);
+                        localRead.put(k, op[2]);
+                    } else {
+                        long v = op[2] >= 0 ? op[2] : localRead.computeIfAbsent(k, key -> {
+                            var vals = available.get((int) (long) key);
+                            var external = new ArrayList<Long>();
+                            for (long[] pair : vals) {
+                                if (pair[1] != self) external.add(pair[0]);
+                            }
+                            return external.get(rng.nextInt(external.size()));
+                        });
+                        history.addOperation(txn, Operation.Type.READ, k, v);
+                    }
+                }
+            }
+            assertNull(checker.PolySI.verifier.Utils.verifyInternalConsistency(history));
+            var flat = history.getFlatTransactions();
+            boolean exactFeasible = !SnapshotOrder.hasInfeasibleGroup(history);
+            var eventResult = SnapshotEvents.feasible(flat);
+            assertTrue(eventResult.isPresent(), "Trial " + trial + " hit search budget");
+            assertEquals(exactFeasible, eventResult.get(), "Mismatch on trial " + trial);
+        }
+    }
+
+    @Test
     void oversizedWriterPairsFallBackToProjectionWithoutNativeCode() throws Exception {
         var padding = new StringBuilder();
         for (int i = 4; i < 260; i++) padding.append(String.format(" w(1,%d,%d,%d)", i, i, i));
         String chain = "r(1,0,1,1) w(1,1,1,1) r(1,1,2,2) w(2,2,2,2) r(2,0,3,3) w(1,3,3,3)";
         var bad = load(chain + " w(2,3,3,3)" + padding);
-        assertTrue(SnapshotEvents.feasible(bad.getFlatTransactions()).isEmpty());
+        var good = load(chain + padding);
+        assertEquals(java.util.Optional.of(false), SnapshotEvents.feasible(bad.getFlatTransactions()));
+        assertEquals(java.util.Optional.of(true), SnapshotEvents.feasible(good.getFlatTransactions()));
         assertTrue(SnapshotOrder.hasInfeasibleGroup(bad));
-        assertFalse(SnapshotOrder.hasInfeasibleGroup(load(chain + padding)));
+        assertFalse(SnapshotOrder.hasInfeasibleGroup(good));
     }
 
     @Test
