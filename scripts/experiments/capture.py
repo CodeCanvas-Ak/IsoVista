@@ -340,7 +340,13 @@ def inspect_capture(source, plan, evidence):
     return result
 
 
-def freeze(config, root, archive, image, jar):
+def plan_hashes(config, archive):
+    return {case["id"]: {key: sha256(archive / "plans" / case["id"] / (key + ".json"))
+                         for key in ("plan", "schedule") if key in case}
+            for case in config["cases"]}
+
+
+def freeze(config, root, archive, image, jar, *, checkpoint=None):
     db = connection(config["capture"]["connection_ref"])
     for source in config["cases"]:
         plan = archive / "plans" / source["id"]
@@ -348,6 +354,11 @@ def freeze(config, root, archive, image, jar):
         for key in ("plan", "schedule"):
             if key in source:
                 shutil.copyfile(root / source[key], plan / (key + ".json"))
+    if checkpoint:
+        journal = archive / "checkpoints"
+        journal.mkdir()
+        checkpoint(journal / "_index.json", dict(image_id=image, plans=plan_hashes(config, archive),
+                                                 config_sha256=sha256(archive / "experiment.yaml")))
     cases = []
     for source in config["cases"]:
         name = source["id"]
@@ -367,6 +378,8 @@ def freeze(config, root, archive, image, jar):
             (evidence / "incomplete").touch()
         case["evidence"] = {p.relative_to(archive).as_posix(): sha256(p)
                             for directory in (plan, evidence) for p in sorted(directory.iterdir()) if p.is_file()}
+        if checkpoint:
+            checkpoint(journal / (name + ".json"), case)
         print(name, case.get("capture_error", case["sha256"]), flush=True)
         cases.append(case)
     return cases

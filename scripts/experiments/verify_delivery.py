@@ -1,11 +1,20 @@
 """Prepare fresh runs from a captured SI experiment and verify their evidence offline."""
 import argparse
+import json
 from pathlib import Path
 
 import yaml
 
-from analyze import collect, completed, load
-from capture import inspect_capture
+from analyze import collect, completed, load, sha256
+from capture import inspect_capture, plan_hashes
+
+
+def required_evidence(source, name):
+    paths = {f"captures/{name}/{file}" for file in ("trace.jsonl", "capture.json", "history.txt")}
+    paths.add(f"plans/{name}/plan.json")
+    if "schedule" in source:
+        paths.update({f"plans/{name}/schedule.json", f"captures/{name}/schedule.json"})
+    return paths
 
 
 def inspect(archive, version):
@@ -20,10 +29,7 @@ def inspect(archive, version):
         if not name or name in cases or case.get("capture_error"):
             raise ValueError(f"Duplicate or incomplete case: {name}")
         if version == 2:
-            required = {f"captures/{name}/{file}" for file in ("trace.jsonl", "capture.json", "history.txt")}
-            if "schedule" in source:
-                required.update({f"plans/{name}/schedule.json", f"captures/{name}/schedule.json"})
-            if not required.issubset(case["evidence"]):
+            if not required_evidence(source, name).issubset(case["evidence"]):
                 raise ValueError(f"Missing evidence: {name}")
             plan = archive / "plans" / name
             actual = inspect_capture(source, plan, archive / "captures" / name)
@@ -95,14 +101,68 @@ def compare(original, other, recapture):
     return [name for name in cases if cases[name]["sha256"] != observed[name]["sha256"]]
 
 
+def recover(archive, output):
+    """Prepare separate replay and recapture inputs without touching interrupted work."""
+    from run import archive_lock, load_config, write_json
+    from capture import verify_sources
+
+    archive, output = archive.resolve(), output.resolve()
+    if output.is_relative_to(archive) or not (archive / ".lock").is_file():
+        raise ValueError("Expected a separate output and an existing capture archive")
+    with archive_lock(archive):
+        journal = archive / "checkpoints"
+        if ((archive / "manifest.json").exists() or not (journal / "_index.json").is_file()
+                or any((archive / "runs").iterdir())):
+            raise ValueError("Recovery requires an interrupted capture with checkpoints")
+        index = load(journal / "_index.json")
+        path = archive / "experiment.yaml"
+        if sha256(path) != index["config_sha256"]:
+            raise ValueError("Changed capture configuration")
+        config = load_config(path, frozen=True)
+        if config["schema_version"] != 2 or index["plans"] != plan_hashes(config, archive):
+            raise ValueError("Changed frozen plans")
+        replay = dict(config, schema_version=1, image=index["image_id"], cases=[])
+        replay.pop("capture")
+        remaining = dict(config, image=index["image_id"], cases=[])
+        state = {}
+        for source in config["cases"]:
+            name = source["id"]
+            record = journal / (name + ".json")
+            case = load(record) if record.is_file() else None
+            if record.is_file() and not isinstance(case, dict):
+                raise ValueError(f"Invalid checkpoint for {name}")
+            if case is None or "capture_error" in case:
+                state[name] = "failed" if case is not None else "unsealed"
+                remaining["cases"].append(source)
+                continue
+            if set(case["evidence"]) != required_evidence(source, name):
+                raise ValueError(f"Unexpected evidence for {name}")
+            verify_sources({"cases": [source]}, archive, archive, [case])
+            history = archive / "inputs" / (name + ".txt")
+            if sha256(history) != case["sha256"]:
+                raise ValueError(f"Changed frozen history for {name}")
+            state[name] = "verified"
+            replay["cases"].append(dict(id=name, expected=source["expected"], history=history.as_posix()))
+        output.mkdir(parents=True, exist_ok=False)
+        for filename, spec in (("replay", replay), ("remaining", remaining)):
+            if spec["cases"]:
+                (output / (filename + ".yaml")).write_text(yaml.safe_dump(spec), encoding="utf-8")
+        write_json(output / "recovery.json", dict(archive=archive.as_posix(), image=index["image_id"], cases=state))
+        print(json.dumps(state, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--recover", type=Path, metavar="NEW_DIRECTORY")
     modes.add_argument("--prepare", type=Path, metavar="NEW_DIRECTORY")
     modes.add_argument("--verify", type=Path, nargs=2, metavar=("REPLAY", "RECAPTURE"))
     args = parser.parse_args()
     archive = args.archive.resolve()
+    if args.recover:
+        recover(archive, args.recover)
+        return
     if args.prepare:
         prepare(archive, args.prepare)
         return

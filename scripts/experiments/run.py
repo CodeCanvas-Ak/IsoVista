@@ -40,7 +40,7 @@ def positive(value):
     return type(value) is int and value > 0
 
 
-def load_config(path):
+def load_config(path, *, frozen=False):
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     version = config.get("schema_version") if isinstance(config, dict) else None
     if type(version) is not int or version not in (1, 2):
@@ -68,6 +68,10 @@ def load_config(path):
             raise ValueError(f"Invalid or duplicate case id {name!r}")
         seen.add(name)
         if version == 2:
+            if frozen:
+                for field in ("plan", "schedule"):
+                    if field in case:
+                        case[field] = (path.parent / "plans" / name / (field + ".json")).as_posix()
             continue
         fields(case, ("id", "history", "expected"), "case")
         if (not isinstance(case["history"], str) or not (ROOT / case["history"]).is_file()
@@ -161,12 +165,12 @@ def prepare(config_path, config, archive, resume):
             capture.verify_sources(config, archive, ROOT, cases)
     else:
         if resume and set(item.name for item in archive.iterdir()) - {".lock"}:
-            raise ValueError("Incomplete preparation. Preserve this archive and start a new capture")
+            raise ValueError("Incomplete preparation. Preserve this archive. For checkpointed captures use verify_delivery.py --recover")
         (archive / "inputs").mkdir()
         (archive / "runs").mkdir()
         shutil.copyfile(config_path, archive / "experiment.yaml")
         if by_capture:
-            cases = capture.freeze(config, ROOT, archive, image["Id"], JAR)
+            cases = capture.freeze(config, ROOT, archive, image["Id"], JAR, checkpoint=write_json)
         else:
             cases, _ = expand(config)
             for case, entry in zip(cases, config["cases"]):

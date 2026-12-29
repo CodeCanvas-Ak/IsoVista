@@ -154,9 +154,30 @@ python scripts/experiments/run.py benchmarks/experiments/si-captured.yaml --outp
 python scripts/experiments/analyze.py result/si-captured
 ```
 
-Resume checks the configuration, runner, original plan files, input hashes, image and execution environment. After the manifest has been written, capture runs resume without the database or credentials. An interrupted capture before the manifest requires a new output directory. Older archives can be analyzed offline. Resume skips finalized measurements and retains abandoned directories before retrying an interrupted check. A finalized timeout, OOM or error remains evidence. The runner returns a nonzero status for incomplete measurements, known-case mismatches, conflicting parsed fingerprints or differing verdicts on identical input bytes. Analysis still generates the report, including incomplete and divergent rows.
+Resume checks the configuration, runner, original plan files, input hashes, image and execution environment. After the manifest has been written, capture runs resume without the database or credentials. For an interruption before the manifest, see the checkpoint procedure below. Older archives can be analyzed offline. Resume skips finalized measurements and retains abandoned directories before retrying an interrupted check. A finalized timeout, OOM or error remains evidence. The runner returns a nonzero status for incomplete measurements, known-case mismatches, conflicting parsed fingerprints or differing verdicts on identical input bytes. Analysis still generates the report, including incomplete and divergent rows.
 
 The archive holds `experiment.yaml`, `manifest.json`, the snapshotted inputs and separate run directories. Each scheduled measurement has a console log, a cgroup record and a normalized `measurement.json`. Completed Java runs attach the original CLI archive. The `analysis/` directory has Markdown, per-run and aggregate CSVs, plus SVG wall-time, memory and phase charts. The analysis reads only the archive and can run with Docker stopped. It excludes missing and nonconclusive measurements from performance aggregates, displays them in the verdict table, and records missing peaks and overlapping phases. Generated archives belong under ignored `result/`.
+
+## Recover an interrupted capture
+
+During a version 2 capture, the runner freezes the plans and schedules, records hashes and the resolved image ID, then atomically saves one checkpoint per finished case. If the worker exits before manifest.json exists, preserve its directory. Once the worker stops, use a separate new output directory. For a sweep, point at its experiment subdirectory.
+
+```sh
+python scripts/experiments/verify_delivery.py result/interrupted --recover result/recovery
+```
+
+Recovery runs offline under the archive lock. It requires checkpoints and an empty runs directory. It verifies the configuration, frozen plans, schedules, completed evidence and input hashes. Changed evidence fails verification. The new recovery.json records each case. The generated configurations reference the original frozen files by absolute path. Keep those files in place.
+
+* `verified` cases go into replay.yaml for checking without JDBC.
+* `failed` and `unsealed` cases go into remaining.yaml. Unsealed means no completed checkpoint. A database operation might already have happened. Use a new disposable instance for this new collection.
+* Empty groups produce no YAML. Run only the files present. The two outputs remain separate experiments and do not turn the interrupted archive into a completed run.
+
+```sh
+python scripts/experiments/run.py result/recovery/replay.yaml --output result/recovered-checks
+python scripts/experiments/run.py result/recovery/remaining.yaml --output result/new-captures
+```
+
+If a manifest exists, use the normal resume procedure. Without a checkpoint index, start a new archive.
 
 ## Verify replay and recapture
 

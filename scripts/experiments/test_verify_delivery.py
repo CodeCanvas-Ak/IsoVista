@@ -6,7 +6,10 @@ from unittest.mock import patch
 
 import yaml
 
-from verify_delivery import compare, prepare
+from analyze import load, sha256
+from capture import freeze
+from run import ROOT, archive_lock, load_config, write_json
+from verify_delivery import compare, prepare, recover
 
 
 class DeliveryTest(unittest.TestCase):
@@ -15,6 +18,58 @@ class DeliveryTest(unittest.TestCase):
         self.key = ("free", "PolySI", 1)
         self.original = ({"image_id": "image"}, {}, {"free": case}, {self.key: ("parsed", "accept")})
         self.other = copy.deepcopy(self.original)
+
+    def test_recover_separates_verified_failed_and_interrupted_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            archive, output = root / "archive", root / "output"
+            (archive / "inputs").mkdir(parents=True)
+            (archive / "runs").mkdir()
+            config = load_config(ROOT / "benchmarks/experiments/si-captured.yaml")
+            first = config["cases"][-1]
+            config["cases"] = [dict(first, id=name) for name in ("ok", "failed", "started", "pending")]
+            write_json(archive / "experiment.yaml", config)
+
+            def collect(image, jar, plan, evidence, db, isolation):
+                if plan.name == "failed":
+                    raise ValueError("incomplete")
+                if plan.name == "started":
+                    raise KeyboardInterrupt
+                (evidence / "history.txt").write_bytes(b"w(1,0,0,0)\nw(1,1,1,1)\n")
+                (evidence / "trace.jsonl").write_bytes(b"{}\n")
+                write_json(evidence / "capture.json", dict(status="complete", requested_isolation=isolation,
+                           committed=1, plan_sha256=sha256(plan / "plan.json"),
+                           history_sha256=sha256(evidence / "history.txt")))
+
+            def inspect(source, plan, evidence):
+                return dict(transactions=1, sha256=sha256(evidence / "history.txt"))
+
+            with patch("capture.connection"), patch("capture.execute", side_effect=collect), \
+                    patch("capture.inspect_capture", side_effect=inspect):
+                with archive_lock(archive), self.assertRaises(KeyboardInterrupt):
+                    freeze(config, ROOT, archive, "fixed-image", "jar", checkpoint=write_json)
+                with archive_lock(archive), self.assertRaises(OSError):
+                    recover(archive, output)
+                recover(archive, output)
+                self.assertEqual({"ok": "verified", "failed": "failed", "started": "unsealed",
+                                  "pending": "unsealed"}, load(output / "recovery.json")["cases"])
+                replay = load_config(output / "replay.yaml")
+                self.assertEqual("fixed-image", replay["image"])
+                self.assertNotIn("capture", replay)
+                self.assertEqual(["ok"], [c["id"] for c in replay["cases"]])
+                remaining = load_config(output / "remaining.yaml")
+                self.assertEqual(["failed", "started", "pending"], [c["id"] for c in remaining["cases"]])
+                with self.assertRaises(FileExistsError):
+                    recover(archive, output)
+                with self.assertRaisesRegex(ValueError, "separate"):
+                    recover(archive, archive / "nested")
+                (archive / "inputs/ok.txt").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "history"):
+                    recover(archive, root / "bad")
+                (archive / "plans/pending/plan.json").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "plans"):
+                    recover(archive, root / "bad")
+                self.assertFalse((root / "bad").exists())
 
     def test_replay_requires_matching_bytes_parse_and_verdict(self):
         self.assertEqual([], compare(self.original, self.other, False))

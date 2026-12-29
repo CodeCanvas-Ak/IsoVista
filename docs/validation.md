@@ -19,6 +19,8 @@
 <a id="delivery"></a>
 ## 重放、重采与 Web
 
+在 PostgreSQL 16.16 上执行共享前驱对照，第一项检查点写入后用 os._exit(42) 终止独立 Python 进程。原归档没有总清单，停止实例后离线恢复，将已核实的 shared-read 重放 9 次，全部拒绝；仅对未封存的 serial-update 在新实例重采，9 次均接受。该测试覆盖两项之间退出。正在执行 SQL 时的中断不保证数据库没有副作用。
+
 以下记录补充 2026-12-29 实测，以及 2026-12-27 基线。重放固定输入，重采允许出现新的事务交错。
 
 - [PostgreSQL SER 采集与交付复核](guides/run-si-experiment.md#compare-serializability-checkers)（2026-12-29）：在同一候选镜像中使用 `ser-captured.yaml` 对 PostgreSQL 16.16（pgJDBC 42.7.2）执行 `repeat-ser`（SERIALIZABLE）、`skew-rr`（RR 受控写偏斜）、`repeat-rc`（RC）及 `free-ser`/`free-rr`，分别完成采集、无库离线重放与第二个全新 PostgreSQL 16.16 实例重采。三份归档共 90 项（`PolySER` 与 `SMT_SER` 各 3 轮，1 核、2 GiB、零交换、240 秒）全部在已验证限额下完成并零分歧；`skew-rr` 在 RR 下双拒绝，`repeat-ser` 双接受，`verify_delivery.py --verify` 确认 5 组用例 × 30 项一致。另在固定回归新增 `ser-write-skew`（SI 三方接受、SER 两方拒绝），镜像严格回归 93/93 通过。
