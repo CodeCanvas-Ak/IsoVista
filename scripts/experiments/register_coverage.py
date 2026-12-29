@@ -83,6 +83,35 @@ def abort_evidence(trace):
         yield dict(row, outcome="final_abort")
 
 
+def shared_predecessors(history):
+    """Group cross-session updates by the exact version read before the first write."""
+    groups = defaultdict(list)
+    for tid, indices in history.transactions.items():
+        if tid == 0:
+            continue
+        reads = defaultdict(dict)
+        written = set()
+        for index in indices:
+            op = history.operations[index]
+            if op.key in written:
+                continue
+            if op.kind == b"r":
+                reads[op.key][history.sources[index]] = index
+            else:
+                written.add(op.key)
+                for source, read in reads.get(op.key, {}).items():
+                    groups[source].append(dict(session=op.session, txn=tid, read_line=read + 1,
+                                               first_write_line=index + 1))
+    evidence = []
+    for source, updates in groups.items():
+        if len({update["session"] for update in updates}) < 2:
+            continue
+        version = history.operations[source]
+        evidence.append(dict(key=version.key, value=version.value, source_txn=version.txn,
+                             source_line=source + 1, updates=updates))
+    return evidence
+
+
 def count_events(history, trace, *, evidence=None):
     counts = Counter()
     writers = defaultdict(set)
@@ -149,7 +178,10 @@ def report(paths):
     traces = set()
     groups = defaultdict(list)
     for root in sorted(paths):
-        _, _, cases, _ = inspect(root, 2)
+        _, _, cases, checks = inspect(root, 2)
+        verdicts = defaultdict(lambda: defaultdict(Counter))
+        for (case_id, checker, _), (_, verdict) in checks.items():
+            verdicts[case_id][checker][verdict] += 1
         for name, case in sorted(cases.items()):
             digest = case["evidence"][f"captures/{name}/trace.jsonl"]
             if digest in traces:
@@ -162,7 +194,8 @@ def report(paths):
             groups[case["db_isolation"]].append(dict(archive=str(root), case=name, trace=digest,
                 plan=case["plan_sha256"], history=case["sha256"], database=case["database_version"],
                 scheduled=f"plans/{name}/schedule.json" in case["evidence"],
-                driver=case["driver_version"], events=counts, aborts=aborts))
+                driver=case["driver_version"], events=counts, aborts=aborts,
+                shared_predecessors=shared_predecessors(history), verdicts=verdicts[name]))
     return {isolation: summarize(rows) for isolation, rows in groups.items()}
 
 

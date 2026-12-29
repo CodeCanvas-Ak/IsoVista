@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from register_coverage import (FEATURES, abort_evidence, count_events, evaluate, generated_candidates,
-                               opposing_writes, predict_features, propose, summarize)
+                               opposing_writes, predict_features, propose, shared_predecessors, summarize)
 from reduce import TextHistory
 
 
@@ -24,6 +24,23 @@ class CoverageTest(unittest.TestCase):
         for key in ("own_write_read", "same_session_read", "other_session_read",
                     "stable_reread", "changed_reread", "multi_session_write"):
             self.assertEqual(1, counts[key])
+
+    def test_shared_predecessors_group_exact_versions_before_first_write(self):
+        history = TextHistory(
+            b"w(1,0,0,0)\nw(2,0,0,0)\nw(1,5,1,1)\n"
+            b"r(1,5,2,2)\nr(1,5,2,2)\nw(1,6,2,2)\nw(1,7,2,2)\n"
+            b"r(1,0,3,3)\nr(1,5,3,3)\nw(1,8,3,3)\n"
+            b"w(1,9,4,4)\nr(1,5,4,4)\nr(2,0,4,4)\nw(2,1,4,4)\n")
+        group, = shared_predecessors(history)
+        self.assertEqual(dict(key=1, value=5, source_txn=1, source_line=3, updates=[
+            dict(session=2, txn=2, read_line=5, first_write_line=6),
+            dict(session=3, txn=3, read_line=9, first_write_line=10)]), group)
+
+    def test_shared_initial_version_requires_distinct_sessions(self):
+        data = b"w(1,0,0,0)\nr(1,0,1,1)\nw(1,1,1,1)\nr(1,0,2,2)\nw(1,2,2,2)\n"
+        group, = shared_predecessors(TextHistory(data))
+        self.assertEqual(1, group["source_line"])
+        self.assertEqual([], shared_predecessors(TextHistory(data.replace(b",2,2)", b",1,2)"))))
 
     def test_opposing_requests_are_scoped_to_live_attempts(self):
         trace = [
