@@ -51,6 +51,7 @@
 | M6 Twitter 时间线，2026-12-13 | H2 2.2.222 和 PostgreSQL 16.16 各跑 8 个计划 × RC、RR。32 条历史重采一致，离线复查与重建报告一致。两种 SI 检查共 61 次判定、3 次按预期跳过。仅 mixed-rr 和 split-post-rr 两库历史不同 |
 | M6 RUBiS StoreBid，2026-12-13 | H2 2.2.222 和 PostgreSQL 16.16 各跑 6 个计划 × RC、RR。只有加价和同价的分表读在 RR 下两库结果不同。两种 SI 检查共 48 次判定符合预期 |
 | M6 SmallBank Balance，2026-12-13 | H2 2.2.222 和 PostgreSQL 16.16 各跑 4 个计划 × RC、RR，32 次 SI 判定符合实测基线。仅 split-rr 历史不同，H2 混读 1000 分，PostgreSQL 读到 1200 分。两库各自重采历史一致，离线复查与重新生成的报告及 JSON 一致 |
+| [同键回滚和重试历史](guides/ycsb-scan.md#same-key-retry-history)，2026-12-29 | PostgreSQL 16.16 与 H2 2.2.222 各跑 4 个计划 × RC、RR。16 次删除超时均确认回滚，重试均读到 B 的新值，旧谓词影响 0 行，新谓词删除 1 行。两种检查器的 32 次判定符合预期。RC 下仅中间窗口发生变化的历史也被拒绝。各库重采历史字节一致，离线复查与纯 Python 报告重建一致。两库历史仅超时 SQLSTATE 与厂商码不同。仅覆盖一次已确认回滚及成功重试。 |
 | [更新与删除之间的扫描](guides/ycsb-scan.md#update-and-delete)，2026-12-29 | PostgreSQL 16.16 和 H2 2.2.222 各跑 4 个计划 × RC、RR。先更新与先删除的 RC 中间窗口分别为 3 行和 2 行，最终窗口相同。RR 三读稳定。两库 16 条历史、32 次判定均符合预期，对应历史字节一致。各自重采、离线复查及纯 Python 报告重建结果一致。 |
 | [同键更新与删除](guides/ycsb-scan.md#same-key-lock-control)，2026-12-29 | 独立 JDBC 对照，锁等待上限 300 ms。RC、RR 均观察到 PostgreSQL 16.16 的 55P03 和 H2 2.2.222 的 HYT00 / 50200。删除方回滚，更新方提交，重试读到 25。旧谓词影响 0 行，新谓词影响 1 行，提交后第三连接确认行已删除。未将超时尝试纳入 SI 判定。 |
 | [双写者过滤扫描](guides/ycsb-scan.md#two-overlapping-writers)，2026-12-29 | PostgreSQL 16.16 与 H2 2.2.222 各跑 3 个计划 × RC、RR。两笔插入在提交前重叠，RC 下分别挤出 2、1、0 行，RR 下均保留原窗口。ScanSnapshot 和 PolySI 的 24 次判定均符合预期。两库对应历史字节相同，各自重采、离线复查和纯 Python 重建的报告及 JSON 一致。仅覆盖不同新键、固定提交顺序。 |

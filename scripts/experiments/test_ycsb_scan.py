@@ -4,12 +4,28 @@ from predicate import ROOT, read
 from ycsb_scan import observations, rows
 from ycsb_scan_dual import observations as dual_observations
 from ycsb_scan_mutation import observations as mutation_observations
+from ycsb_scan_retry import observations as retry_observations
 
 
 class ScanAuditTest(unittest.TestCase):
     def setUp(self):
         self.plan = read(ROOT / "benchmarks/ycsb-scan/shift.json")
         self.events = read(ROOT / "benchmarks/regression/scan-shift/history.json")["events"]
+
+    def test_same_key_retry_requires_the_recorded_failure_and_new_version(self):
+        plan = read(ROOT / "benchmarks/ycsb-scan/retry-enter.json")
+        for case, isolation in (("transient", "rc"), ("stable", "rr")):
+            events = read(ROOT / f"benchmarks/regression/scan-retry-{case}/history.json")["events"]
+            diff = retry_observations(plan, events, "retry-enter", isolation, "POSTGRES-SAVE")
+            self.assertEqual(diff["first"], diff["third"])
+            self.assertEqual(isolation == "rr", diff["matches_snapshot"])
+            with self.assertRaises(ValueError):
+                retry_observations(plan, events, "retry-enter", isolation, "H2")
+            events[3].update(sql_state="HYT00", vendor_code=50200)
+            retry_observations(plan, events, "retry-enter", isolation, "H2")
+            events[7]["rows"] = [plan["delete"]]
+            with self.assertRaises(ValueError):
+                retry_observations(plan, events, "retry-enter", isolation, "H2")
 
     def test_mutation_audit_checks_middle_window_and_order(self):
         for order, isolation in (("bc", "rc"), ("cb", "rr")):

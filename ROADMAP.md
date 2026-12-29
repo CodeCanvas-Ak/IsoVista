@@ -39,7 +39,7 @@
 | --- | --- | --- |
 | [range](docs/guides/range-insert.md) | 闭区间两次读取间插入一个新键 | `range_diff.json`、`viper_range/` |
 | [stock-level](docs/guides/stock-level.md) | 固定订单窗口中的商品身份、库存和阈值 | `stock_level_diff.json` |
-| [ycsb-scan](docs/guides/ycsb-scan.md) | v1 单插入、v2 双插入与字段过滤、[v3 更新和删除](docs/guides/ycsb-scan.md#update-and-delete)，核对不同提交顺序下的升序前 N 行 | `scan_diff.json` |
+| [ycsb-scan](docs/guides/ycsb-scan.md) | v1 单插入、v2 双插入与字段过滤、[v3 更新和删除](docs/guides/ycsb-scan.md#update-and-delete)，[v4 同键超时回滚与重试](docs/guides/ycsb-scan.md#same-key-retry-history)，核对提交前后的升序前 N 行 | `scan_diff.json` |
 | [smallbank-balance](docs/guides/smallbank-balance.md) | 转账前后分表读与联合读的金额、版本 | `balance_diff.json` |
 | [rubis-bid](docs/guides/rubis-bid.md) | 公开出价、明细、最高价与领先者 | `auction_diff.json` |
 | [twitter-timeline](docs/guides/twitter-timeline.md) | 关注列表与帖子在两次观测间的变化 | `timeline_diff.json` |

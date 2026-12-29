@@ -1,0 +1,19 @@
+schema_version: 1
+id: scan-retry-stable
+kind: regression
+model: ycsb-scan
+history: history.json
+source:
+  type: handcrafted
+  reference: benchmarks/regression/scan-retry-stable/history.json
+  description: The reader keeps its original window across two commits.
+anomalies: []
+assumptions: [ascending-string-keys, inclusive-start, bounded-prefix, same-key-retry, field-lower-bound]
+checks:
+  - checker: ScanSnapshot
+    isolation: SCAN_SNAPSHOT_ISOLATION
+    verdict: accept
+  - checker: PolySI
+    isolation: SNAPSHOT_ISOLATION
+    verdict: accept
+    requires: [native-monosat]

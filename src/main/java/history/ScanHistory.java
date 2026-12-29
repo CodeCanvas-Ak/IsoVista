@@ -21,6 +21,10 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
     public static final String FORMAT = "ycsb-scan-history/v1";
     public static final String DUAL = "ycsb-scan-history/v2";
     public static final String MUTATION = "ycsb-scan-history/v3";
+    public static final String RETRY = "ycsb-scan-history/v4";
+    private static final List<String> RETRY_ORDER = List.of("initial", "a_read_1", "b_update",
+            "c_delete_timeout", "c_rollback", "b_commit", "a_read_2", "c_retry_read",
+            "c_stale_delete", "c_delete", "c_commit", "a_read_3", "a_commit");
     private static final Pattern KEY = Pattern.compile("user[0-9]{1,20}");
 
     @Value
@@ -71,6 +75,9 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
         public Row updated;
         public Row deleted;
         public Integer affected_rows;
+        public Row target;
+        public String sql_state;
+        public Integer vendor_code;
 
         public static Event named(String name) {
             Event e = new Event();
@@ -92,7 +99,7 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
 
     public static ScanHistory load(Path path) throws IOException {
         var h = JSON.readValue(path.toFile(), ScanHistory.class);
-        if (h == null || (!FORMAT.equals(h.format) && !DUAL.equals(h.format) && !MUTATION.equals(h.format))) throw new IOException("Unsupported YCSB Scan history");
+        if (h == null || (!FORMAT.equals(h.format) && !DUAL.equals(h.format) && !MUTATION.equals(h.format) && !RETRY.equals(h.format))) throw new IOException("Unsupported YCSB Scan history");
         return h;
     }
 
@@ -111,7 +118,15 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
     }
 
     public static boolean validMutation(List<Row> initial, Row update, Row delete) {
-        if (initial == null || !validRow(update) || !validRow(delete) || update.key.equals(delete.key)) return false;
+        return validChange(initial, update, delete, false);
+    }
+
+    public static boolean validRetry(List<Row> initial, Row update, Row delete) {
+        return validChange(initial, update, delete, true);
+    }
+
+    private static boolean validChange(List<Row> initial, Row update, Row delete, boolean sameKey) {
+        if (initial == null || !validRow(update) || !validRow(delete) || update.key.equals(delete.key) != sameKey) return false;
         boolean changes = false;
         String last = "";
         for (var row : initial) {
@@ -122,21 +137,30 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
         return changes && initial.contains(delete);
     }
 
-    public boolean mutation() { return MUTATION.equals(format); }
-    public Event third() { return events.get(7); }
-    public boolean updateFirst() { return "b_commit".equals(events.get(4).event); }
+    public static boolean lockTimeout(Event event, boolean postgres) {
+        return postgres ? "55P03".equals(event.sql_state) && Integer.valueOf(0).equals(event.vendor_code)
+                : "HYT00".equals(event.sql_state) && Integer.valueOf(50200).equals(event.vendor_code);
+    }
+
+    public boolean retry() { return RETRY.equals(format); }
+    public boolean mutation() { return MUTATION.equals(format) || retry(); }
+    private Event deletion() { return events.get(retry() ? 9 : 3); }
+    public Event third() { return events.get(retry() ? 11 : 7); }
+    public boolean updateFirst() { return retry() || "b_commit".equals(events.get(4).event); }
     public Event initial() { return events.get(0); }
     public Event first() { return events.get(1); }
     public Row inserted() { return events.get(2).inserted; }
     public boolean dual() { return DUAL.equals(format); }
     public Row secondInsert() { return dual() ? events.get(3).inserted : null; }
-    public Event second() { return events.get(mutation() ? 5 : dual() ? 6 : 4); }
+    public Event second() { return events.get(retry() || dual() ? 6 : mutation() ? 5 : 4); }
 
     public String incompleteReason() {
         var order = dual()
                 ? List.of("initial", "a_read_1", "b_insert", "c_insert", "b_commit", "c_commit", "a_read_2", "a_commit")
                 : List.of("initial", "a_read_1", "b_insert", "b_commit", "a_read_2", "a_commit");
-        if (mutation()) {
+        if (retry()) {
+            order = RETRY_ORDER;
+        } else if (mutation()) {
             if (events == null || events.size() != 9 || events.get(4) == null) return "Missing mutation observations";
             order = List.of("initial", "a_read_1", "b_update", "c_delete", updateFirst() ? "b_commit" : "c_commit",
                     "a_read_2", updateFirst() ? "c_commit" : "b_commit", "a_read_3", "a_commit");
@@ -145,9 +169,13 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
         for (int i = 0; i < order.size(); i++) {
             var e = events.get(i);
             if (e == null || !order.get(i).equals(e.event)) return "Unconfirmed step " + order.get(i);
-            boolean scan = i == 1 || i == order.size() - 2 || (mutation() && i == 5);
-            boolean write = i == 2 || ((dual() || mutation()) && i == 3);
-            if (i == 0 || scan) {
+            boolean scan = e.event.startsWith("a_read_");
+            boolean timeout = e.event.equals("c_delete_timeout");
+            boolean stale = e.event.equals("c_stale_delete");
+            boolean insert = e.event.endsWith("_insert");
+            boolean update = e.event.equals("b_update");
+            boolean delete = e.event.equals("c_delete");
+            if (i == 0 || scan || e.event.equals("c_retry_read")) {
                 if (!Boolean.TRUE.equals(e.complete) || e.rows == null || !Integer.valueOf(e.rows.size()).equals(e.row_count)
                         || !e.rows.stream().allMatch(ScanHistory::validRow)) return "Incomplete result at " + e.event;
             } else if (e.rows != null || e.row_count != null || e.complete != null) {
@@ -155,9 +183,12 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
             }
             if (((dual() || mutation()) && scan) != (e.minField0 != null)) return "Unexpected or missing field bound at " + e.event;
             if (!scan && e.query != null) return "Unexpected predicate at " + e.event;
-            if ((mutation() && i == 2) != (e.updated != null) || (mutation() && i == 3) != (e.deleted != null)
-                    || (mutation() && e.inserted != null)) return "Unexpected mutation at " + e.event;
-            if (!write && (e.inserted != null || e.affected_rows != null)) return "Unexpected write at " + e.event;
+            if (update != (e.updated != null) || delete != (e.deleted != null) || insert != (e.inserted != null)
+                    || (timeout || stale) != (e.target != null) || timeout != (e.sql_state != null)
+                    || timeout != (e.vendor_code != null)) return "Unexpected write evidence at " + e.event;
+            if (insert || update || delete || stale) {
+                if (!Integer.valueOf(stale ? 0 : 1).equals(e.affected_rows)) return "Wrong row count at " + e.event;
+            } else if (e.affected_rows != null) return "Unexpected affected rows at " + e.event;
         }
         if ((dual() || mutation()) && !first().minField0.equals(second().minField0)) return "Changed field bound";
         if (first().query == null || !first().query.valid() || !first().query.equals(second().query)) {
@@ -165,15 +196,19 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
         }
         if (mutation()) {
             if (!first().query.equals(third().query) || !first().minField0.equals(third().minField0)) return "Changed final scan";
-            if (!Integer.valueOf(1).equals(events.get(2).affected_rows) || !Integer.valueOf(1).equals(events.get(3).affected_rows)
-                    || !validMutation(initial().rows, events.get(2).updated, events.get(3).deleted)) return "Invalid update or delete";
+            var updated = events.get(2).updated;
+            if (retry()) {
+                var timeout = events.get(3);
+                if (!lockTimeout(timeout, true) && !lockTimeout(timeout, false)) return "Unsupported lock failure";
+                if (!validRetry(initial().rows, updated, timeout.target) || !timeout.target.equals(events.get(8).target)
+                        || !events.get(7).rows.equals(List.of(updated)) || !updated.equals(deletion().deleted)) {
+                    return "Inconsistent retry read or delete predicates";
+                }
+            } else if (!validMutation(initial().rows, updated, deletion().deleted)) return "Invalid update or delete";
             return null;
         }
-        if (!Integer.valueOf(1).equals(events.get(2).affected_rows) || !validSetup(initial().rows, inserted())) {
-            return "Expected an ordered initial table and a successful fresh insert";
-        }
-        if (dual() && (!Integer.valueOf(1).equals(events.get(3).affected_rows)
-                || !validSetup(initial().rows, secondInsert()) || inserted().key.equals(secondInsert().key))) {
+        if (!validSetup(initial().rows, inserted())) return "Expected an ordered initial table and a fresh insert";
+        if (dual() && (!validSetup(initial().rows, secondInsert()) || inserted().key.equals(secondInsert().key))) {
             return "Expected a distinct successful second insert";
         }
         return null;
@@ -187,7 +222,7 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
             var replacement = events.get(2).updated;
             rows.replaceAll(row -> row.key.equals(replacement.key) ? replacement : row);
         }
-        if (deleted) rows.remove(events.get(3).deleted);
+        if (deleted) rows.remove(deletion().deleted);
         return rows;
     }
 
@@ -221,7 +256,13 @@ public final class ScanHistory extends PredicateHistory<ScanHistory.Event> {
             diff.put("minField0", first().minField0);
             diff.put("commit_order", updateFirst() ? "BC" : "CB");
             diff.put("updated", events.get(2).updated);
-            diff.put("deleted", events.get(3).deleted);
+            diff.put("deleted", deletion().deleted);
+            if (retry()) {
+                diff.put("failed_delete", events.get(3));
+                diff.put("rollback_confirmed", true);
+                diff.put("retry_read", events.get(7).rows);
+                diff.put("stale_delete", events.get(8));
+            }
             diff.put("expected_snapshot", before);
             diff.put("expected_after_first_commit", middle);
             diff.put("expected_after_both", end);

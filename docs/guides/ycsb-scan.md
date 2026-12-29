@@ -91,6 +91,40 @@ ScanSnapshot compares all three ordered key/value lists to the initial window. T
 
 PolySI matches each read to the possible committed prefixes at that point. It skips a history if any read matches none of them. Register 1 tracks B and register 2 tracks C. Version 0 precedes the change and version 1 follows it. A read contributes a register version only when all matching prefixes agree on that writer. These registers describe the scheduled window observations, not general SQL dependencies.
 
+## Same-key retry history
+
+The [v4 plan](../../benchmarks/ycsb-scan/retry-enter.json) uses the same three connections as v3. Here B updates the row targeted by C. The plan's `delete` row is the **old** key/value pair. The `update` row must have the same key and a different value. Only commit order `BC` is valid. A single retry is part of this controlled schedule.
+
+```sh
+python scripts/experiments/ycsb_scan_retry.py --image isovista:scan --output result/retry-pg
+python scripts/experiments/ycsb_scan_retry.py --image isovista:scan --h2 --output result/retry-h2
+python scripts/experiments/ycsb_scan_retry.py --image isovista:scan --recheck result/retry-pg --output result/retry-recheck
+python scripts/experiments/ycsb_scan_retry.py --report-only result/retry-pg --output result/retry-report
+```
+
+The `ycsb-scan-history/v4` format records 13 events in order.
+
+```text
+initial → a_read_1 → b_update → c_delete_timeout → c_rollback
+        → b_commit → a_read_2 → c_retry_read → c_stale_delete
+        → c_delete → c_commit → a_read_3 → a_commit
+```
+
+C waits for the locked row with a 300 ms lock timeout. PostgreSQL must return SQLSTATE `55P03` and vendor code 0. H2 must return `HYT00` and 50200. Unexpected failures stop collection. The timeout records the attempted predicate without an affected-row count. A separate event confirms rollback. After B commits, C starts a new transaction with a point read. The old predicate must affect zero rows and the new predicate must delete exactly the row that C read. The collector checks the final table before cleanup.
+
+The capture counts three logical transactions and four attempts. It stores the configured timeout and measured wait separately. The history retains the database-specific error codes, so cross-database hashes can differ. The [audit script](../../scripts/experiments/ycsb_scan_retry.py) checks these codes against the captured product, validates all steps and compares the shared row register with the committed operations.
+
+| Plan | B changes | Expected effect at RC |
+| --- | --- | --- |
+| retry-enter | user10 from 10 to 25 | Only the middle scan sees user10. The original prefix returns after deletion. |
+| retry-value | user20 from 20 to 25 | The key stays in the middle window with a new value. It disappears after deletion. |
+| retry-out | user20 from 20 to 5 | The update removes the row from the window. Deleting it has no further visible effect. |
+| retry-hidden | user10 from 10 to 15 | Both values fall below the field bound. All three scans agree. |
+
+At RR all three scans should retain A's initial window. C's retry begins after B commits and must read the new value even at RR. ScanSnapshot checks all three windows after validating the retry evidence. PolySI keeps the two visibility markers from v3 and adds shared row register 3. Its versions are the initial row (0), B's update (1) and C's deletion (2). The retry reads version 1 before writing version 2. The rolled-back attempt and the zero-row delete create no write versions.
+
+Missing rollback or commit evidence, an inconsistent retry read, or incorrect affected-row counts cause both adapters to skip imported histories. The scan diff includes the failed predicate, rollback confirmation, retry rows and stale predicate. This experiment covers a known lock timeout and a successful retry. It excludes unknown commit outcomes and arbitrary numbers of retries.
+
 ### Same-key lock control
 
 Run `python scripts/experiments/ycsb_scan_conflict.py --image isovista:scan --output result/scan-lock` to test H2 and PostgreSQL at RC and RR in isolated containers. The standalone JDBC control sets a 300 ms lock timeout and holds an update on `user20` while C tries to delete the same row. After the expected timeout C rolls back, B commits and C starts a new transaction. The retry checks the new value, tries the stale predicate, deletes using the current value, commits and checks absence on another connection. The output contains image IDs, the source hash and one JSONL record per isolation level for each database. This control tests lock handling separately. It does not submit aborted attempts to the committed-history checkers.

@@ -46,11 +46,20 @@ final class ScanProjection {
                                         Transaction<Long, Long> initial, Transaction<Long, Long> reader) {
         var windows = List.of(h.snapshot(), h.intermediate(), h.mutationWindow(true, true));
         var scans = List.of(h.first(), h.second(), h.third());
-        for (long key = 1; key <= 2; key++) {
-            var writer = result.addTransaction(result.addSession(key + 1), key + 1);
-            result.addOperation(initial, Operation.Type.WRITE, key, 0L);
-            result.addOperation(writer, Operation.Type.WRITE, key, 1L);
+        var b = result.addTransaction(result.addSession(2), 2);
+        var c = result.addTransaction(result.addSession(3), 3);
+        result.addOperation(initial, Operation.Type.WRITE, 1L, 0L);
+        result.addOperation(initial, Operation.Type.WRITE, 2L, 0L);
+        if (h.retry()) {
+            // Only the committed retry reads the new version. Keep that read
+            // before both the tombstone and the delete's visibility marker.
+            result.addOperation(initial, Operation.Type.WRITE, 3L, 0L);
+            result.addOperation(b, Operation.Type.WRITE, 3L, 1L);
+            result.addOperation(c, Operation.Type.READ, 3L, 1L);
+            result.addOperation(c, Operation.Type.WRITE, 3L, 2L);
         }
+        result.addOperation(b, Operation.Type.WRITE, 1L, 1L);
+        result.addOperation(c, Operation.Type.WRITE, 2L, 1L);
         // Each scan can match several committed prefixes. Record a writer's
         // version only if every matching prefix agrees on its visibility.
         for (int i = 0; i < scans.size(); i++) {

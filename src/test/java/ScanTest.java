@@ -148,6 +148,54 @@ class ScanTest {
     }
 
     @Test
+    void retryMustProveRollbackAndFreshReadBeforeCommittedDelete() throws Exception {
+        var path = Path.of("benchmarks/regression/scan-retry-transient/history.json");
+        var plan = Files.readString(ROOT.resolve("retry-enter.json"));
+        for (var bad : List.of(plan.replace("BC", "CB"), plan.replace("scan/v4", "scan/v3"),
+                plan.replace("\"field0\": 25", "\"field0\": 10"))) {
+            assertThrows(IOException.class, () -> ScanPlan.parse(bad.getBytes()));
+        }
+        var complete = ScanHistory.load(path);
+        assertEquals(complete.first().rows, complete.third().rows);
+        assertEquals(REJECT, check(complete, false));
+        for (int i = 0; i < 11; i++) {
+            var h = ScanHistory.load(path);
+            if (i == 0) h.events.remove(4);
+            if (i == 1) h.events.get(3).sql_state = "40001";
+            if (i == 2) h.events.get(3).vendor_code = 50200;
+            if (i == 3) h.events.get(3).affected_rows = 0;
+            if (i == 4) h.events.get(7).rows.set(0, h.events.get(3).target);
+            if (i == 5) h.events.get(8).affected_rows = 1;
+            if (i == 6) h.events.get(8).target = h.events.get(2).updated;
+            if (i == 7) h.events.get(9).deleted = h.events.get(3).target;
+            if (i == 8) h.events.remove(10);
+            if (i == 9) Collections.swap(h.events, 4, 5);
+            if (i == 10) h.events.get(7).complete = false;
+            assertEquals(SKIPPED, check(h, false));
+            assertEquals(SKIPPED, check(h, true));
+        }
+    }
+
+    @Test
+    void h2SameKeyRetryPreservesTransientWindow() throws Exception {
+        var config = new Properties();
+        try (var stream = Files.newInputStream(ROOT.resolve("h2.properties"))) { config.load(stream); }
+        var plan = (ScanPlan) ExecutionPlan.load(ROOT.resolve("retry-enter.json"), null);
+        for (String level : List.of("READ_COMMITTED", "REPEATABLE_READ")) {
+            config.setProperty(Config.DB_ISOLATION, "TRANSACTION_" + level);
+            var root = Files.createDirectory(temp.resolve(level));
+            plan.save(root.resolve("plan.json"));
+            var capture = new ScanCollector().collect(root, config, plan, "plan.json");
+            var h = ScanHistory.load(root.resolve((String) capture.get("history_path")));
+            assertNull(h.incompleteReason());
+            assertTrue(ScanHistory.lockTimeout(h.events.get(3), false));
+            assertEquals(h.first().rows, h.third().rows);
+            assertEquals(List.of(new Row("user10", 25)), h.events.get(7).rows);
+            assertEquals(level.equals("READ_COMMITTED") ? REJECT : ACCEPT, check(h, false));
+        }
+    }
+
+    @Test
     void validateMutationScheduleAndMiddleRead() throws Exception {
         var path = Path.of("benchmarks/regression/scan-mutate-cb/history.json");
         var plan = Files.readString(ROOT.resolve("mutate-bc.json"));

@@ -16,8 +16,10 @@ public final class ScanPlan implements PredicatePlan {
 
     public static final String MUTATION = "ycsb-scan/v3";
 
+    public static final String RETRY = "ycsb-scan/v4";
+
     public static boolean supports(String template) {
-        return TEMPLATE.equals(template) || DUAL.equals(template) || MUTATION.equals(template);
+        return TEMPLATE.equals(template) || DUAL.equals(template) || MUTATION.equals(template) || RETRY.equals(template);
     }
 
     private static class Document {
@@ -32,6 +34,10 @@ public final class ScanPlan implements PredicatePlan {
         public String commitOrder;
 
         boolean validWrites() {
+            if (RETRY.equals(template)) {
+                return insert == null && secondInsert == null && minField0 != null && "BC".equals(commitOrder)
+                        && ScanHistory.validRetry(initial, update, delete);
+            }
             if (MUTATION.equals(template)) {
                 return insert == null && secondInsert == null && minField0 != null
                         && ("BC".equals(commitOrder) || "CB".equals(commitOrder))
@@ -56,7 +62,7 @@ public final class ScanPlan implements PredicatePlan {
         var p = ScanHistory.JSON.readValue(bytes, Document.class);
         if (p == null || !supports(p.template) || p.query == null || !p.query.valid()
                 || !p.validWrites()) {
-            throw new IOException("Expected an ascending bounded scan, sorted unique user keys and distinct writes matching the template");
+            throw new IOException("Expected an ascending bounded scan, sorted unique user keys and writes matching the template");
         }
         return new ScanPlan(p, bytes);
     }
@@ -69,6 +75,7 @@ public final class ScanPlan implements PredicatePlan {
     public Row update() { return data.update; }
     public Row delete() { return data.delete; }
     public String commitOrder() { return data.commitOrder; }
+    public boolean retry() { return RETRY.equals(data.template); }
     public int sessionCount() { return TEMPLATE.equals(data.template) ? 2 : 3; }
     public String instanceId() { return HistoryFingerprint.sha256(input); }
     public byte[] bytes() { return input.clone(); }

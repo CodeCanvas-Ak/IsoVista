@@ -6,12 +6,12 @@ import history.ScanHistory.Event;
 import history.ScanHistory.Row;
 
 import java.io.BufferedWriter;
-import java.util.Map;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
@@ -23,6 +23,9 @@ public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
     private final String update = "UPDATE " + table + " SET field0 = ? WHERE ycsb_key = ?";
     private final String delete = "DELETE FROM " + table + " WHERE ycsb_key = ? AND field0 = ?";
 
+    private final String retryRead = scan + " WHERE ycsb_key = ?";
+    private boolean postgres;
+
     public ScanCollector() {
         super(new ScanHistory(), ScanHistory.FORMAT);
         summary.put("insert_sql", insert);
@@ -33,7 +36,12 @@ public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
         boolean dual = plan.sessionCount() == 3;
         history.format = dual ? ScanHistory.DUAL : ScanHistory.FORMAT;
         if (plan.update() != null) {
-            history.format = ScanHistory.MUTATION;
+            history.format = plan.retry() ? ScanHistory.RETRY : ScanHistory.MUTATION;
+            if (plan.retry()) {
+                postgres = "PostgreSQL".equals(setup.getMetaData().getDatabaseProductName());
+                summary.put("retry_read_sql", retryRead);
+                summary.put("lock_timeout_ms", 300);
+            }
             summary.put("update_sql", update);
             summary.put("delete_sql", delete);
             summary.put("commit_order", plan.commitOrder());
@@ -46,6 +54,15 @@ public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
         List<Row> initial = read(setup, null);
         if (!initial.equals(plan.initial())) throw new SQLException("Initial table disagrees with plan");
         return Event.read("initial", null, initial);
+    }
+
+    @Override
+    protected void configureSession(Connection db, String actor, int isolation) throws SQLException {
+        if ("C".equals(actor) && ScanHistory.RETRY.equals(history.format)) {
+            try (var stmt = db.createStatement()) {
+                stmt.execute(postgres ? "SET lock_timeout = '300ms'" : "SET LOCK_TIMEOUT 300");
+            }
+        }
     }
 
     @Override
@@ -74,6 +91,7 @@ public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
         change.updated = plan.update();
         change.affected_rows = changeOne(b, update, change.updated.getField0(), change.updated.getKey());
         record(trace, change);
+        if (plan.retry()) return retryDelete(a, b, c, plan, trace);
         var removal = Event.named("c_delete");
         removal.deleted = plan.delete();
         removal.affected_rows = changeOne(c, delete, removal.deleted.getKey(), removal.deleted.getField0());
@@ -87,6 +105,56 @@ public final class ScanCollector extends PredicateCollector<ScanPlan, Event> {
         record(trace, read(a, plan, "a_read_3"));
         a.commit();
         record(trace, commit("a_commit"));
+        return Map.of("A", "committed", "B", "committed", "C", "committed");
+    }
+
+    private Map<String, String> retryDelete(Connection a, Connection b, Connection c, ScanPlan plan, BufferedWriter trace)
+            throws Exception {
+        Row old = plan.delete();
+        try (var stmt = prepareSql(c, delete, old.getKey(), old.getField0())) {
+            long startWait = System.nanoTime();
+            try {
+                stmt.executeUpdate();
+                throw new SQLException("Expected a lock timeout while B holds the row");
+            } catch (SQLException failure) {
+                var timeout = Event.named("c_delete_timeout");
+                timeout.target = old;
+                timeout.sql_state = failure.getSQLState();
+                timeout.vendor_code = failure.getErrorCode();
+                if (!ScanHistory.lockTimeout(timeout, postgres)) throw failure;
+                summary.put("lock_wait_ms", (System.nanoTime() - startWait) / 1_000_000);
+                record(trace, timeout);
+            }
+        }
+        c.rollback();
+        record(trace, Event.named("c_rollback"));
+        b.commit();
+        record(trace, commit("b_commit"));
+        record(trace, read(a, plan, "a_read_2"));
+
+        var rows = new ArrayList<Row>();
+        try (var stmt = prepareSql(c, retryRead, old.getKey()); var rs = stmt.executeQuery()) {
+            while (rs.next()) rows.add(new Row(rs.getString(1), rs.getLong(2)));
+        }
+        record(trace, Event.read("c_retry_read", null, rows));
+        if (!rows.equals(List.of(plan.update()))) throw new SQLException("Retry did not read the updated row");
+        var stale = Event.named("c_stale_delete");
+        stale.target = old;
+        try (var stmt = prepareSql(c, delete, old.getKey(), old.getField0())) {
+            stale.affected_rows = stmt.executeUpdate();
+        }
+        record(trace, stale);
+        if (stale.affected_rows != 0) throw new SQLException("Old predicate matched after update");
+        var fresh = Event.named("c_delete");
+        fresh.deleted = rows.get(0);
+        fresh.affected_rows = changeOne(c, delete, fresh.deleted.getKey(), fresh.deleted.getField0());
+        record(trace, fresh);
+        c.commit();
+        record(trace, commit("c_commit"));
+        record(trace, read(a, plan, "a_read_3"));
+        a.commit();
+        record(trace, commit("a_commit"));
+        summary.put("attempts", Map.of("A", 1, "B", 1, "C", 2));
         return Map.of("A", "committed", "B", "committed", "C", "committed");
     }
 
