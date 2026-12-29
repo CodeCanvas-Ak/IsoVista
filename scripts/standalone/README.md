@@ -52,4 +52,15 @@ python scripts/standalone/stop_jdbc.py target/DBTest-1.0-SNAPSHOT-shaded.jar --e
 
 Choose `postgres` (default), `mysql`, `mariadb`, or `all`. The probe starts Uvicorn in a temporary workspace and creates disposable PostgreSQL 16, MySQL 9.3 or MariaDB 11.4 containers on loopback ports. It needs no existing database or credentials. MySQL and MariaDB use a dedicated JDBC user. The probe enables metadata lock instrumentation only in its disposable containers.
 
+Windows also supports two fault-injection modes. Run each against a newly packaged JAR.
+
+```sh
+python scripts/standalone/stop_jdbc.py target/DBTest-1.0-SNAPSHOT-shaded.jar --engine all --mode no-job
+python scripts/standalone/stop_jdbc.py target/DBTest-1.0-SNAPSHOT-shaded.jar --engine all --mode hard
+```
+
+With `no-job`, the probe denies Job Object attachment. Java runs the JDBC shutdown hooks and keeps the root PID alive for tree termination. With `hard`, the probe closes the private control pipe before the stop request reaches the process. The worker must report the exact locked table in both archives. The probe checks the leftover table is still identifiable after the next run and disposes of the entire temporary database.
+
+In a real Web run, `JDBC cleanup unconfirmed` means the worker saw a pending register-table operation. A marker precedes CREATE and is removed after DROP. Check the named table in the original database and verify ownership before any manual cleanup. Do not infer presence or absence from the marker alone. This diagnostic covers register collectors and requires the updated worker and JAR.
+
 PostgreSQL must show a granted RowExclusiveLock with an UPDATE. For InnoDB the probe joins the JDBC session to a granted table write lock and a transaction with modified rows. It then checks both archive files, repeat cancellation, workspace removal, session closure and preservation of an unrelated table. A second run must finish on the same database. Each container is removed after its check.

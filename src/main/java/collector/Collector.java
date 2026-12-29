@@ -6,6 +6,8 @@ import generator.smallbank.SmallBankPlan;
 import lombok.SneakyThrows;
 import util.SessionTasks;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -20,6 +22,7 @@ import java.util.function.Supplier;
 
 public abstract class Collector<KeyType, ValType> {
     private Capture capture;
+    private Path pendingDrop;
     private SmallBankPlan bank;
 
     public void setBank(SmallBankPlan plan) {
@@ -163,6 +166,11 @@ public abstract class Collector<KeyType, ValType> {
                     if (!schemas.next()) throw e;
                 }
             }
+            // The worker owns a unique working directory. Record intent before DDL:
+            // after a hard kill, only the operator can verify whether this table exists.
+            if ("1".equals(System.getenv("ISOVISTA_TRACK_REGISTER"))) {
+                pendingDrop = Files.createFile(Path.of(registerTable + ".pending"));
+            }
             statement.executeUpdate("CREATE TABLE " + registerTable + " (" + columns + ")");
         }
     }
@@ -171,6 +179,7 @@ public abstract class Collector<KeyType, ValType> {
     protected final void dropRegisterTable() {
         try (var statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE " + registerTable);
+            if (pendingDrop != null) Files.deleteIfExists(pendingDrop);
         }
     }
 

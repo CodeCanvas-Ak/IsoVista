@@ -261,7 +261,11 @@ class BackendMainTest(unittest.TestCase):
 
             run_store = self.main.RunStore(str(result_path))
 
+            table = "dbtest.variables_" + "a" * 32
+
             def wait_after_stop():
+                (Path(run.work_dir) / (table + ".pending")).touch()
+                (Path(run.work_dir) / "dbtest.variables_invalid.pending").touch()
                 response = asyncio.run(self.main.stop_run())
                 self.assertEqual({"message": "Stop requested", "run_uid": run.run_uid}, response)
                 return -15
@@ -280,6 +284,11 @@ class BackendMainTest(unittest.TestCase):
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             self.assertEqual("Stopped", metadata["status"])
             self.assertIn("code -15", metadata["error"])
+            self.assertIn("JDBC cleanup unconfirmed. Check table(s) " + table, metadata["error"])
+            self.assertNotIn("variables_invalid", metadata["error"])
+            manifest = json.loads(metadata_path.with_name("run.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["error"], manifest["error"])
+            self.assertEqual(metadata["error"], run_store.get(1).error)
             self.assertEqual("Stopped", run_store.get(1).status)
             process.terminate.assert_called_once_with()
             self.assertEqual({}, self.main.active_runs)
@@ -442,7 +451,8 @@ child.wait()
                     process.stdin.write.side_effect = BrokenPipeError()
                 self.main.terminate_run(process, job)
                 if job is None:
-                    process.stdin.write.assert_not_called()
+                    process.stdin.write.assert_called_once_with(b"T")
+                    self.assertEqual(mock.call(timeout=3), process.wait.call_args_list[0])
                 else:
                     process.stdin.write.assert_called_once_with(b"X")
                     job.terminate.assert_called_once_with()

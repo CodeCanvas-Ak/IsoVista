@@ -1,7 +1,9 @@
 """Run the Web stop path against disposable local JDBC databases."""
 import argparse
-from contextlib import chdir
+from contextlib import chdir, nullcontext
 import json
+import re
+from unittest.mock import patch
 from pathlib import Path
 import secrets
 import socket
@@ -33,7 +35,7 @@ def wait_for(check, seconds=45):
 IMAGES = {"postgres": "postgres:16-alpine", "mysql": "mysql:9.3", "mariadb": "mariadb:11.4"}
 
 
-def exercise(base, engine, password):
+def exercise(base, engine, password, mode):
     pg = engine == "postgres"
     port = 5432 if pg else 3306
     settings = ["-e", "POSTGRES_PASSWORD=" + password] if pg else [
@@ -45,12 +47,12 @@ def exercise(base, engine, password):
     container = docker("run", "--rm", "-d", "-p", f"127.0.0.1::{port}", *settings, IMAGES[engine], *options)
     try:
         mapped = docker("port", container, f"{port}/tcp").split(":")[-1]
-        check_database(base, engine, container, password, mapped)
+        check_database(base, engine, container, password, mapped, mode)
     finally:
         docker("rm", "-f", container)
 
 
-def check_database(base, engine, container, password, port):
+def check_database(base, engine, container, password, port, mode):
     pg = engine == "postgres"
     kind = {"postgres": "POSTGRES-SAVE", "mysql": "MYSQL", "mariadb": "MARIA"}[engine]
     if pg:
@@ -112,6 +114,11 @@ def check_database(base, engine, container, password, port):
             doc = json.loads((folder / name).read_text(encoding="utf8"))
             if doc["status"] != state or doc["run_id"] != uid:
                 raise RuntimeError(doc)
+            if expected == "Stopped":
+                warning = "JDBC cleanup unconfirmed. Check table(s) dbtest." + table
+                error = doc.get("error", "")
+                if (warning not in error if mode == "hard" else "JDBC cleanup unconfirmed" in error):
+                    raise RuntimeError("Incorrect cleanup warning in " + name)
         if status(uid) != expected or Path("workspaces", uid).exists():
             raise RuntimeError(request("/run/" + uid))
 
@@ -124,13 +131,16 @@ def check_database(base, engine, container, password, port):
                     "SELECT count(*) FROM information_schema.processlist WHERE user='stop_probe'")
         wait_for(lambda: sql(sessions) == "0", 5)
         remaining = sql("SELECT table_name FROM information_schema.tables WHERE table_schema='dbtest' ORDER BY table_name")
-        if remaining != "keep_me":
+        expected = "keep_me" + ("\n" + table if mode == "hard" else "")
+        if remaining != expected:
             raise RuntimeError("Unexpected tables after cleanup: " + remaining)
 
     wait_for(ready)
     sql("CREATE SCHEMA IF NOT EXISTS dbtest; CREATE TABLE dbtest.keep_me (id int)")
     uid = launch(12000)
     table = wait_for(locked)
+    if not re.fullmatch(r"variables_[0-9a-f]{32}", table):
+        raise RuntimeError("Expected one locked private table")
     start = time.monotonic()
     request("/stop?run=" + uid, "PUT")
     print(uid, table, "stop ms", round(1000 * (time.monotonic() - start)))
@@ -143,7 +153,8 @@ def check_database(base, engine, container, password, port):
     else:
         raise RuntimeError("Duplicate stop accepted")
     check_cleanup()
-    print("JDBC sessions closed, private table dropped, unrelated table preserved")
+    print("JDBC sessions closed, unrelated table preserved, private table",
+          "identified in both archives and retained until container removal" if mode == "hard" else "dropped")
     next_uid = launch(2)
     wait_for(lambda: status(next_uid) not in ("Pending", "Running"))
     archived(next_uid, "Finished")
@@ -155,7 +166,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
     parser.add_argument("--engine", choices=[*IMAGES, "all"], default="postgres")
+    parser.add_argument("--mode", choices=["normal", "no-job", "hard"], default="normal",
+                        help="Windows fault injection: deny the Job Object or close the stop pipe")
     args = parser.parse_args()
+    if args.mode != "normal" and sys.platform != "win32":
+        parser.error("fault injection requires the Windows worker")
     jar = args.jar.resolve(strict=True)
     sys.path.insert(0, str(Path.cwd()))
     password = secrets.token_hex(16)
@@ -168,9 +183,21 @@ def main():
         thread.start()
         wait_for(lambda: server.started)
         try:
-            for engine in (IMAGES if args.engine == "all" else [args.engine]):
-                print("Testing", IMAGES[engine], flush=True)
-                exercise(f"http://127.0.0.1:{sock.getsockname()[1]}", engine, password)
+            fault = nullcontext()
+            if args.mode == "no-job":
+                fault = patch.object(backend, "_WindowsProcessJob", side_effect=OSError("probe: no job"))
+            elif args.mode == "hard":
+                terminate = backend.terminate_run
+
+                def without_pipe(process, job):
+                    process.stdin.close()
+                    terminate(process, job)
+
+                fault = patch.object(backend, "terminate_run", without_pipe)
+            with fault:
+                for engine in (IMAGES if args.engine == "all" else [args.engine]):
+                    print("Testing", IMAGES[engine], args.mode, flush=True)
+                    exercise(f"http://127.0.0.1:{sock.getsockname()[1]}", engine, password, args.mode)
         finally:
             server.should_exit = True
             thread.join(10)

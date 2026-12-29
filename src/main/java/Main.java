@@ -539,7 +539,19 @@ public class Main implements Callable<Integer> {
         if ("1".equals(System.getenv("ISOVISTA_STOP_PIPE"))) {
             var stop = new Thread(() -> {
                 try {
-                    if (System.in.read() == 'X') System.exit(1); // run JDBC shutdown hooks
+                    int signal = System.in.read();
+                    if (signal == 'T') {
+                        // Without a Windows job, taskkill /T still needs the root PID after
+                        // JDBC cleanup. Hooks run concurrently. Bound the hold if the worker dies.
+                        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                            try {
+                                Thread.sleep(15000);
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }, "web-stop-tree"));
+                    }
+                    if (signal == 'X' || signal == 'T') System.exit(1);
                 } catch (IOException ignored) {
                     // A broken pipe is not a cancellation request.
                 }

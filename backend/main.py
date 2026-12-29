@@ -485,9 +485,9 @@ def terminate_run(process, job=None):
             pid = int(process.pid)
             # Give Java's JDBC shutdown hook a chance to drop its private table.
             # Without a job, keep the root alive for taskkill to identify descendants.
-            if job is not None and process.stdin is not None and process.poll() is None:
+            if process.stdin is not None and process.poll() is None:
                 try:
-                    process.stdin.write(b"X")
+                    process.stdin.write(b"X" if job is not None else b"T")
                     process.stdin.flush()
                     process.wait(timeout=3)
                 except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -549,6 +549,7 @@ def execute_run(run):
         print("start running", run.run_uid)
         environment = os.environ.copy()
         environment.setdefault("ISOVISTA_ROOT", str(Path.cwd()))
+        environment["ISOVISTA_TRACK_REGISTER"] = "1"
         if os.name == "nt":
             environment["ISOVISTA_STOP_PIPE"] = "1"
         process = subprocess.Popen(["java", "-jar", resolve_jar_path(), str(config_file.resolve())],
@@ -584,6 +585,16 @@ def execute_run(run):
             run.finalizing = True
             status = "Stopped" if run.stop_requested else "Failed"
             run.error = str(error)
+        # Pending DDL is evidence for manual inspection, never authorization to drop a table.
+        try:
+            pending = sorted(p.stem for p in work_dir.glob("dbtest.variables_*.pending")
+                             if re.fullmatch(r"dbtest\.variables_[0-9a-f]{32}", p.stem))
+        except OSError:
+            pending = []
+        if pending:
+            error = RuntimeError(f"{error}. JDBC cleanup unconfirmed. Check table(s) " + ", ".join(pending))
+            with run_lock:
+                run.error = str(error)
         print(f"Run {status.lower()}: {error}")
         for attempt in range(2):
             try:
