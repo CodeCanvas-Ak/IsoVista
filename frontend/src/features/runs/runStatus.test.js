@@ -36,3 +36,13 @@ test('matchingBugUid maps rejected checker results to archived counterexample li
     assert.equal(matchingBugUid({checker: 'PolySI', isolation: 'SNAPSHOT_ISOLATION', status: 'accept'}, bugs), null)
     assert.equal(matchingBugUid({checker: 'PolySI', isolation: 'SNAPSHOT_ISOLATION', status: 'reject'}, []), null)
 })
+
+test('rejected checks use Java bug numbers despite lexical order, gaps and conflicting attribution', () => {
+    const check = {checker: 'PolySI', isolation: 'SNAPSHOT_ISOLATION', status: 'reject'}
+    const bugs = [0, 1, 10, 2].map(number => ({...check, bug_uid: 'run_1:bug_' + number}))
+    assert.equal(matchingBugUid(check, bugs, 2), 'run_1:bug_2')
+    assert.equal(matchingBugUid(check, bugs, 10), 'run_1:bug_10')
+    assert.equal(matchingBugUid(check, bugs, 3), null)
+    assert.equal(matchingBugUid({...check, checker: 'Other'}, bugs, 1), null)
+    assert.equal(matchingBugUid(check, [{bug_uid: 'run_1:bug_0'}], 0), 'run_1:bug_0')
+})

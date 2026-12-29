@@ -72,6 +72,27 @@ test('archived runtime charts survive an unavailable checker profile', async ({p
   await expect(page.getByText('Run details could not be loaded.')).toHaveCount(0)
 })
 
+test('the third rejection opens bug_2 even when bug_10 sorts before it', async ({page}) => {
+  const check = {checker: 'PolySI', isolation, status: 'reject', counterexample_ref: 'conflict.dot'}
+  const uid = runUid + ':bug_2'
+  await stubArchive(page, {
+    [`/run/${runUid}`]: {
+      run_uid: runUid, status: 'Finished', bug_count: 11,
+      checker_results: [check, {...check, status: 'accept'}, ...Array(10).fill(check)],
+      bugs: [0, 1, 10, 2].map(n => ({checker: 'PolySI', isolation, bug_uid: runUid + ':bug_' + n})),
+    },
+    [`/runtime_info/${runUid}`]: null,
+    [`/runtime_stage/${runUid}`]: null,
+    [`/run_profile/${runUid}`]: null,
+    [`/view/${uid}`]: graphArchive(uid, {}),
+  })
+  await page.goto(`/#/run_view/${runUid}`)
+  const links = page.getByRole('button', {name: 'Inspect counterexample'})
+  await expect(links).toHaveCount(4)
+  await links.nth(2).click()
+  await expect(page).toHaveURL(url => decodeURIComponent(url.hash) === '#/bug_view/' + uid)
+})
+
 test('archived checker results and counterexample graph render in one session', async ({page}) => {
   const errors = await stubArchive(page, {
     [`/run/${runUid}`]: {
