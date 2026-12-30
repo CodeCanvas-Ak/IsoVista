@@ -304,10 +304,11 @@ def propose(results, target, pool=None, probe_retry=False):
         raise ValueError("No untried free-running plan covers a gap")
     template = Path(baseline["observations"][0]["archive"])
     manifest, config, _, _ = inspect(template, 2)
-    config.update(image=manifest["image_id"], cases=[])
+    config.update(image=manifest["image_id"], cases=[], input_sha256={})
     for index, pick in enumerate(picks, 1):
         path = (Path(pick["candidate"]) if pool is not None else
                 Path(pick["archive"]) / "plans" / pick["case"] / "plan.json")
+        config["input_sha256"][f"probe-{index}"] = {"plan": pick["plan"]}
         config["cases"].append(dict(id=f"probe-{index}", plan=path.as_posix(),
                                     expected="unknown", db_isolation=target))
     return config, dict(template=str(template), target=target, missing=baseline["missing"], picks=picks)
@@ -315,7 +316,10 @@ def propose(results, target, pool=None, probe_retry=False):
 
 def evaluate(results, target, output, pool=None, probe_retry=False):
     config, selection = propose(results, target, pool, probe_retry)
-    if yaml.safe_load((output / "experiment.yaml").read_text(encoding="utf-8")) != config:
+    actual = yaml.safe_load((output / "experiment.yaml").read_text(encoding="utf-8"))
+    if "input_sha256" not in actual:
+        config.pop("input_sha256", None)  # Legacy probes still get the per-plan check below.
+    if actual != config:
         raise ValueError("Different probe configuration")
     observations = report([output])[target]["observations"]
     observed = {row["case"]: row for row in observations}

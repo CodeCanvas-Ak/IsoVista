@@ -83,9 +83,11 @@ def counts(config, points):
             "serial_check_budget_ms": jobs * config["budget"]["timeout_ms"]}
 
 
-def generate(directory, point, image):
+def generate(directory, point, image, *, histories=1):
     directory.mkdir(parents=True)
     properties = "".join(f"workload.{key}={point[name]}\n" for name, key in PROPERTIES.items())
+    if histories != 1:
+        properties += f"workload.history={histories}\n"
     if point.get("sampling") == "split":
         properties += "workload.sampling=split\n"
     (directory / "workload.properties").write_text(properties, encoding="ascii")
@@ -95,7 +97,7 @@ def generate(directory, point, image):
                    check=True, timeout=120, stdout=subprocess.DEVNULL)
 
 
-def verify_generated(point, plan, record):
+def verify_generated(point, plan, record, *, index=1):
     doc = load(plan)
     params = dict(sessions=point["sessions"], transactions=point["txns_per_session"],
                   operations=point["ops_per_txn"], readRatio=point["read_ratio"], keys=point["key_space"],
@@ -108,8 +110,8 @@ def verify_generated(point, plan, record):
         raise ValueError(f"Generated plan mismatch for {plan.parent.parent.name}: "
                          f"expected {generator}, image returned {doc['generator']}")
     if (record["plan_sha256"] != sha256(plan) or record["seed"] != point["seed"]
-            or record["file"] != plan.name or record["history_index"] != 1
-            or doc["historyIndex"] != 1 or doc["instanceId"] != record["instance_id"]
+            or record["file"] != plan.name or record["history_index"] != index
+            or doc["historyIndex"] != index or doc["instanceId"] != record["instance_id"]
             or doc["version"] != 1 or doc["template"] != "rw-register/v1" or doc["waits"] != []
             or doc["parameters"] != params):
         raise ValueError(f"Generated plan mismatch for {plan.parent.parent.name}")

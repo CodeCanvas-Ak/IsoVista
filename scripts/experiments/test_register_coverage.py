@@ -102,6 +102,7 @@ class CoverageTest(unittest.TestCase):
         config, selection = propose(results, "rc")
         self.assertEqual(["c"], [pick["plan"] for pick in selection["picks"]])
         self.assertEqual("unknown", config["cases"][0]["expected"])
+        self.assertEqual({"probe-1": {"plan": "c"}}, config["input_sha256"])
         self.assertEqual("fixed", config["image"])
         results["rc"] = summarize([row("a"), row("c")])
         with self.assertRaisesRegex(ValueError, "No untried"):

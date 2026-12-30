@@ -250,6 +250,30 @@ The example generates 32 general register plans with seed 43. The selector check
 
 Predictions assume commits. A read following a local write can see that write. Initial reads, same-session reads and stable rereads otherwise require no competing writer for that key. A write resets the reread sequence. Shared writes are candidates for multi-session write coverage. The selector makes no predictions for cross-session reads, changed rereads, retries or final aborts. Evaluation counts all actual gains, including unpredicted ones. Add the probe to the next baseline. When no plan covers another gap, preparation stops without creating an experiment.
 
+### Run an adaptive coverage campaign
+
+Use one complete version 2 archive that already contains the target isolation. The example below allows at most five additional PostgreSQL captures. Run the first command with the disposable instance and environment variables described above. It uses the baseline image ID, connection reference, checker list, limits and repeat count. Each round runs one plan, so five rounds with three checkers and three repeats can start up to 45 checker jobs. The round limit does not change transaction retry limits.
+
+```sh
+python scripts/experiments/coverage_campaign.py result/si-captured --target TRANSACTION_READ_COMMITTED --rounds 5 --probe-retry --output result/campaign
+python scripts/experiments/coverage_campaign.py result/si-captured --target TRANSACTION_READ_COMMITTED --rounds 5 --probe-retry --verify result/campaign
+```
+
+Each decision uses the baseline and all verified observations so far at the target isolation. The first applicable rule wins.
+
+| Missing behaviour | Next capture |
+| --- | --- |
+| Initial read, own write read, or isolation-specific reread | Use the checked repeat-read schedule. RC can expose a changed reread and a cross-session read. RR and SERIALIZABLE expect a stable reread. |
+| Multiple writing sessions under RC | Run the serial-update control. |
+| Same-session reads, stable rereads or multiple writing sessions | Generate 32 plans with two sessions, two transactions each, four operations per transaction and four keys. Select an untried plan with the largest predicted gain. |
+| Retry with `--probe-retry` enabled | Generate 32 plans with two sessions, one transaction each, eight operations and two keys. Look for opposite first-write orders. A retry is counted only if recorded. |
+
+Both generated workloads use uniform keys, a read ratio of 0.5 and the legacy Java register generator. The seed is `--seed` (default 43) plus the one-based round number minus one, including control rounds. Every batch is checked against the requested parameters and manifest. Ties follow manifest order. Free-running plans have unknown verdicts. The controller never tries to force a terminal abort. Coverage measures observed behaviours, not database correctness.
+
+Read `coverage.json` for the initial and final counts, remaining gaps and stop reason. `round_limit` means the capture budget was used. `no_candidate` means this batch had no eligible plan. `no_supported_gap` means the enabled strategies have no further target. `complete` means all nine behaviours were observed. Each round retains selection.json, the experiment archive, observed.json and any generated pool. A missed prediction stays open. An unexpected gain counts.
+
+The verification command recomputes decisions and results offline. Keep the same paths, baseline, controls, options and generated pools. It does not start Docker or connect to PostgreSQL. A failed round stops the campaign and preserves evidence. Do not rerun into the same directory. Use the [interrupted capture procedure](#recover-an-interrupted-capture) on the affected round's experiment directory where applicable.
+
 ## Locate changed reads
 
 Compare repeated **database executions** in one version 2 archive. Use a sweep with at least two executions per plan. For comparisons across archives, the [reproduction report](run-history-reduction.md#compare-marked-cycles) includes the same `read_changes` entries.
