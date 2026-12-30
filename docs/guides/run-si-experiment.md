@@ -250,6 +250,39 @@ The example generates 32 general register plans with seed 43. The selector check
 
 Predictions assume commits. A read following a local write can see that write. Initial reads, same-session reads and stable rereads otherwise require no competing writer for that key. A write resets the reread sequence. Shared writes are candidates for multi-session write coverage. The selector makes no predictions for cross-session reads, changed rereads, retries or final aborts. Evaluation counts all actual gains, including unpredicted ones. Add the probe to the next baseline. When no plan covers another gap, preparation stops without creating an experiment.
 
+### Synthesize register plans and compare schedules
+
+Use an image built with the `directed/v1` loader. Generation needs only Python and the experiment dependencies. For collection, start the disposable PostgreSQL instance and export the four `ISOVISTA_PG_TEST_` variables described above. Run from the repository root and choose new output directories.
+
+```sh
+python scripts/experiments/directed.py lost_update --paired --image isovista:local --output result/lost-input
+python scripts/experiments/run.py result/lost-input/experiment.yaml --output result/lost
+python scripts/experiments/read_changes.py result/lost --directed-pair
+```
+
+Both cases use identical plan bytes. The serial control starts the second session's operations after the first session's last commit. The directed case makes both transactions read zero before either writes and orders the two commits. The comparison checks the plan hash, both schedules, isolation, database and driver versions, and every checker run. It reports changed read slots from serial to directed, with trace lines, writer versions and commit intervals.
+
+For write skew, compare against serializability with PostgreSQL running at repeatable read.
+
+```sh
+python scripts/experiments/directed.py write_skew --target TRANSACTION_REPEATABLE_READ --checkers PolySER SMT_SER --paired --image isovista:local --output result/skew-input
+python scripts/experiments/run.py result/skew-input/experiment.yaml --output result/skew
+python scripts/experiments/read_changes.py result/skew --directed-pair
+```
+
+| Goal | Construction and restrictions |
+| --- | --- |
+| `initial_read`, `stable_reread` | Read the initial value twice before the other session writes. |
+| `own_write_read`, `other_session_read`, `multi_session_write` | Write and read back a version. The peer reads that committed version and writes the next version. |
+| `same_session_read` | Extend the handoff with a second transaction reading its session's prior write twice. |
+| `changed_reread` | Place a peer commit between two reads. Requires READ COMMITTED. SI and serializability expect rejection. |
+| `lost_update` | Both transactions read the initial version and then overwrite the same key. Requires READ COMMITTED. SI and serializability expect rejection. |
+| `write_skew` | Each transaction reads the other key before either writes its own. Use READ COMMITTED or REPEATABLE READ. SI expects acceptance, serializability expects rejection. |
+
+Pass multiple goals before the flags to combine them. Independent patterns use separate keys. Shared operations may cover additional behaviours. A changed reread or lost update takes precedence over write skew for the expected verdict. The serial control always expects acceptance. `--paired` requires at least one of these three anomaly goals. A checker rejection under a stronger specification does not establish a PostgreSQL defect.
+
+The generated experiment fixes input hashes and defaults to three runs each of PolySI, SMT_SI and Viper, 240 seconds per run, 2 GiB and one CPU. Archive verification regenerates the plan and gates from the recipe and checks committed operations, wait signals, read values and history projection. A rollback invalidates a scheduled run. Neither retry nor final abort is a synthesis goal.
+
 ### Run an adaptive coverage campaign
 
 Use one complete version 2 archive that already contains the target isolation. The example below allows at most five additional PostgreSQL captures. Run the first command with the disposable instance and environment variables described above. It uses the baseline image ID, connection reference, checker list, limits and repeat count. Each round runs one plan, so five rounds with three checkers and three repeats can start up to 45 checker jobs. The round limit does not change transaction retry limits.
@@ -258,6 +291,8 @@ Use one complete version 2 archive that already contains the target isolation. T
 python scripts/experiments/coverage_campaign.py result/si-captured --target TRANSACTION_READ_COMMITTED --rounds 5 --probe-retry --output result/campaign
 python scripts/experiments/coverage_campaign.py result/si-captured --target TRANSACTION_READ_COMMITTED --rounds 5 --probe-retry --verify result/campaign
 ```
+
+With a baseline collected using a `directed/v1` capable image, add `--directed` to both commands to synthesize the remaining supported read and write goals in one capture before sampling. Outside READ COMMITTED the controller leaves changed rereads open. Each directed round saves the plan and schedule in its synthesis directory and requires all requested behaviours to be observed. Retry exploration still requires `--probe-retry` and a free-running plan. Existing campaigns retain their previous behaviour without the flag.
 
 Each decision uses the baseline and all verified observations so far at the target isolation. The first applicable rule wins.
 

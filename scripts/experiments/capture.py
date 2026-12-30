@@ -8,6 +8,7 @@ import subprocess
 import uuid
 from collections import defaultdict, deque
 
+import directed
 from analyze import load, sha256, verify_evidence, verify_inputs
 from protocol import CAPABILITIES
 
@@ -86,8 +87,21 @@ def validate(config, root):
         for key in ("plan", "schedule"):
             if key in case and (not isinstance(case[key], str) or not (root / case[key]).is_file()):
                 raise ValueError(f"Missing {key} for {case['id']}")
-        if "schedule" in case:
-            kind = witness_kind(load(root / case["plan"])["sessions"], load(root / case["schedule"]))
+        try:
+            plan = load(root / case["plan"])
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid JSON in register plans: {case['id']}") from error
+        if not isinstance(plan, dict):
+            raise ValueError(f"Invalid register plan: {case['id']}")
+        if plan.get("generator") == directed.GENERATOR:
+            if "schedule" not in case:
+                raise ValueError("Directed plan requires its schedule")
+            goals, _, serial = directed.decode(plan, load(root / case["schedule"]))
+            expected = directed.expected(goals, case["db_isolation"], spec)
+            if serial:
+                expected = "accept"
+        elif "schedule" in case:
+            kind = witness_kind(plan["sessions"], load(root / case["schedule"]))
             expected = controlled_expectation(kind, case["db_isolation"], spec)
         else:
             expected = "unknown"
@@ -310,11 +324,18 @@ def validate_attempts(sessions, events, summary):
         raise ValueError("Unexpected session in capture")
 
 
+def verify_control(events, history, isolation, document, schedule):
+    if document.get("generator") == directed.GENERATOR:
+        return directed.verify_trace(document, schedule, events, isolation)
+    return controlled_reads(events, history, isolation, document["sessions"], schedule)
+
+
 def inspect_capture(source, plan, evidence):
     summary = load(evidence / "capture.json")
     isolation = source["db_isolation"]
     history = evidence / "history.txt"
-    sessions = load(plan / "plan.json")["sessions"]
+    document = load(plan / "plan.json")
+    sessions = document["sessions"]
     events = [json.loads(line) for line in (evidence / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
     actual = {e["session_id"]: e["jdbc_isolation"] for e in events if e["record_type"] == "session"}
     if ((evidence / "incomplete").exists() or summary["status"] != "complete"
@@ -331,12 +352,13 @@ def inspect_capture(source, plan, evidence):
     validate_projection(sessions, events, summary["outcomes"], history)
     result = {"sha256": summary["history_sha256"], "transactions": summary["committed"],
               "database_version": summary["database_version"], "driver_version": summary["driver_version"]}
+    if document.get("generator") == directed.GENERATOR and "schedule" not in source:
+        raise ValueError("Directed capture requires a schedule")
     if "schedule" in source:
         if (not summary["schedule_complete"] or summary["schedule_sha256"] != sha256(plan / "schedule.json")
                 or summary["schedule_sha256"] != sha256(evidence / "schedule.json")):
             raise ValueError("Schedule not confirmed")
-        result["reads"] = controlled_reads(events, history, isolation, sessions=sessions,
-                                           schedule=load(plan / "schedule.json"))
+        result["reads"] = verify_control(events, history, isolation, document, load(plan / "schedule.json"))
     return result
 
 

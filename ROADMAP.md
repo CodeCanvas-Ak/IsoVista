@@ -9,7 +9,7 @@
 - **生成或重载**　`GeneralGenerator` 生成寄存器计划，显式计划还支持 SmallBank 和七种谓词。采集器执行事务，记录实际返回值和尝试轨迹，再把已提交历史交给检查器。
 - **导入**　快照原始文件，加载 text、Elle 或谓词历史，跳过数据库。`CheckerRunner` 统一记录判定、反例和耗时。
 - **Web**　Vue → FastAPI 队列 → 每次运行的独立目录 → Java CLI → 归档索引。Web 导入只开放 text 和 Elle。
-- **批量实验**　Python 解析 YAML，导入 text 或在 PostgreSQL 采集，冻结历史，逐项在独立容器和 JVM 中检查，离线重建报告。 [寄存器覆盖工具](docs/guides/run-si-experiment.md#register-behaviour-coverage)按隔离级别汇总失败尝试的 SQLSTATE。可用 `--candidates` 从 Java 计划池补缺，附加 `--probe-retry` 时尝试反向写入顺序。[自适应实验](docs/guides/run-si-experiment.md#run-an-adaptive-coverage-campaign)按实际缺口选择受控调度或生成新计划，逐轮采集、检查和更新覆盖，支持离线复核。只有重新采集观察到的行为才算覆盖。
+- **批量实验**　Python 解析 YAML，导入 text 或在 PostgreSQL 采集，冻结历史，逐项在独立容器和 JVM 中检查，离线重建报告。 [寄存器覆盖工具](docs/guides/run-si-experiment.md#register-behaviour-coverage)按隔离级别汇总失败尝试的 SQLSTATE。可用 `--candidates` 从 Java 计划池补缺，附加 `--probe-retry` 时尝试反向写入顺序。[自适应实验](docs/guides/run-si-experiment.md#run-an-adaptive-coverage-campaign)按实际缺口选择受控调度或生成新计划，逐轮采集、检查和更新覆盖，支持离线复核。[定向合成](docs/guides/run-si-experiment.md#synthesize-register-plans-and-compare-schedules)支持组合七种读写目标及丢失更新、写偏斜。自适应实验加 `--directed` 可一次合成多个缺口，`read_changes.py --directed-pair` 比较同一计划两种调度的读值。只有重新采集观察到的行为才算覆盖。
 
 ### 1.2 按任务定位
 

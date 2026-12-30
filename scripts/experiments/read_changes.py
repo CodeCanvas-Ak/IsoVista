@@ -1,7 +1,7 @@
 """Explain changed register reads using only final committed JDBC attempts."""
 import argparse
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -121,11 +121,45 @@ def compare_cases(root, cases):
     return pairs
 
 
+def directed_pair(root):
+    """Contrast a synthesized schedule with its session-serial control only."""
+    from directed import decode, expected
+    from protocol import CAPABILITIES
+    from verify_delivery import inspect
+
+    _, config, cases, checks = inspect(root, 2)
+    if set(cases) != {"directed", "serial"}:
+        raise ValueError("Expected a directed and serial pair")
+    trial, base = cases["directed"], cases["serial"]
+    for field in ("plan_sha256", "db_isolation", "database_version", "driver_version"):
+        if trial[field] != base[field]:
+            raise ValueError(f"Different {field} in directed pair")
+    spec = CAPABILITIES[config["checkers"][0]]["resolved_isolation"]
+    verdicts = {}
+    for name, case in cases.items():
+        folder = root / "plans" / name
+        plan = json.loads((folder / "plan.json").read_bytes())
+        gates = json.loads((folder / "schedule.json").read_bytes())
+        goals, _, serial = decode(plan, gates)
+        verdict = expected(goals, case["db_isolation"], spec)
+        if serial != (name == "serial") or case["expected"] != ("accept" if serial else verdict):
+            raise ValueError(f"Unexpected directed control or expectation: {name}")
+        verdicts[name] = Counter(result[1] for key, result in checks.items() if key[0] == name)
+    changes = differences(load_trace(root, "serial"), load_trace(root, "directed"))
+    if not changes:
+        raise ValueError("No changed read in directed pair")
+    return dict(plan=trial["plan_sha256"], goals=goals, isolation=trial["db_isolation"], specification=spec,
+                database=trial["database_version"], driver=trial["driver_version"],
+                baseline="serial", trial="directed", verdicts=verdicts, read_changes=changes)
+
+
 if __name__ == "__main__":
     from verify_delivery import inspect
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    root = parser.parse_args().archive
-    cases = inspect(root, 2)[2]
-    print(json.dumps(compare_cases(root, cases), indent=2))
+    parser.add_argument("--directed-pair", action="store_true")
+    args = parser.parse_args()
+    root = args.archive
+    result = directed_pair(root) if args.directed_pair else compare_cases(root, inspect(root, 2)[2])
+    print(json.dumps(result, indent=2))

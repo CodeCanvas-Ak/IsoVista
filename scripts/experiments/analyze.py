@@ -119,12 +119,17 @@ def verify_evidence(archive, case):
         raise ValueError(f"Capture summary mismatch: {name}")
     if case["expected"] != "unknown":
         # Each controlled witness defines its own read slots, possibly across sessions.
-        from capture import controlled_reads
+        from capture import controlled_reads, inspect_capture
+        from directed import GENERATOR
         plan = archive / "plans" / name
         observed = archive / "captures" / name
-        events = [json.loads(line) for line in (observed / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
-        reads = controlled_reads(events, observed / "history.txt", case["db_isolation"],
-                                 load(plan / "plan.json")["sessions"], load(plan / "schedule.json"))
+        document = load(plan / "plan.json")
+        if document.get("generator") == GENERATOR:
+            reads = inspect_capture(dict(case, schedule="schedule.json"), plan, observed)["reads"]
+        else:
+            events = [json.loads(line) for line in (observed / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
+            reads = controlled_reads(events, observed / "history.txt", case["db_isolation"],
+                                     document["sessions"], load(plan / "schedule.json"))
         if reads != case.get("reads"):
             raise ValueError(f"Capture read mismatch: {name}")
 

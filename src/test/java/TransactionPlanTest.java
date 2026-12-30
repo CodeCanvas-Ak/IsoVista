@@ -38,6 +38,28 @@ class TransactionPlanTest {
     }
 
     @Test
+    void directedIdentityBindsOperationsAndRecipe() throws Exception {
+        var bytes = Files.readAllBytes(Path.of("examples/plans/directed.json"));
+        var plan = TransactionPlan.parse(bytes);
+        assertArrayEquals(bytes, plan.bytes());
+        assertEquals(127, plan.historyIndex());
+        var json = new ObjectMapper();
+        for (String field : List.of("key", "historyIndex", "generator")) {
+            var doc = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(bytes);
+            if (field.equals("key")) {
+                var op = doc.at("/sessions/0/transactions/0/operations/0");
+                ((com.fasterxml.jackson.databind.node.ObjectNode) op).put("key", 1);
+            } else if (field.equals("generator")) {
+                doc.put(field, "general/v1");
+            } else {
+                doc.put(field, 126);
+            }
+            var changed = (json.writeValueAsString(doc) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            assertThrows(IOException.class, () -> TransactionPlan.parse(changed));
+        }
+    }
+
+    @Test
     void splitSamplingSeparatesEarlyDrawsWithoutChangingLegacyPlans() throws Exception {
         var props = config();
         new PlanSpec(2, 1, 2, .5, 1, "uniform", 43).applyTo(props);

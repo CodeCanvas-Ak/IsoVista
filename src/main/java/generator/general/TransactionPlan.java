@@ -145,10 +145,21 @@ public final class TransactionPlan implements ExecutionPlan.Registers {
 
     private void validate() throws IOException {
         require(data != null && data.version == 1 && data.parameters != null
-                && data.parameters.template().equals(data.template)
-                && data.parameters.generator().equals(data.generator), "unsupported version");
+                && data.parameters.template().equals(data.template), "unsupported version");
         var spec = data.parameters;
-        require(spec != null && data.historyIndex > 0 && spec.instanceId(data.historyIndex).equals(data.instanceId)
+        require(data.historyIndex > 0, "invalid history index");
+        String expectedId;
+        if ("directed/v1".equals(data.generator)) {
+            // Synthesized steps are not samples from the general generator.
+            require(PlanSpec.TEMPLATE.equals(data.template) && spec.getSampling() == null
+                    && "uniform".equals(spec.getDistribution()), "invalid directed parameters");
+            expectedId = HistoryFingerprint.sha256(JSON.writeValueAsBytes(new Object[]{
+                    data.generator, spec, data.historyIndex, data.sessions}));
+        } else {
+            require(spec.generator().equals(data.generator), "unsupported version");
+            expectedId = spec.instanceId(data.historyIndex);
+        }
+        require(expectedId.equals(data.instanceId)
                 && data.planSeed == PlanSpec.seedOf(data.instanceId)
                 && spec.distributionParameters().equals(data.distributionParameters), "invalid plan identity");
         require(data.waits != null && data.waits.isEmpty(), "synchronization requires a supporting executor");

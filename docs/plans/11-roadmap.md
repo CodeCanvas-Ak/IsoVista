@@ -78,4 +78,4 @@ KV 依赖 M2 和 M5，SQL 另需 M6。
 
 按[验证入口](../../ROADMAP.md#22-环境与常用命令)选择相关检查。交付时用干净环境分别验证从归档重建、从计划重新采集。前者核对相同输入和判定，后者核对计划与记录完整性。新增的实测范围和未验证依赖写入[验证记录](../validation.md)，使用与限制同步到代码地图。
 
-已支持[反例候选分组和重采比较](../guides/run-history-reduction.md#compare-marked-cycles)，以及[寄存器行为覆盖和读值定位](../guides/run-si-experiment.md#register-behaviour-coverage)。现阶段仅比较可解析的标记环，未自动判定根因等价。已可[从 Java 生成的候选池按缺口选计划并回验](../guides/run-si-experiment.md#select-new-plans-for-coverage-gaps)。[自适应采集](../guides/run-si-experiment.md#run-an-adaptive-coverage-campaign)按实测缺口选择受控调度或切换 Java 生成参数，支持有上限的多轮回验。跨会话交错、重试与中止仍需实测。任意操作序列的定向合成和最终中止触发策略尚未实现。在线检查、白盒加速和数据集发布另行评估。
+已支持[反例候选分组和重采比较](../guides/run-history-reduction.md#compare-marked-cycles)，以及[寄存器行为覆盖和读值定位](../guides/run-si-experiment.md#register-behaviour-coverage)。现阶段仅比较可解析的标记环，未自动判定根因等价。已可[从 Java 生成的候选池按缺口选计划并回验](../guides/run-si-experiment.md#select-new-plans-for-coverage-gaps)。[自适应采集](../guides/run-si-experiment.md#run-an-adaptive-coverage-campaign)按实测缺口选择受控调度或切换 Java 生成参数，支持有上限的多轮回验。跨会话交错、重试与中止仍需实测。[定向合成与串行对照](../guides/run-si-experiment.md#synthesize-register-plans-and-compare-schedules)支持两会话寄存器目标组合、自适应补缺和成对读值定位。任意会话数、通用约束求解和最终中止触发策略尚未实现。在线检查、白盒加速和数据集发布另行评估。

@@ -5,20 +5,28 @@ from pathlib import Path
 
 import yaml
 
+import directed
 from analyze import load, sha256
 from capture import ISOLATIONS
+from protocol import CAPABILITIES
 from register_coverage import FEATURES, generated_candidates, report, select, summarize
 from run import ROOT, positive, run, write_json
 from sweep import generate, normalize, verify_generated
 from verify_delivery import inspect
 
-RC = "TRANSACTION_READ_COMMITTED"
+RC = directed.RC
 BATCH = 32
 
 
-def strategy(missing, target, retry):
+def strategy(missing, target, retry, synthesize=False):
     """Prefer a controlled observation when the target supports it."""
     gaps = set(missing)
+    if synthesize:
+        goals = gaps.intersection(directed.BEHAVIOURS)
+        if target != RC:
+            goals.discard("changed_reread")
+        if goals:
+            return "directed", sorted(goals)
     reread = {"initial_read", "own_write_read"}
     reread.update(("changed_reread", "other_session_read") if target == RC else ("stable_reread",))
     if gaps & reread:
@@ -35,6 +43,10 @@ def strategy(missing, target, retry):
 
 
 def choose(directory, mode, adds, missing, seen, image, seed, audit):
+    if mode == "directed":
+        files = directed.materialize(directory / "synthesis", adds, seed, audit)
+        return dict(plan=files["plan_sha256"], candidate=files["plan"], adds=adds,
+                    schedule=files["schedule"], schedule_sha256=files["schedule_sha256"])
     if mode in ("repeat-read", "serial-update"):
         plan_name = "shared-update" if mode == "serial-update" else mode
         plan = Path("examples/plans") / (plan_name + ".json")
@@ -63,7 +75,12 @@ def experiment(template, image, target, mode, pick):
     case = dict(id=mode, db_isolation=target, plan=pick["candidate"], expected="unknown")
     pins = {"plan": pick["plan"]}
     if "schedule" in pick:
-        case.update(schedule=pick["schedule"], expected=ISOLATIONS[target][2] if mode == "repeat-read" else "accept")
+        if mode == "directed":
+            spec = CAPABILITIES[template["checkers"][0]]["resolved_isolation"]
+            verdict = directed.expected(pick["adds"], target, spec)
+        else:
+            verdict = ISOLATIONS[target][2] if mode == "repeat-read" else "accept"
+        case.update(schedule=pick["schedule"], expected=verdict)
         pins["schedule"] = pick["schedule_sha256"]
     return dict(template, image=image, cases=[case], input_sha256={mode: pins})
 
@@ -76,7 +93,7 @@ def record(path, value, audit):
         write_json(path, value)
 
 
-def campaign(baseline, target, output, rounds, seed=43, retry=False, *, audit=False):
+def campaign(baseline, target, output, rounds, seed=43, retry=False, *, audit=False, synthesize=False):
     if not positive(rounds) or type(seed) is not int or not -2**63 <= seed <= seed + rounds - 1 < 2**63:
         raise ValueError("Expected positive rounds and signed 64-bit seeds")
     baseline, output = baseline.resolve(), output.resolve()
@@ -94,13 +111,15 @@ def campaign(baseline, target, output, rounds, seed=43, retry=False, *, audit=Fa
     traces = {row["trace"] for group in groups.values() for row in group["observations"]}
     settings = dict(baseline=str(baseline), manifest_sha256=sha256(baseline / "manifest.json"),
                     target=target, rounds=rounds, seed=seed, retry=retry)
+    if synthesize:
+        settings["directed"] = True
     record(output / "campaign.json", settings, audit)
     steps = []
     stop = "round_limit"
     directories = set()
     for number in range(1, rounds + 1):
         missing = summarize(rows)["missing"]
-        mode, adds = strategy(missing, target, retry)
+        mode, adds = strategy(missing, target, retry, synthesize)
         if not mode:
             stop = "no_supported_gap" if missing else "complete"
             break
@@ -131,6 +150,8 @@ def campaign(baseline, target, output, rounds, seed=43, retry=False, *, audit=Fa
         traces.add(row["trace"])
         rows.append(row)
         gained = sorted(key for key in missing if row["events"][key])
+        if mode == "directed" and set(adds) - set(gained):
+            raise ValueError(f"Unconfirmed directed goals in round {number}")
         step = dict(round=number, mode=mode, gained=gained, missed=sorted(set(pick["adds"]) - set(gained)),
                     trace=row["trace"], plan=row["plan"], history=row["history"], verdicts=row["verdicts"],
                     events=row["events"], database=row["database"], driver=row["driver"])
@@ -154,12 +175,13 @@ def main():
     parser.add_argument("--rounds", required=True, type=int, help="maximum new database captures")
     parser.add_argument("--seed", type=int, default=43)
     parser.add_argument("--probe-retry", action="store_true")
+    parser.add_argument("--directed", action="store_true", help="synthesize deterministic goals in one round")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--output", type=Path)
     action.add_argument("--verify", type=Path, help="recompute selections and gains without Docker or JDBC")
     args = parser.parse_args()
     result = campaign(args.baseline, args.target, args.output or args.verify, args.rounds,
-                      args.seed, args.probe_retry, audit=bool(args.verify))
+                      args.seed, args.probe_retry, audit=bool(args.verify), synthesize=args.directed)
     print(json.dumps(result, indent=2))
 
 

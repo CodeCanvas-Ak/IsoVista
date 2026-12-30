@@ -76,10 +76,10 @@ def load_config(path, *, frozen=False):
         if (not isinstance(case["history"], str) or not (ROOT / case["history"]).is_file()
                 or case["expected"] not in ("accept", "reject", "unknown")):
             raise ValueError(f"Missing history or invalid verdict for {name}")
+    verify_inputs(config, ROOT, frozen=False)
     if version == 2:
         import capture
         capture.validate(config, ROOT)
-    verify_inputs(config, ROOT, frozen=False)
     return config
 
 

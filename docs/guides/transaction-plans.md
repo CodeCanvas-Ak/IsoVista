@@ -47,9 +47,15 @@ workload.distribution=[uniform,zipf,hotspot]
 
 This produces six files. Reordering the three points changes file names, while each matching point and history index retains its identity and bytes. The other supported axes are `session`, `transaction`, `operation`, `key`, `readproportion` and `seed`. Omitting the signed 64-bit seed chooses one for the whole batch and records it. Session, transaction, operation and key counts must be positive. The number of operations per plan and the number of plans must each fit a signed 32-bit integer. Allow enough memory for one plan, its serialization and its working history.
 
+## Directed register plans
+
+[Directed synthesis](run-si-experiment.md#synthesize-register-plans-and-compare-schedules) writes `rw-register/v1` with generator `directed/v1`. The operation lists are constructed directly. No random stream is sampled. The signed seed rotates the key labels. The read ratio gives the actual fraction of reads. The history index is a nonempty bit mask in the order of `GOALS` in [directed.py](../../scripts/experiments/directed.py).
+
+The instance ID hashes the compact UTF-8 JSON array of generator name, canonical parameters, history index and sessions, without a trailing newline. The plan seed is the signed first 64 bits. Java verifies this identity and the register format. The Python experiment runner additionally reconstructs the goal recipe and requires the corresponding schedule. Keep the schedule with the plan. A serial control changes only the separate schedule and its expected verdict. See the [plan](../../examples/plans/directed.json) and [schedule](../../examples/plans/directed.schedule.json) for all seven deterministic coverage goals.
+
 ## Version 1 format
 
 - Each file is compact UTF-8 JSON with one final LF. Field order and number spelling follow the checked-in fixture. Keep the original bytes. Unknown versions, reordered IDs, invalid writes, extra fields and noncanonical encodings fail before connection.
-- The identity hashes the versioned template and generator, seed, normalized parameters, distribution settings and history index. [PlanSpec](../../src/main/java/generator/general/PlanSpec.java) defines the exact encoding. The first 64 bits of the SHA-256 digest seed per-session WELL19937c streams for read selection and key sampling. Zipf uses exponent 1.5. Hotspot selects the first `floor((keys - 1) * 0.2) + 1` keys with probability 0.8. A one-key workload always selects that key.
+- For the general generator, the identity hashes the versioned template and generator, seed, normalized parameters, distribution settings and history index. [PlanSpec](../../src/main/java/generator/general/PlanSpec.java) defines the exact encoding. The first 64 bits of the SHA-256 digest seed per-session WELL19937c streams for read selection and key sampling. Zipf uses exponent 1.5. Hotspot selects the first `floor((keys - 1) * 0.2) + 1` keys with probability 0.8. A one-key workload always selects that key.
 - Sessions and globally unique transaction IDs start at 1. Array order gives operation order within a transaction. Business writes count up from 1 per key in session, transaction and operation order. Zero belongs to the initial state.
 - The reserved `waits` array must be empty. For controlled interleavings use a [separate schedule](capture-registers.md) when executing the plan.
