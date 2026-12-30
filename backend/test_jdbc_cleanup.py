@@ -1,7 +1,10 @@
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 import tempfile
 import unittest
 
@@ -21,8 +24,16 @@ class CleanupInspectionTest(unittest.TestCase):
         self.archive.mkdir(parents=True)
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, jdbc_cleanup.__file__, "--root", str(self.root), *args],
-                              text=True, capture_output=True, timeout=10)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = jdbc_cleanup.main(["--root", str(self.root), *args])
+        return SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+    def test_cli_subprocess_entry_point_once(self):
+        result = subprocess.run([sys.executable, jdbc_cleanup.__file__, "--root", str(self.root)],
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({"candidates": [], "issues": []}, json.loads(result.stdout))
 
     def test_orphan_is_not_a_deletion_instruction_or_proof_of_presence(self):
         marker = self.workspace / (self.table + ".pending")

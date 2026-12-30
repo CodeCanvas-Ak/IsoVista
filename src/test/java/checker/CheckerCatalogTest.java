@@ -19,6 +19,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CheckerCatalogTest {
     @Test
+    void explicitImplementationListMatchesClasspathScan() {
+        var scanned = CheckerCatalog.index(new org.reflections.Reflections("checker").getSubTypesOf(Checker.class));
+        assertEquals(scanned, CheckerCatalog.implementations());
+        assertEquals(CheckerCatalog.IMPLEMENTATION_TYPES.size(), scanned.size(),
+                "explicit IMPLEMENTATION_TYPES must list each concrete checker class once");
+    }
+
+    @Test
     void legacyKeysLabelsAndImplementationsStayAligned() throws Exception {
         String[][] expected = {
                 {"READ_COMMITTED", "C4", "READ_COMMITTED", "RC"},

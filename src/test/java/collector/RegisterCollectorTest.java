@@ -12,6 +12,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.UUID;
@@ -44,6 +45,21 @@ class RegisterCollectorTest {
         }
         assertEquals(collector.postgresql.PostgreSQLCollector.class, collectors.get("postgres-save"));
         assertEquals(collector.postgresql_reproduce.PostgreSQLCollector.class, collectors.get("postgres"));
+    }
+
+    @Test
+    void explicitCollectorRegistryMatchesClasspathScan() {
+        Map<String, Class<?>> scanned = new HashMap<>();
+        for (var type : new Reflections("collector").getSubTypesOf(Collector.class)) {
+            if (Modifier.isAbstract(type.getModifiers())) continue;
+            try {
+                String name = (String) type.getDeclaredField("NAME").get(null);
+                assertNull(scanned.putIfAbsent(name.toLowerCase(Locale.ROOT), type));
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        }
+        assertEquals(scanned, CollectorRegistry.byName());
     }
 
     @Test

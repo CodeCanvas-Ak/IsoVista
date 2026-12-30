@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from check_docs import (ROADMAP_MAX_BYTES, check_cli_line, check_examples, check_links,
                         check_properties, check_scope, checker_choices, markdown,
@@ -143,6 +144,20 @@ class DocumentationTest(unittest.TestCase):
     def test_shell_line_joining_preserves_start_line(self):
         lines = [(3, "python a.py \\"), (4, "  --flag value"), (6, "# comment"), (7, "echo ok")]
         self.assertEqual([(3, "python a.py    --flag value"), (7, "echo ok")], list(shell_lines(lines)))
+
+    def test_python_flags_pool_computed_once_per_directory(self):
+        import check_docs
+        check_docs.python_flags.cache_clear()
+        self.addCleanup(check_docs.python_flags.cache_clear)
+        real_python_flags = check_docs.python_flags
+        calls = []
+        with mock.patch.object(check_docs, "python_flags",
+                               side_effect=lambda d: (calls.append(d), real_python_flags(d))[1]):
+            pools = {}
+            for _ in range(5):
+                self.assertEqual([], list(check_docs.check_cli_line(
+                    "guide.md", 1, "python scripts/check_docs.py --base main", pools, set(), set())))
+        self.assertEqual(["scripts"], calls)
 
     def test_headings_strip_closing_hashes_and_deduplicate_slugs(self):
         anchors, _, _ = markdown("## Run plan ##\n## Run plan\n")

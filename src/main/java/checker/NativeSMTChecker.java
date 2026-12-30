@@ -9,6 +9,8 @@ import history.loader.ElleHistoryLoader;
 import history.serializer.ElleTextHistorySerializer;
 import history.serializer.TextHistorySerializer;
 import lombok.SneakyThrows;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.io.FileUtils;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +18,7 @@ import java.util.Map;
 import java.util.Properties;
 
 /** Per-run input, profile and internal consistency checks shared by both native adapters. */
+@Slf4j
 public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarType, ValType> {
     private Map<String, Long> profile = Map.of();
 
@@ -34,6 +37,10 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
     }
 
     protected abstract boolean solve(String path, String historyType, String profilePath);
+
+    protected void loadSolverLibrary() {
+        System.loadLibrary("monosat");
+    }
 
     protected abstract String explain(History<VarType, ValType> input, boolean elle);
 
@@ -67,21 +74,18 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
             if (satisfyINT != null || (!elle && violatesRegisterIsolation(this.history))) {
                 return false;
             }
-            System.loadLibrary("monosat");
+            loadSolverLibrary();
             boolean accepted = solve(input.toString(), historyType, perf.toString());
             if (Files.isRegularFile(perf)) {
                 try {
                     profile = new ObjectMapper().readValue(perf.toFile(), new TypeReference<Map<String, Long>>() {});
                 } catch (java.io.IOException e) {
-                    System.err.println("Invalid SMT profile: " + e.getMessage());
+                    log.warn("Invalid SMT profile {}: {}", perf, e.getMessage());
                 }
             }
             return accepted && (elle || confirmRegisterAcceptance(this.history));
         } finally {
-            Files.deleteIfExists(input);
-            Files.deleteIfExists(Path.of(input.toString() + "_ww"));
-            Files.deleteIfExists(perf);
-            Files.deleteIfExists(directory);
+            FileUtils.deleteQuietly(directory.toFile());
         }
     }
 

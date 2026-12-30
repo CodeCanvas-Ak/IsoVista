@@ -6,6 +6,69 @@
 
 2026-12-30 合并测试分层提交 `652dad8` 后的门禁实测：Linux `isovista-test-env:local`（JDK 11，离线 `isovista-m2` 卷）默认 fast 层 194 项、`-Pslow-tests` 非原生 207 项、`-Pnative-tests` 原生 50 项全部通过且 0 跳过（207 与 50 按 `native` 标签互斥，合计覆盖全部 257 项 JUnit）；严格回归 `total=109 ok=109 skipped=0 mismatch=0 error=0`，`CheckJdbcDrivers` 通过。Windows 后端 unittest 52 项通过、1 项跳过（`ISOVISTA_REAL_CHAIN_IT` 门控的真实链路测试，由 Docker CI 在镜像内开启执行）；实验 unittest 172 项通过；前端单测 13 项、构建、Chromium 浏览器 6 项通过。
 
+2026-12-31 日常开发链路与工程治理实测：统一入口 `scripts/dev.py` 提供 `l0`/`l1`/`l2`/`l3`/`reg`/`build`/`diag`（基于 `ec0d391` 改造）。L0 中位 2.202s；L1 单类 Java 定向 7.33s、跨栈定向 18.17s、47 文件全脏工作区无参 L1 外层 26.23s（预算 <60s）；L2 最终候选树外层 88.80s 全过。JUnit 默认 fast 207 项、`-Pslow-tests` 非原生 220 项（均 0 跳过）、`-Pnative-tests` 原生 50 项（与非原生互斥，非原生加原生合计 270 项、0 跳过）；Python `test_dev` 14 项、`test_check_docs` 14 项、后端 55 项通过 1 项门控跳过、实验 172 项通过；前端单测 16 项、生产构建与 Chromium 6 项通过；`check_docs.py` 22 份文档 675 个链接 0 错误。最终提交树本地 L3 全过：镜像内严格回归 `total=109 ok=109 skipped=0 mismatch=0 error=0`、`ISOVISTA_REAL_CHAIN_IT=1` 真实链路验收通过、Docker 运行镜像 Chromium 冒烟 5 项通过。详细对照与适用边界见下节。
+
+## 日常开发门禁与工程优化
+
+以下为本轮在 Windows 宿主（i5-1340P，15.65 GiB）与本地 Docker Linux 容器（JDK 11，`isovista-test-env:local`）上的实测记录。宿主默认 `java` 为 JDK 25，与 `lombok 1.18.26` 不兼容，因此 Java/Maven 均在 JDK 11 Linux 容器执行；前端浏览器测试在宿主 Chromium 执行。基线 `ec0d391` 与本改动的对比均记录测试发现数、跳过数与失败数，不以减少测试数量换取时间。
+
+### L0–L3 分层命令实测
+
+| 层级 / 场景 | 命令或入口 | 墙钟（实测） | 结果与边界 |
+| --- | --- | --- | --- |
+| 文档检查单跑 | `python scripts/check_docs.py` | 基线中位 26.495s → 改后中位 **1.643s**（**16.13x**） | 基线 3 次 26.495/26.702/26.157s（664 链接）；改后 5 次 1.615/1.643/1.650/1.682/1.628s（675 链接），0 错误 |
+| L0 静态门禁 | `python scripts/dev.py l0` | 中位 **2.202s**（范围 2.158–2.227s） | 5 次全 `rc=0`；进程内文档链接检查 + Java 包目录一致 + Python AST + `git diff --check HEAD`，不启动 Maven/JVM |
+| L1 单类 Java 定向 | `python scripts/dev.py l1 --tests TransactionPlanTest` | 外层 **7.331s**（Maven 内 4.21s） | Surefire XML `tests=18 failures=0 errors=0 skipped=0`；零主源码改动热态 `Nothing to compile` |
+| L1 后端定向 | `python scripts/dev.py l1 --files backend/main.py` | 外层 **7.412s** | 后端 unittest 55 项通过、1 项 `ISOVISTA_REAL_CHAIN_IT` 门控跳过 |
+| L1 前端定向 | `python scripts/dev.py l1 --files frontend/src/utils/errorMessage.js` | 外层 **13.631s** | 单测 + Vite dev server 浏览器测试（6 项通过），不写 `frontend/dist` |
+| L1 跨栈混合 | `python scripts/dev.py l1 --files src/test/java/util/TransactionPlanTest.java,backend/main.py,frontend/src/utils/errorMessage.js,ROADMAP.md` | 外层 **18.166s**（并行关键路径 17.69s） | Java 9.56s、Python 12.08s、Frontend 17.69s 三流并行；三流串行总和 39.33s，并行省 54.9%，全过 |
+| L1 实验脚本定向 | `python scripts/dev.py l1 --files scripts/experiments/workloads.py` | 外层 **6.931s** | 只触发 experiments 套件（172 项通过，0 跳过）；需 `ISOVISTA_PYTHON` 指向具备 PyYAML/matplotlib 的解释器 |
+| L1 多类 Java 定向（改主源码后） | `python scripts/dev.py l1 --tests`（7 个受影响测试类） | 外层 **19.829s** | 25 项测试 0 失败 0 跳过；Maven compiler 3.13.0 在主源码变更时仍整模块重编 main，不宣称单文件增量 |
+| L1 全脏工作区自动路由（无参） | `python scripts/dev.py l1`（47 个变更文件） | 外层 **26.23s**（内层关键路径 25.39s） | Java 默认 fast 207 项、Python 14+14+文档+后端 55 项、前端单测 16 项与 dev 浏览器 6 项全部通过，远低于 60s 预算 |
+| 前端日常浏览器验证 | `npm run test:browser:dev` | 两次 **12.892s / 13.139s**（6 项通过） | 对比传统 `npm run build`（20.360s）+ `npm run test:browser`（9.817s）合计 30.177s，**快 2.34x（省 57.3%）**；若直接拿旧 `dist/` 跑 preview（9.76s）虽略快但测的是陈旧产物。生产构建+preview 保留在 L2/CI |
+| L2 合并前全量门禁 | `python scripts/dev.py l2`（本机指定 `--container isovista-dev-audit`） | 首轮 **86.401s**；最终候选树复跑外层 **88.798s**（均 `rc=0`） | Java 流 88.46s（`-Pslow-tests package` 220 项 0 跳过 43.66s、`CheckJdbcDrivers` 0.77s、`-Pnative-tests test` 50 项 0 跳过 41.41s）；Python 流 34.92s（14+14 项、后端 55 项/1 跳过、实验 172 项）；前端流 42.58s（复用 `node_modules` 未跑 `npm ci`，单测 16 项、构建 28.06s 并行态、生产预览 Chromium 6 项 13.49s）。三流串行总和 165.96s，并行省约 46.7% |
+| L3 真实环境验收（冷层缓存） | `python scripts/dev.py l3`（首轮） | 内层 **347.91s**（外层 348.20s，`rc=0`） | `docker build` **241.30s**（BuildKit 本地层缓存冷启动，含 MonoSAT `cmake` 132s 与 pip 下载）+ 镜像内 strict 109/109 **71.00s** + 镜像内真实链路 IT **2.67s** + Docker Web Chromium **32.94s（5 项通过）**；该轮镜像快照早于审查收尾的小清理 |
+| L3 真实环境验收（最终树、热层缓存） | `python scripts/dev.py l3`（全部审查修复后复跑） | 内层 **122.94s**（外层 **123.27s**，`rc=0`） | 热层缓存 `docker build` 实测 **18.81s**（仅 `build_jar` 层重跑 `mvn -B -Dmaven.test.skip=true package` 16.0s，其余 MonoSAT/apt/pip/npm 全 `CACHED`）→ 较冷层缓存 **快 12.8x（省 222.5s / 92.2%）**。镜像内 strict 109/109 **69.49s**（69.494s）、真实链路 IT **2.66s**（日志内 `Ran 1 test ... OK`）、Docker Web Chromium **31.98s（`5 passed (28.4s)`）** |
+
+### 局部热点与严格回归性能证据
+
+- **“百倍”与“删一半”的诚实口径**：本轮没有删除全库一半代码（全库改动为数十个文件的局部增删，净增主要来自新建的 `scripts/dev.py`、单测、显式注册表与诊断模块），也不存在全链路快 100 倍。实测到的百倍级收益来自消除**局部重复解析热点**：[check_docs.py](../scripts/check_docs.py) 原先用 `pools.setdefault(directory, python_flags(directory))` 导致每次遇到 Python 代码块都立即求值重算整个目录 AST flag 池；改为 `dict.get` 懒计算加 `lru_cache` 后，cProfile 子树中 `python_flags` 由 **151 次 / cumtime 71.188s** 降为 **4 次 / 0.6343s（112.2x）**，`ast.parse` 调用由 **12,040 次降至 97 次（减少 124.1x）**；端到端文档检查中位快 **16.13x**。删除的是重复运行时扫描与重复固定开销，而不是功能或断言。
+- **运行时反射扫描与依赖瘦身**：`Main` 扫描 `collector`、`CheckerCatalog` 扫描 `checker` 改为显式类列表（[CollectorRegistry.java](../src/main/java/collector/CollectorRegistry.java)、[CheckerCatalog.java](../src/main/java/checker/CheckerCatalog.java)），`reflections` 降为 test scope（测试中用扫描结果与显式列表做一致性断言，保证不漂移），生产 shaded JAR 不再打入 `reflections`/`javassist`，也不再在启动/子 JVM 初始化时做 classpath 反射扫描。
+- **包目录错位导致每次全量重编测试**：`ElleTest.java` 声明 `package checker.elle;` 却放在 `src/test/java/` 根目录，导致 Maven Compiler 每次判定源码变化并重编全部 43 个测试文件。移至 `src/test/java/checker/elle/ElleTest.java` 后全仓主/测试包目录错位为 0。基线零改动热态 `mvn test` 20.341s（重编测试）、定向 `TransactionPlanTest` 14.996s；改后容器内零改动 `mvn -B test-compile` 1.693s（`Nothing to compile`），定向单测热态 `mvn -B test -Dtest=TransactionPlanTest` 实测 4.070s / 4.719s（`Nothing to compile`）。
+- **打包边界 `-DskipTests` vs `-Dmaven.test.skip=true`**：前者只跳过执行测试但仍编译全部测试类，后者连测试编译一起跳过。独立微基准（touch 测试文件后打包）分别为 **11.279s** 与 **6.312s（-44.0%，省 4.97s）**；基线审计另测得 11.658s 与 6.818s（-41.5%），两组方向一致。已应用到 `Dockerfile` 与 `dev.py build`，测试编译和执行仍保留在 L1/L2/CI。
+- **严格回归 6 轮对称交替 A/B（`regression.RegressionSuite --strict`，`jobs=4`，`PYTHONHASHSEED=1`）**：基线 jar 与新代码 shaded jar 在 JDK 11 容器按 `A,B,B,A,A,B` 交替，6 轮全部 `total=109 ok=109 skipped=0 mismatch=0 error=0`。
+
+| 轮次 | 版本 | 墙钟（s） | 非求解耗时合计（s） | 纯求解 `verify_ms` 合计（s） |
+| --- | --- | --- | --- | --- |
+| 1 | base | 85.785 | 169.07 | 79.213 |
+| 2 | new | 68.821 | 116.66 | 75.638 |
+| 3 | new | 70.083 | 118.54 | 77.091 |
+| 4 | base | 84.444 | 171.09 | 76.172 |
+| 5 | base | 85.646 | 167.28 | 78.110 |
+| 6 | new | 72.400 | 124.94 | 79.384 |
+| **中位** | base → new | **85.646 → 70.083s（-15.56s，-18.2%）** | **169.07 → 118.54s（-29.9%）** | **78.11 → 77.09s（-1.3%，噪声内）** |
+
+均值墙钟基线 85.292s、新代码 70.435s（-17.4%）。收益全部来自消除 109 次子 JVM 固定开销（预写 case JSON 快照替代每子 JVM 解析 YAML、`logback-child.xml` 避免滚动日志初始化、父进程按选中 `requires` 并集预探测环境并编码下发、`interleaveByGroup` 按 checker 族交错避免字母序把 Viper 全堆队尾），纯求解耗时基本不变，证明未通过跳过求解或缩短超时换速度。另：Viper 的 Python `set` 顺序受随机 hash seed 影响会放大 `verify_ms` 波动，子 JVM 默认固定 `PYTHONHASHSEED=1`（尊重显式环境变量覆盖，镜像内 CI 早已显式传 1）。
+
+- **进程内存采样快路径**：基线每 100ms 起 `ps -p <pid> -o rss=` 子进程并派生监控逻辑分散在 `Elle`/`Viper` 两处，现统一为 [utils.java](../src/main/java/util/utils.java) Linux `/proc/<pid>/status` `VmRSS` 直读加安全 `ps` 回退（5s 超时强杀）与共享 `ProcessMemoryMonitor`。同机交替 A,B,B,A,A,B 微基准（每 JVM 40 预热 + 200 样本，三次中位的中位）基线 **1111.7µs**（1088.2/1111.7/1127.9µs）→ 新实现 **73.4µs**（72.7/73.4/73.9µs），**快 15.15x**；P95 由约 1.4ms 降至 0.16–0.21ms。
+- **`reg` 薄 classpath 直跑的真实收益边界**：`dev.py reg` 用 `test-compile` 加从 Surefire XML 提取 `java.class.path` 拼薄 classpath（缺 XML 才回退 `dependency:build-classpath`），跳过 shade 打包。实测 `reg --only scan-stable --strict`（2 例）两次外层 6.784s / 6.669s，对照 `mvn -B -DskipTests package`（5.84/5.98s）加 shaded jar 运行（1.11/1.04s）合计 6.952s / 7.018s——热态极小用例只快约 0.3s。其价值在于去掉固定 shade 打包环节并直接透传 `--only`/`--probe` 等参数，长求解用例仍由求解器耗时主导。
+
+### GitHub Actions 基线 step 耗时与本轮缓存配置（远端命中收益待二次运行实测）
+
+基线 commit `ec0d391` 的 GitHub Actions 元数据（`CI` run `52788488045`、`Docker Image CI` run `52788487875`，按各 step `started_at`/`completed_at` 差值）：
+
+| 工作流 / Job | 基线 Job 墙钟 | 主要慢 step（基线实测） | 本轮针对性优化 |
+| --- | --- | --- | --- |
+| `CI` / `frontend` | 76s（整条 `CI` 100s） | 安装 Chromium **32s**、`npm ci` 7s、构建 10s、生产预览测试 9s | `actions/cache`（固定 commit SHA）缓存 `~/.cache/ms-playwright`，命中时只跑 `npx playwright install --only-shell chromium` 不带 `--with-deps`；`npm ci --no-audit --no-fund` |
+| `CI` / `backend` | 61s | 边界与文档检查 **30s**（其中 `check_docs.py` 本身基线 26.5s） | `python_flags` 懒缓存使 `check_docs.py` 降到约 1.6s，预期该 step 大头被消除（远端实测以 Actions 为准） |
+| `CI` / `java` | 49s | `mvn -B -Pslow-tests package` 等 Java 回归与打包 **39s** | 保留全量非原生 220 项与 JDBC 驱动检查，不通过减测试换时间；`ElleTest` 包路径修正后不再因错位重编 |
+| `CI` / `java-native` | 85s | 原生 JUnit **59s**、原生依赖安装 16s | 保留原生 50 项全跑，属于合并前必要门禁 |
+| `Docker Image CI` / `build-image` | 266s | `Build Docker image` **253s**（每次从零编译 MonoSAT、apt、pip、Maven、npm） | 根 `Dockerfile` 改 `-Dmaven.test.skip=true package`、npm 加 BuildKit 缓存挂载与 `--no-audit --no-fund`；`docker-image.yml` 启用 `setup-buildx-action` + `cache-from: type=gha`、`cache-to: type=gha,mode=max,ignore-error=true`（`mode=max` 保留中间 `runtime_dependencies` 阶段缓存） |
+| `Docker Image CI` / `web-smoke` | 279s | 安装 `npm ci` 与 Chromium **217s**、Chromium 冒烟 50s | 同加 Playwright 浏览器缓存与 `npm ci --no-audit --no-fund`；基线中该 job 比 `build-image` 还慢，缓存命中后可显著移出关键路径 |
+| `Docker Image CI` / `fixed-regression` | 103s | 镜像内 strict 回归 **97s** | 保留镜像内 `regression.RegressionSuite --strict` 全量 109 例判定不削减 |
+
+**未验证边界**：远端 GHA 的 `type=gha` 与 Playwright 缓存此前未配置，本轮推送 `main` 后的首轮远端构建属于冷写缓存，`build-image` 首轮不会体现 GHA 层缓存命中收益；远端缓存命中后的 step 与 Job 耗时未在二次远端运行实测（**未验证**），不以本地 BuildKit 热缓存 18.81s 外推为 GitHub 远端实测值。
+
 <a id="checkers"></a>
 ## 检查器与性能
 

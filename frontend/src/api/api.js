@@ -85,3 +85,7 @@ export function get_runtime_stage(run_id) {
 export function get_current_runtime_stage(run) {
     return request.get("/current_runtime_stage", {params: {run}})
 }
+
+export function download_diagnostics(run) {
+    return request.get("/diagnostics/bundle", {params: {run}, responseType: 'blob'})
+}

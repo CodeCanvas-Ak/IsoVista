@@ -3,6 +3,7 @@ import {DEFAULT_CHECKER_OPTIONS, compatibilityWarning, normalizeCheckerOptions, 
 import {computed, reactive, ref, onMounted, watch} from "vue"
 import type {UploadProps, UploadUserFile} from "element-plus"
 import {ElMessage, ElMessageBox} from "element-plus"
+import {extractErrorMessage} from "@/utils/errorMessage.js"
 import {get_checkers, get_packaged_histories, run} from "@/api/api"
 import {InfoFilled, ArrowDown} from "@element-plus/icons-vue"
 import {useRouter} from "vue-router";
@@ -163,7 +164,7 @@ async function handleSubmit() {
     };
     await run(payload);
   } catch (error) {
-    ElMessage.error(error.response?.data?.detail || 'The run could not be queued.');
+    ElMessage.error(extractErrorMessage(error, 'The run could not be queued.'));
     return;
   } finally {
     submitting.value = false;

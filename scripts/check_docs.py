@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import functools
 import json
 import posixpath
 import re
@@ -236,6 +237,7 @@ def shell_lines(lines):
         yield start, buffer
 
 
+@functools.lru_cache(maxsize=None)
 def python_flags(directory):
     flags = {"--help", "--version"}
     path = Path(directory)
@@ -277,7 +279,9 @@ def check_cli_line(doc, n, line, pools, main_opts, regression_opts):
                 script = script[2:]
             directory = posixpath.dirname(script)
             if Path(directory).is_dir():
-                pool = pools.setdefault(directory, python_flags(directory))
+                pool = pools.get(directory)
+                if pool is None:
+                    pool = pools[directory] = python_flags(directory)
                 for flag in cli_flags_in_args(m.group(3), pool):
                     yield f"{doc}:{n}: unknown option {flag} for {script}"
         jar = re.search(r"(?:^|\s)-jar\s+\S*DBTest-1\.0-SNAPSHOT-shaded\.jar\s*(.*)$", segment)

@@ -8,6 +8,7 @@ import java.util.Locale;
 
 public class HistorySerializerFactory {
     public static HistorySerializer getHistorySerializer(String type) {
+        if (type == null) throw new IllegalArgumentException("Unsupported history type: null");
         switch (type.toLowerCase(Locale.ROOT)) {
             case "text":
                 return new TextHistorySerializer();

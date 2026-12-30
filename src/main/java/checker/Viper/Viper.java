@@ -13,10 +13,10 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
 import org.yaml.snakeyaml.Yaml;
+import util.ProcessMemoryMonitor;
 import util.Profiler;
 import util.RuntimeInfoRecorder;
 import util.RuntimePaths;
-import util.utils;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -126,10 +126,10 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
         Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
                 .redirectOutput(outputFile.toFile()).start();
 
-        Thread monitor = memoryMonitor(process);
+        var samples = Profiler.getInstance().memorySampler();
+        var monitor = ProcessMemoryMonitor.start(process, samples::accept, "viper-memory-monitor");
         RuntimeInfoRecorder.addPid(process.pid());
         try {
-            monitor.start();
             int exitCode = process.waitFor();
             String lastLine = logOutput(outputFile);
             if (exitCode != 0) {
@@ -139,7 +139,7 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
             Thread.currentThread().interrupt();
             throw e;
         } finally {
-            monitor.interrupt();
+            monitor.close();
             try {
                 if (process.isAlive()) {
                     process.destroyForcibly().onExit().join();
@@ -148,24 +148,6 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
                 RuntimeInfoRecorder.removePid(process.pid());
             }
         }
-    }
-
-    private static Thread memoryMonitor(Process process) {
-        var samples = Profiler.getInstance().memorySampler();
-        Thread monitor = new Thread(() -> {
-            try {
-                while (process.isAlive()) {
-                    samples.accept(utils.getProcessMemoryUsage(process.pid()) * 1024);
-                    Thread.sleep(100);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (Exception e) {
-                log.debug("Viper memory sampling unavailable", e);
-            }
-        }, "viper-memory-monitor");
-        monitor.setDaemon(true);
-        return monitor;
     }
 
     private static String logOutput(Path outputFile) throws IOException {

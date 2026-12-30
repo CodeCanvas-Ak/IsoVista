@@ -20,7 +20,9 @@ public final class CheckExecutor {
         Path caseDirectory = Paths.get(args[0]);
         int checkIndex = Integer.parseInt(args[1]);
         boolean probe = args.length > 2 && "--probe".equals(args[2]);
-        RegressionCase regressionCase = RegressionSuite.loadCase(caseDirectory.resolve("case.yaml"));
+        RegressionCase regressionCase = args.length > 3
+                ? RegressionSuite.loadCaseJson(Paths.get(args[3]))
+                : RegressionSuite.loadCase(caseDirectory.resolve("case.yaml"));
         RegressionCheck check = regressionCase.getChecks().get(checkIndex);
         CaseResult result = RegressionSuite.executeCheck(caseDirectory, regressionCase, check, probe);
         System.out.println(RESULT_PREFIX + new ObjectMapper().writeValueAsString(result));

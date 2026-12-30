@@ -1116,5 +1116,102 @@ child.wait()
                              record.bugs)
 
 
+class DiagnosticsAndErrorCodeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.main = importlib.import_module("backend.main")
+
+    async def _request(self, method, path, query=""):
+        messages = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            messages.append(message)
+
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                 "method": method, "scheme": "http", "path": path, "raw_path": path.encode(),
+                 "query_string": query.encode(), "headers": [],
+                 "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 8000)}
+        await self.main.app(scope, receive, send)
+        start = next(m for m in messages if m["type"] == "http.response.start")
+        body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
+        return start["status"], dict(start.get("headers", [])), body
+
+    def test_http_errors_keep_detail_and_add_code(self):
+        status, _, body = asyncio.run(self._request("GET", "/download_run/definitely-missing"))
+        payload = json.loads(body)
+        self.assertEqual(404, status)
+        self.assertEqual("Run not found", payload["detail"])
+        self.assertEqual("RUN_NOT_FOUND", payload["code"])
+        self.assertEqual("UPLOAD_TOO_LARGE", self.main.error_code_for(413, "Upload exceeds size limit"))
+        self.assertEqual("BAD_REQUEST", self.main.error_code_for(400, "bad"))
+        self.assertEqual("RUN_CONFLICT", self.main.error_code_for(409, "busy"))
+        self.assertEqual("NO_ACTIVE_RUN", self.main.error_code_for(409, "No active run"))
+        self.assertEqual("INTERNAL_ERROR", self.main.error_code_for(500, "boom"))
+
+    def test_diagnostic_bundle_redacts_secrets_and_checks_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            uid = "run_" + "a" * 32
+            run_dir = root / uid
+            run_dir.mkdir()
+            (run_dir / "config.properties").write_text(
+                "db.type=H2\ndb.password=never-print\ndb.url=jdbc:postgresql://localhost/db?password=also-secret\ntoken=topsecret\n",
+                encoding="utf-8")
+            (run_dir / "metadata.json").write_text(json.dumps({
+                "run_id": uid, "status": "Failed", "timestamp": 1,
+                "db_type": "H2", "db_isolation": "SNAPSHOT_ISOLATION", "checker_isolation": "['SNAPSHOT_ISOLATION']",
+                "history_count": 1, "bug_count": 1, "password": "json-pw-secret",
+                "passwordPolicy": "keep-me",
+                "error": "connect jdbc:postgresql://u:urlpw@localhost/db?token=jwt-secret failed",
+                "checker_results": [{"checker": "PolySI", "status": "timeout"}]}), encoding="utf-8")
+            (run_dir / "output.log").write_text("noise line\n" + "x" * 50 + "\nfinal marker line\n", encoding="utf-8")
+            store = self.main.RunStore(str(root))
+            store.scan()
+            with mock.patch.object(self.main, "run_store", store), \
+                    mock.patch.object(self.main, "active_runs", {}), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(root))):
+                status, headers, body = asyncio.run(self._request("GET", "/diagnostics/bundle", f"run={uid}"))
+                self.assertEqual(200, status)
+                self.assertIn(b"zip", headers.get(b"content-type", b"").lower())
+                self.assertNotIn(b"never-print", body)
+                self.assertNotIn(b"also-secret", body)
+                self.assertNotIn(b"topsecret", body)
+                self.assertNotIn(b"json-pw-secret", body)
+                self.assertNotIn(b"jwt-secret", body)
+                self.assertNotIn(b"urlpw", body)
+                with zipfile.ZipFile(io.BytesIO(body)) as contents:
+                    names = set(contents.namelist())
+                    self.assertTrue({"diagnostic.json", "config.properties", "metadata.json", "output.log"} <= names)
+                    cfg = contents.read("config.properties").decode()
+                    self.assertIn("db.type=H2", cfg)
+                    self.assertNotIn("never-print", cfg)
+                    self.assertNotIn("also-secret", cfg)
+                    self.assertNotIn("topsecret", cfg)
+                    self.assertIn("final marker line", contents.read("output.log").decode())
+                    meta = json.loads(contents.read("metadata.json"))
+                    self.assertEqual("<redacted>", meta["password"])
+                    self.assertEqual("keep-me", meta["passwordPolicy"])
+                    self.assertNotIn("urlpw", meta["error"])
+                    summary = json.loads(contents.read("diagnostic.json"))
+                    self.assertNotIn("urlpw", str(summary))
+                    self.assertEqual(uid, summary["scope_run"])
+                    self.assertEqual(uid, summary["run"]["run_uid"])
+
+                missing_status, _, missing_body = asyncio.run(
+                    self._request("GET", "/diagnostics/bundle", "run=run_" + "f" * 32))
+                self.assertEqual(404, missing_status)
+                missing_payload = json.loads(missing_body)
+                self.assertEqual("RUN_NOT_FOUND", missing_payload["code"])
+                self.assertEqual("Run not found", missing_payload["detail"])
+
+                env_status, _, env_body = asyncio.run(self._request("GET", "/diagnostics/bundle"))
+                self.assertEqual(200, env_status)
+                with zipfile.ZipFile(io.BytesIO(env_body)) as contents:
+                    self.assertIsNone(json.loads(contents.read("diagnostic.json"))["scope_run"])
+
+
 if __name__ == "__main__":
     unittest.main()

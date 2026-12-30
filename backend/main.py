@@ -1,5 +1,6 @@
 import glob
 import json
+import logging
 import os
 import queue
 import re
@@ -7,9 +8,12 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import platform
+import sys
 import threading
 import time
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
@@ -22,6 +26,7 @@ from fastapi import File, UploadFile
 from starlette.background import BackgroundTask
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
@@ -44,7 +49,22 @@ else:
     )
 
 
+try:
+    from backend.diagnostics import (
+        error_code_for, redact_config_text, redact_json_text, redact_json_value, redact_log_text, tail_file,
+        sanitize_database_url, without_database_password,
+    )
+except ImportError:
+    from diagnostics import (
+        error_code_for, redact_config_text, redact_json_text, redact_json_value, redact_log_text, tail_file,
+        sanitize_database_url, without_database_password,
+    )
+
 app = FastAPI()
+logger = logging.getLogger("isovista.backend")
+logger.addHandler(logging.NullHandler())
+LOG_TAIL_BYTES = 1024 * 1024
+MAX_META_BYTES = 2 * 1024 * 1024
 origins = [o.strip() for o in os.getenv("ISOVISTA_WEB_ORIGINS", "").split(",") if o.strip()]
 MAX_UPLOAD_BYTES = int(os.getenv("ISOVISTA_MAX_UPLOAD_BYTES", 64 * 1024 * 1024))
 if MAX_UPLOAD_BYTES <= 0:
@@ -188,29 +208,6 @@ def run_task(params: Any = Body(None)):
     return {"run_uid": run.run_uid}
 
 
-URL_CREDENTIAL_PARAMETER_RE = re.compile(
-    r"([?;&](?:password|pwd|pass|token|access_token|secret)=)([^&#;]*)",
-    re.IGNORECASE,
-)
-URL_USER_INFO_PASSWORD_RE = re.compile(r"(//[^/\s:@]+:)[^@/\s]+@", re.IGNORECASE)
-
-
-def sanitize_database_url(database_url):
-    sanitized = URL_CREDENTIAL_PARAMETER_RE.sub(r"\1<redacted>", database_url)
-    return URL_USER_INFO_PASSWORD_RE.sub(r"\1<redacted>@", sanitized)
-
-
-def without_database_password(config):
-    archived_lines = []
-    for line in config.splitlines(keepends=True):
-        content = line.rstrip("\r\n")
-        line_ending = line[len(content):]
-        if content.startswith("db.password="):
-            continue
-        if content.startswith("db.url="):
-            content = "db.url=" + sanitize_database_url(content[len("db.url="):])
-        archived_lines.append(content + line_ending)
-    return ''.join(archived_lines)
 
 
 def java_output_path(result_dir, work_dir):
@@ -270,14 +267,14 @@ def record_failed_run(run, error, status="Failed"):
             if isinstance(loaded, dict):
                 manifest = loaded
         except (ValueError, OSError) as manifest_error:
-            print(f"Failed to read interrupted manifest: {manifest_error}")
+            logger.warning("Failed to read interrupted manifest: %s", manifest_error)
     if manifest is None:
         manifest = {"schema_version": 1, "run_id": run.run_uid}
     manifest.update(status=status.lower(), error=str(error))
     try:
         write_json(manifest_path, manifest)
     except OSError as manifest_error:
-        print(f"Failed to write interrupted manifest: {manifest_error}")
+        logger.warning("Failed to write interrupted manifest: %s", manifest_error)
     config_file = run_dir / "config.properties"
     if not config_file.exists():
         config_file.write_text(without_database_password(run.config), encoding="utf-8")
@@ -548,7 +545,7 @@ def execute_run(run):
             run.status = "Running"
             run.started_at = time.time()
             run.started_order = next(run_order)
-        print("start running", run.run_uid)
+        logger.info("start running %s", run.run_uid)
         environment = os.environ.copy()
         environment.setdefault("ISOVISTA_ROOT", str(Path.cwd()))
         environment["ISOVISTA_TRACK_REGISTER"] = "1"
@@ -562,7 +559,7 @@ def execute_run(run):
             try:
                 job = _WindowsProcessJob(process.pid)
             except OSError as job_error:
-                print(f"Could not attach {run.run_uid} to a Windows Job Object: {job_error}")
+                logger.warning("Could not attach %s to a Windows Job Object: %s", run.run_uid, job_error)
         # Publish the process only once the configuration frame is complete.
         # Otherwise a concurrent Windows stop byte could corrupt the payload.
         try:
@@ -612,13 +609,13 @@ def execute_run(run):
             error = RuntimeError(f"{error}. {CLEANUP_WARNING}" + ", ".join(pending))
             with run_lock:
                 run.error = str(error)
-        print(f"Run {status.lower()}: {error}")
+        logger.warning("Run %s: %s", status.lower(), error)
         for attempt in range(2):
             try:
                 record_failed_run(run, error, status)
                 break
             except Exception as record_error:
-                print(f"Failed to archive {status.lower()} run: {record_error}")
+                logger.error("Failed to archive %s run: %s", status.lower(), record_error)
                 if attempt == 0:
                     time.sleep(0.1)
     finally:
@@ -629,14 +626,14 @@ def execute_run(run):
             try:
                 job_to_close.close()
             except Exception as job_close_error:
-                print(f"Failed to close run job object: {job_close_error}")
+                logger.warning("Failed to close run job object: %s", job_close_error)
         for attempt in range(2):
             shutil.rmtree(work_dir, ignore_errors=True)
             if not work_dir.exists():
                 break
             time.sleep(0.2)
         if work_dir.exists():
-            print(f"Warning: could not remove run workspace {work_dir}")
+            logger.warning("Could not remove run workspace %s", work_dir)
         with run_lock:
             run.process = None
             run.ended_at = time.time()
@@ -644,7 +641,7 @@ def execute_run(run):
         try:
             refresh_archives(run)
         except Exception as error:
-            print(f"Failed to refresh run results: {error}")
+            logger.warning("Failed to refresh run results: %s", error)
         finally:
             run.done_event.set()
 
@@ -655,7 +652,7 @@ def run_worker():
         try:
             execute_run(run)
         except Exception as error:
-            print(f"Unexpected worker error for {run.run_uid}: {error}")
+            logger.error("Unexpected worker error for %s: %s", run.run_uid, error)
         finally:
             run_queue.task_done()
 
@@ -676,9 +673,9 @@ async def stop_run(run: Optional[str] = None):
                 or target.finalizing
                 or target.status not in ("Pending", "Running")
                 or (target.process is not None and target.process.poll() is not None)):
-            return JSONResponse(status_code=409, content={"message": "No active run"})
+            return JSONResponse(status_code=409, content={"message": "No active run", "code": error_code_for(409, "No active run")})
         if target.process is None and run is None:
-            return JSONResponse(status_code=409, content={"message": "No active process"})
+            return JSONResponse(status_code=409, content={"message": "No active process", "code": error_code_for(409, "No active process")})
         target.stop_requested = True
         target.status = "Stopping"
         process = target.process
@@ -698,7 +695,7 @@ async def stop_run(run: Optional[str] = None):
         try:
             await run_in_threadpool(record_failed_run, target, error, "Stopped")
         except Exception as record_error:
-            print(f"Failed to archive stopped pending run: {record_error}")
+            logger.error("Failed to archive stopped pending run: %s", record_error)
         shutil.rmtree(target.work_dir, ignore_errors=True)
         with run_lock:
             target.error = error
@@ -847,6 +844,120 @@ async def view_bug(bug_id: str):
         "bug_uid": bug.bug_uid or str(bug_id),
     }
     return response
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    content = {"detail": exc.detail, "code": error_code_for(exc.status_code, exc.detail)}
+    return JSONResponse(status_code=exc.status_code, content=content, headers=getattr(exc, "headers", None))
+
+
+class DiagnosticBundle:
+    """Self-contained troubleshooting zip without password material; scope is one run or environment."""
+
+    def __init__(self, run_uid=None):
+        self.requested_run = run_uid or None
+        self.active = active_run(run_uid) if run_uid else None
+        self.archived = None if self.active is not None else (run_store.get(run_uid) if run_uid else None)
+        if run_uid and self.active is None and self.archived is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        self.run_uid = run_uid
+        self.summary = self._summary()
+
+    def _summary(self):
+        with run_lock:
+            live = [{"run_uid": item.run_uid, "status": item.status,
+                     "percentage": item.percentage, "error": item.error}
+                    for item in active_runs.values()]
+        summary = {
+            "schema_version": 1,
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "platform": platform.platform(),
+            "python": sys.version.split()[0],
+            "git_commit": os.environ.get("ISOVISTA_COMMIT") or None,
+            "scope_run": self.run_uid,
+            "counts": {"runs": run_store.run_count, "bugs": bug_store.bug_count, "histories": bug_store.hist_count},
+            "active_runs": live,
+        }
+        work_dir = None
+        if self.active is not None:
+            summary["run"] = {
+                "run_uid": self.active.run_uid,
+                "status": self.active.status,
+                "error": self.active.error,
+                "work_dir": os.path.basename(os.path.normpath(self.active.work_dir)),
+            }
+            if os.path.isdir(self.active.work_dir):
+                work_dir = self.active.work_dir
+        elif self.archived is not None:
+            metadata = {}
+            meta_path = Path(self.archived.dir_path) / "metadata.json"
+            if meta_path.is_file() and meta_path.stat().st_size <= MAX_META_BYTES:
+                try:
+                    loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        metadata = {k: loaded[k] for k in ("status", "error", "db_type", "db_isolation",
+                                                                       "checker_isolation", "checker_results") if k in loaded}
+                except (OSError, ValueError):
+                    pass
+            summary["run"] = {"run_uid": self.archived.run_uid, "status": self.archived.status,
+                              "error": self.archived.error, "metadata": metadata}
+        if work_dir:
+            try:
+                summary["jdbc_cleanup_candidates"] = pending_tables(work_dir)
+            except Exception as error:
+                logger.debug("Diagnostics skipped JDBC inspection: %s", error)
+                summary["jdbc_cleanup_candidates"] = []
+        return summary
+
+    def zip(self, zip_path):
+        if self.active is not None:
+            target_dir = Path(self.active.result_dir)
+        elif self.archived is not None:
+            target_dir = Path(self.archived.dir_path)
+        else:
+            target_dir = Path(run_store.directory)
+        config_source = None
+        if self.active is not None:
+            config_source = self.active.config
+        else:
+            config_file = target_dir / "config.properties"
+            if config_file.is_file():
+                config_source = tail_file(config_file, MAX_META_BYTES)
+            else:
+                fallback_cfg = Path("config.properties")
+                if fallback_cfg.is_file():
+                    config_source = tail_file(fallback_cfg, MAX_META_BYTES)
+        log_candidates = [target_dir / "output.log"]
+        if self.active is not None:
+            log_candidates.append(Path(self.active.work_dir) / current_path / "output.log")
+        else:
+            log_candidates.extend([target_dir / current_path / "output.log",
+                                   Path("output.log"), Path("current") / "output.log"])
+        log_text = None
+        for candidate in log_candidates:
+            log_text = tail_file(candidate)
+            if log_text is not None:
+                break
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("diagnostic.json", json.dumps(redact_json_value(self.summary), ensure_ascii=False, indent=2))
+            if config_source is not None:
+                archive.writestr("config.properties", redact_config_text(config_source))
+            for name in ("metadata.json", "run.json"):
+                path = target_dir / name
+                if path.is_file():
+                    text = tail_file(path, MAX_META_BYTES)
+                    if text is not None:
+                        archive.writestr(name, redact_json_text(text))
+            if log_text is not None:
+                archive.writestr("output.log", redact_log_text(log_text))
+
+
+@app.get("/diagnostics/bundle")
+async def get_diagnostic_bundle(run: Optional[str] = None):
+    bundle = await run_in_threadpool(DiagnosticBundle, run)
+    label = re.sub(r"[^A-Za-z0-9_.-]", "_", bundle.run_uid or "environment")
+    return zip_download_response(bundle, f"isovista-diagnostics-{label}.zip")
 
 
 def zip_download_response(item, filename):

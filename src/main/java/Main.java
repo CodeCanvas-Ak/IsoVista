@@ -4,6 +4,7 @@ import checker.IsolationLevel;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import collector.Collector;
+import collector.CollectorRegistry;
 import collector.Capture;
 import collector.DutyCollector;
 import config.Config;
@@ -20,7 +21,6 @@ import history.serializer.HistorySerializer;
 import lombok.SneakyThrows;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.tuple.Triple;
-import org.reflections.Reflections;
 import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -33,7 +33,6 @@ import java.io.DataInputStream;
 import java.io.InputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -43,8 +42,15 @@ import java.util.concurrent.Callable;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
-@Command(name = "DBTest", mixinStandardHelpOptions = true, version = "DBTest 0.1", description = "Test database isolation level.")
+@Command(name = "DBTest", mixinStandardHelpOptions = true, versionProvider = Main.VersionProvider.class, description = "Test database isolation level.")
 public class Main implements Callable<Integer> {
+
+    public static class VersionProvider implements CommandLine.IVersionProvider {
+        @Override
+        public String[] getVersion() {
+            return new String[]{"DBTest " + BuildInfo.version()};
+        }
+    }
 
     @Parameters(index = "0", arity = "0..1", description = "Config file (omit for --load-plan or --list-checkers)")
     private String configFile;
@@ -172,15 +178,7 @@ public class Main implements Callable<Integer> {
         var log = LoggerFactory.getLogger(Main.class);
         log.info("DBTest start");
         var startedAt = java.time.Instant.now();
-        var collectorReflections = new Reflections("collector");
-        Set<Class<? extends Collector>> collectorSubClasses = collectorReflections.getSubTypesOf(Collector.class);
-        Map<String, Class<? extends Collector>> collectors = new HashMap<>();
-        for (var collectorImplClass : collectorSubClasses) {
-            if (Modifier.isAbstract(collectorImplClass.getModifiers())) continue;
-            log.info("Find collector {}", collectorImplClass.getName());
-            var name = (String) collectorImplClass.getDeclaredField("NAME").get(null);
-            collectors.put(name.toLowerCase(Locale.ROOT), collectorImplClass);
-        }
+        Map<String, Class<? extends Collector>> collectors = CollectorRegistry.byName();
 
         var databaseType = config.getProperty(Config.DB_TYPE);
         if (databaseType == null) {

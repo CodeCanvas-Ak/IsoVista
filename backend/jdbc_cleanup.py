@@ -66,29 +66,31 @@ def inspect_root(root, run=None):
     return candidates, issues
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--run", help="restrict inspection to one Web run UID")
     parser.add_argument("--inventory", type=Path, help="one visible dbtest table name per line, without schema")
-    args = parser.parse_args()
-    if args.run is not None and not RUN.fullmatch(args.run):
-        parser.error("expected run_ followed by 32 lowercase hexadecimal digits")
-    candidates, issues = inspect_root(args.root, args.run)
-    visible = None
-    if args.inventory:
-        visible = {"dbtest." + line.strip() for line in args.inventory.read_text(encoding="utf-8-sig").splitlines()}
-    rows = []
-    for (uid, table), sources in sorted(candidates.items()):
-        state = "unchecked" if visible is None else "visible" if table in visible else "not_visible"
-        rows.append(dict(run_uid=uid, table=table, evidence=sources, inventory=state))
-    print(json.dumps(dict(candidates=rows, issues=issues), indent=2))
-    return 2 if issues else 1 if rows else 0
+    try:
+        args = parser.parse_args(argv)
+        if args.run is not None and not RUN.fullmatch(args.run):
+            parser.error("expected run_ followed by 32 lowercase hexadecimal digits")
+        candidates, issues = inspect_root(args.root, args.run)
+        visible = None
+        if args.inventory:
+            visible = {"dbtest." + line.strip() for line in args.inventory.read_text(encoding="utf-8-sig").splitlines()}
+        rows = []
+        for (uid, table), sources in sorted(candidates.items()):
+            state = "unchecked" if visible is None else "visible" if table in visible else "not_visible"
+            rows.append(dict(run_uid=uid, table=table, evidence=sources, inventory=state))
+        print(json.dumps(dict(candidates=rows, issues=issues), indent=2))
+        return 2 if issues else 1 if rows else 0
+    except SystemExit as error:
+        return int(error.code or 0)
+    except (OSError, UnicodeError) as error:
+        print(f"Cannot read inspection inputs: {type(error).__name__}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except (OSError, UnicodeError) as error:
-        print(f"Cannot read inspection inputs: {type(error).__name__}", file=sys.stderr)
-        sys.exit(2)
+    sys.exit(main())

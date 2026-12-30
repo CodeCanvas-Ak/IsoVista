@@ -3,6 +3,7 @@ import {onBeforeUnmount, onMounted, ref, watch} from "vue"
 import {ElMessage} from 'element-plus'
 import {download_run, get_current_log, get_run_list, stop_run} from "@/api/api.js";
 import {saveDownload} from '@/utils/download.js';
+import {extractErrorMessage} from '@/utils/errorMessage.js';
 import {runStatus} from './runStatus.js';
 import { useRouter } from 'vue-router'
 
@@ -48,7 +49,7 @@ async function handleStop(row) {
     await stop_run(row.uid)
     await get_runs()
   } catch (error) {
-    ElMessage.error(error.response?.data?.detail || 'Could not stop this run.')
+    ElMessage.error(extractErrorMessage(error, 'Could not stop this run.'))
   }
 }
 

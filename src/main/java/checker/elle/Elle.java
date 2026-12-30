@@ -9,10 +9,10 @@ import history.serializer.ElleHistorySerializer;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
+import util.ProcessMemoryMonitor;
 import util.Profiler;
 import util.RuntimeInfoRecorder;
 import util.RuntimePaths;
-import util.utils;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -23,7 +23,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -50,24 +49,8 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
 
         RuntimeInfoRecorder.addPid(process.pid());
 
-        AtomicBoolean done = new AtomicBoolean(false);
         var samples = Profiler.getInstance().memorySampler();
-        var t = new Thread(() -> {
-            log.info("Start a thread to update java memory usage");
-            while (!done.get()) {
-                long mem = utils.getProcessMemoryUsage(process.pid());
-                samples.accept(mem * 1024);
-                try {
-                    Thread.sleep(100);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-            log.info("Java memory monitor thread stopped");
-        });
-        t.setDaemon(true);
-        t.start();
+        var monitor = ProcessMemoryMonitor.start(process, samples::accept, "elle-memory-monitor");
 
         StringBuilder output = new StringBuilder();
         try {
@@ -97,8 +80,7 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
             log.info("Elle-cli jar exited with code: " + exitCode);
             return parseResult(output.toString(), exitCode);
         } finally {
-            done.set(true);
-            t.interrupt();
+            monitor.close();
             if (process.isAlive()) {
                 process.destroy();
             }

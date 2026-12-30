@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.Value;
-import org.reflections.Reflections;
 
 import java.beans.ConstructorProperties;
 import java.io.IOException;
@@ -103,10 +102,30 @@ public final class CheckerCatalog {
         return JSON.writeValueAsString(CONFIGS.values());
     }
 
-    // Loading the metadata alone must not scan the classpath or instantiate native adapters.
+    // Explicit types load only class literals (no class initialization or classpath scanning).
+    static final List<Class<? extends Checker>> IMPLEMENTATION_TYPES = List.of(
+            checker.C4.C4.class,
+            checker.C4.C4List.class,
+            checker.PolySI.PolySI.class,
+            checker.PolySI.PolySER.class,
+            checker.VeriStrong_SI.SMTCheckerSI.class,
+            checker.VeriStrong_SER.SMTCheckerSER.class,
+            checker.Viper.Viper.class,
+            checker.elle.Elle.class,
+            checker.ScanSnapshot.class,
+            checker.BalanceSnapshot.class,
+            checker.RangeSnapshot.class,
+            checker.TimelineSnapshot.class,
+            checker.AuctionSnapshot.class,
+            checker.StockSnapshot.class
+    );
+
     private static final class Implementations {
-        static final Map<String, Class<? extends Checker>> ALL =
-                index(new Reflections("checker").getSubTypesOf(Checker.class));
+        static final Map<String, Class<? extends Checker>> ALL = index(IMPLEMENTATION_TYPES);
+    }
+
+    static Map<String, Class<? extends Checker>> implementations() {
+        return Implementations.ALL;
     }
 
     static Map<String, Class<? extends Checker>> index(Collection<Class<? extends Checker>> types) {

@@ -55,6 +55,7 @@ public class RuntimeInfoRecorder {
     }
 
     private static synchronized void record() {
+        pruneExitedProcesses();
         if (writer == null) {
             return;
         }
@@ -84,7 +85,17 @@ public class RuntimeInfoRecorder {
     }
 
     public static void removePid(long pid) {
-        OWNERS.keySet().removeIf(handle -> handle.pid() == pid && OWNERS.get(handle) == Thread.currentThread());
+        OWNERS.keySet().removeIf(handle -> handle.pid() == pid);
+    }
+
+    static void pruneExitedProcesses() {
+        OWNERS.keySet().removeIf(handle -> !handle.isAlive());
+    }
+
+    static java.util.Set<Long> trackedPids() {
+        java.util.Set<Long> pids = new java.util.HashSet<>();
+        for (var handle : OWNERS.keySet()) pids.add(handle.pid());
+        return pids;
     }
 
     public static void destroyRegisteredProcesses(Thread worker) {

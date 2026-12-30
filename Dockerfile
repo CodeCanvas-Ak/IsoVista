@@ -2,12 +2,12 @@ FROM maven:3.9.11-eclipse-temurin-11 AS build_jar
 WORKDIR /jar
 COPY pom.xml .
 COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 mvn -B -DskipTests package
+RUN --mount=type=cache,target=/root/.m2 mvn -B -Dmaven.test.skip=true package
 
 FROM node:24.15.0-bookworm-slim AS build_frontend
 WORKDIR /web
 COPY frontend/package*.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY frontend .
 RUN npm run build
 

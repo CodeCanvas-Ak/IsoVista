@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Fast pure unit tests for dev.py helpers and shared redaction (no Maven/Docker execution)."""
+
+import io
+import json
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dev  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from backend import diagnostics  # noqa: E402
+
+
+class SyncAndPackageTests(unittest.TestCase):
+    def test_should_sync_keeps_java_result_package_and_excludes_root_outputs(self):
+        self.assertTrue(dev.should_sync_file("src/main/java/checker/result/CheckerResult.java"))
+        self.assertTrue(dev.should_sync_file("src/main/java/util/Result.java"))
+        self.assertTrue(dev.should_sync_file("pom.xml"))
+        self.assertTrue(dev.should_sync_file("benchmarks/regression/si-dgraph-reject/case.yaml"))
+        self.assertTrue(dev.should_sync_file("scripts/dev.py"))
+        self.assertFalse(dev.should_sync_file("result/frontend-browser/a.png"))
+        self.assertFalse(dev.should_sync_file("frontend/node_modules/vue/index.js"))
+        self.assertFalse(dev.should_sync_file("src/main/java/target/classes/A.class"))
+        self.assertFalse(dev.should_sync_file("scripts/__pycache__/dev.cpython-311.pyc"))
+        self.assertFalse(dev.should_sync_file(".local/sync.tar"))
+        self.assertFalse(dev.should_sync_file("../outside.py"))
+
+    def test_pack_sync_bytes_uses_whitelist_only_and_does_not_walk_node_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/main/java/checker/result").mkdir(parents=True)
+            (root / "src/main/java/checker/result/CheckerResult.java").write_text("package checker.result;", encoding="utf-8")
+            (root / "frontend/node_modules/pkg").mkdir(parents=True)
+            (root / "frontend/node_modules/pkg/index.js").write_text("junk", encoding="utf-8")
+            (root / ".git").mkdir()
+            (root / ".git/config").write_text("private", encoding="utf-8")
+            (root / "result").mkdir()
+            (root / "result/out.txt").write_text("out", encoding="utf-8")
+            names = set()
+            with tarfile.open(fileobj=io.BytesIO(dev.pack_sync_bytes(root))) as tar:
+                names = {m.name for m in tar.getmembers()}
+            self.assertIn("src/main/java/checker/result/CheckerResult.java", names)
+            self.assertFalse(any(n.startswith(("frontend/", ".git/", "result/")) for n in names))
+
+    def test_package_path_consistency_detects_misplaced_elletest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/main/java").mkdir(parents=True)
+            (root / "src/main/java/Main.java").write_text("public class Main {}", encoding="utf-8")
+            (root / "src/test/java/checker/elle").mkdir(parents=True)
+            (root / "src/test/java/checker/elle/ElleTest.java").write_text("package checker.elle;", encoding="utf-8")
+            (root / "src/test/java/WrongTest.java").write_text("package checker.elle;", encoding="utf-8")
+            self.assertEqual("", dev.expected_java_package("src/main/java/Main.java"))
+            self.assertEqual("checker.elle", dev.expected_java_package("src/test/java/checker/elle/ElleTest.java"))
+            bad = dev.find_package_mismatches(root)
+            self.assertEqual(1, len(bad))
+            self.assertEqual("src/test/java/WrongTest.java", bad[0][0])
+
+    def test_python_syntax_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "backend").mkdir()
+            (root / "scripts").mkdir()
+            (root / "backend/good.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "backend/bad.py").write_text("def broken(:\n", encoding="utf-8")
+            errs = dev.python_syntax_errors(root)
+            self.assertEqual(1, len(errs))
+            self.assertIn("bad.py", errs[0])
+
+
+class PlanningAndParsingTests(unittest.TestCase):
+    def test_plan_l1_never_silently_skips_main_changes(self):
+        present = {"TransactionPlanTest", "MainTest", "PolySITest", "NativeOnlyPolyTest"}
+        native = {"NativeOnlyPolyTest"}
+        p1 = dev.plan_l1(["src/main/java/util/TransactionPlan.java"], present, native)
+        self.assertEqual(["TransactionPlanTest"], p1["java_classes"])
+        self.assertFalse(p1["java_full_nonnative"])
+
+        unknown = dev.plan_l1(["src/main/java/collector/NewKind.java"], present, native)
+        self.assertTrue(unknown["java_full_nonnative"])
+        main_changed = dev.plan_l1(["src/main/java/Main.java"], present, native)
+        self.assertTrue(main_changed["java_full_nonnative"])
+        pom_changed = dev.plan_l1(["pom.xml"], present, native)
+        self.assertTrue(pom_changed["java_full_nonnative"])
+
+    def test_plan_l1_separates_native_and_nonnative_tests_and_other_stacks(self):
+        present = {"TransactionPlanTest", "NativeOnlyPolyTest"}
+        native = {"NativeOnlyPolyTest"}
+        plan = dev.plan_l1([
+            "src/test/java/util/TransactionPlanTest.java",
+            "src/test/java/checker/NativeOnlyPolyTest.java",
+            "backend/main.py",
+            "scripts/dev.py",
+            "scripts/check_docs.py",
+            "docs/validation.md",
+            "frontend/src/features/runs/RunList.vue",
+            ".local/dev-logs/ignore.log",
+        ], present, native)
+        self.assertEqual(["TransactionPlanTest"], plan["java_classes"])
+        self.assertEqual(["NativeOnlyPolyTest"], plan["java_native_classes"])
+        self.assertFalse(plan["java_full_nonnative"])
+        self.assertTrue(plan["python_backend"] and plan["python_dev_tests"] and plan["python_docs_tests"])
+        self.assertTrue(plan["docs_check"] and plan["frontend_unit"] and plan["frontend_browser_dev"])
+        only_local = dev.plan_l1([".local/tmp.txt"], present, native)
+        self.assertFalse(any(only_local.values()))
+
+    def test_surefire_xml_and_thin_classpath(self):
+        xml = ('<testsuite tests="12" failures="0" errors="0" skipped="1">'
+               '<properties><property name="java.class.path" value="/a:/b/target/classes"/></properties>'
+               '</testsuite>')
+        totals = dev.parse_surefire_xml_text(xml)
+        self.assertEqual({"tests": 12, "failures": 0, "errors": 0, "skipped": 1}, totals)
+        nested = ('<testsuites><testsuite tests="3" failures="1" errors="0" skipped="0"/>'
+                  '<testsuite tests="4" failures="0" errors="2" skipped="1"/></testsuites>')
+        self.assertEqual({"tests": 7, "failures": 1, "errors": 2, "skipped": 1}, dev.parse_surefire_xml_text(nested))
+        cp = dev.surefire_classpath_from_xml_text(xml)
+        self.assertEqual("/a:/b/target/classes", cp)
+        self.assertIsNone(dev.surefire_classpath_from_xml_text("<testsuite/>"))
+        thin = dev.build_thin_classpath("/a:/workspace/target/classes:/a", "/workspace/target/classes",
+                                        "/workspace/target/test-classes", ":")
+        self.assertEqual("/workspace/target/test-classes:/workspace/target/classes:/a", thin)
+
+    def test_parse_unittest_summary(self):
+        self.assertEqual((55, 1), dev.parse_unittest_summary("Ran 55 tests in 5.8s\n\nOK (skipped=1)\n"))
+        self.assertEqual((12, 0), dev.parse_unittest_summary("Ran 12 tests in 0.1s\nOK\n"))
+        self.assertEqual((0, 0), dev.parse_unittest_summary("FAILED (failures=1)\n"))
+
+    def test_backend_python_modules_from_requirements(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "backend").mkdir()
+            (root / "backend/requirements.txt").write_text(
+                "# comment\npython-multipart~=0.0.9\nfastapi~=0.105.0\nnumpy==1.26.4\n",
+                encoding="utf-8")
+            self.assertEqual(("fastapi", "multipart", "numpy", "pyparsing"), dev.backend_python_modules(root))
+
+    def test_find_python_checks_real_import(self):
+        self.assertIsNotNone(dev.find_python_with_modules(["sys", "json"], ROOT))
+        self.assertIsNone(dev.find_python_with_modules(["isovista_missing_module_zz_987654"], ROOT))
+
+
+class RedactionAndDiagnosticBundleTests(unittest.TestCase):
+    def test_error_codes_single_source(self):
+        self.assertEqual("UPLOAD_TOO_LARGE", diagnostics.error_code_for(413, "too big"))
+        self.assertEqual("NO_ACTIVE_RUN", diagnostics.error_code_for(409, "No active run"))
+        self.assertEqual("RUN_CONFLICT", diagnostics.error_code_for(409, "busy"))
+        self.assertEqual("RUN_NOT_FOUND", diagnostics.error_code_for(404, "Run not found"))
+        self.assertEqual("HTTP_422", diagnostics.error_code_for(422, "unprocessable"))
+
+    def test_redaction_strips_password_and_urls_and_logs(self):
+        text = ("db.type=H2\n"
+                "db.password=supersecret\n"
+                "db.url=jdbc:mysql://u:userpass@localhost/db?password=qsecret&pwd=psecret&passwordPolicy=keep\n"
+                "token=tok-secret\n")
+        redacted = diagnostics.redact_config_text(text)
+        self.assertIn("db.type=H2", redacted)
+        for secret in ("supersecret", "userpass", "qsecret", "psecret", "tok-secret"):
+            self.assertNotIn(secret, redacted)
+        self.assertIn("passwordPolicy=keep", redacted)
+        log_line = 'jdbc:postgresql://u:logpass@h/db?token=lsecret {"password": "jsonsecret"}'
+        red_log = diagnostics.redact_log_text(log_line)
+        for secret in ("logpass", "lsecret", "jsonsecret"):
+            self.assertNotIn(secret, red_log)
+
+    def test_build_local_diag_zip_reuses_shared_redaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config.properties").write_text("db.type=H2\ndb.password=never-export\n", encoding="utf-8")
+            log_dir = root / ".local/dev-logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "l1.log").write_text("password=linepass\ndb.url=jdbc:h2://x?token=tokx\n", encoding="utf-8")
+            out = root / "diag.zip"
+            dev.build_local_diag_zip(root, out)
+            with zipfile.ZipFile(out) as archive:
+                for name in archive.namelist():
+                    content = archive.read(name).decode("utf-8", errors="replace")
+                    self.assertNotIn("never-export", content)
+                    self.assertNotIn("linepass", content)
+                    self.assertNotIn("tokx", content)
+                self.assertIn("config.properties", archive.namelist())
+
+class StreamRunnerTests(unittest.TestCase):
+    def test_run_stream_keeps_log_open_during_actions_and_stops_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "stream.log"
+            seen = []
+
+            def ok_action(log):
+                log.write("inside ok action\n")
+                seen.append("ok")
+                return 0, {"n": 1}
+
+            def fail_action(log):
+                log.write("inside fail action\n")
+                seen.append("fail")
+                return 1, None
+
+            never = []
+
+            def should_not_run(log):
+                never.append(True)
+                return 0, None
+
+            res = dev.run_stream("unit", [("ok", ok_action), ("bad", fail_action), ("skip", should_not_run)], log_path, False)
+            self.assertFalse(res["ok"])
+            self.assertEqual(["ok", "fail"], seen)
+            self.assertEqual([], never)
+            self.assertEqual(2, len(res["steps"]))
+            text = log_path.read_text(encoding="utf-8")
+            self.assertIn("inside fail action", text)
+            self.assertIn("[FAIL] bad", text)
+
+            res2 = dev.run_stream("unit2", [("ok", ok_action)], Path(tmp) / "s2.log", False)
+            self.assertTrue(res2["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

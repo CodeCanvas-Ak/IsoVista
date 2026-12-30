@@ -16,9 +16,9 @@
 | --- | --- | --- |
 | CLI、配置与批次 | [Main](src/main/java/Main.java)（`--list-checkers` 列出实现）、[Config](src/main/java/config/Config.java)、[PlanBatch](src/main/java/generator/general/PlanBatch.java) | [MainTest](src/test/java/MainTest.java) |
 | 生成、重载、会话随机流 | [GeneralGenerator](src/main/java/generator/general/GeneralGenerator.java)、[ExecutionPlan](src/main/java/generator/ExecutionPlan.java)、[采样边界](docs/plans/workload-and-history.md#plan) | [TransactionPlanTest](src/test/java/TransactionPlanTest.java) |
-| JDBC 方言、重试与调度 | `Main` 用 Reflections 扫 `Collector` 子类静态 `NAME`（小写）注册 `db.type`；[RegisterCollector](src/main/java/collector/RegisterCollector.java)、[DBClient](src/main/java/collector/DBClient.java)（重试在 `RetryingDuty`）、[Schedule](src/main/java/collector/Schedule.java) | [RegisterCollectorTest](src/test/java/collector/RegisterCollectorTest.java) · [接入数据库](docs/development/how-to-check-a-new-database.md) |
+| JDBC 方言、重试与调度 | [CollectorRegistry](src/main/java/collector/CollectorRegistry.java) 显式注册 `Collector.NAME` 小写（测试与全扫描比对）；[RegisterCollector](src/main/java/collector/RegisterCollector.java)、[DBClient](src/main/java/collector/DBClient.java)（重试在 `RetryingDuty`）、[Schedule](src/main/java/collector/Schedule.java) | [RegisterCollectorTest](src/test/java/collector/RegisterCollectorTest.java) · [接入数据库](docs/development/how-to-check-a-new-database.md) |
 | 历史格式、导出与指纹 | [加载器](src/main/java/history/loader/)、[序列化](src/main/java/history/serializer/)、[HistoryFingerprint](src/main/java/util/HistoryFingerprint.java) | [往返测试](src/test/java/HistoryLoaderSerializerTest.java) · [指纹测试](src/test/java/util/HistoryFingerprintTest.java) |
-| 检查器适配与判定 | [CheckerCatalog](src/main/java/checker/CheckerCatalog.java) 与 [isovista-checkers.json](src/main/resources/isovista-checkers.json)、[CheckerRunner](src/main/java/checker/result/CheckerRunner.java) | [接入步骤](docs/development/how-to-implement-a-new-checker.md) · [清单测试](src/test/java/checker/CheckerCatalogTest.java) |
+| 检查器适配与判定 | [CheckerCatalog](src/main/java/checker/CheckerCatalog.java)（显式类列表，非运行时 Reflections 扫描）与 [isovista-checkers.json](src/main/resources/isovista-checkers.json)、[CheckerRunner](src/main/java/checker/result/CheckerRunner.java) | [接入步骤](docs/development/how-to-implement-a-new-checker.md) · [清单测试](src/test/java/checker/CheckerCatalogTest.java) |
 | PolySI、PolySER 共用逻辑 | [PolyVerifier](src/main/java/checker/PolySI/verifier/PolyVerifier.java)（约束/剪枝）、[PolySolver](src/main/java/checker/PolySI/verifier/PolySolver.java)（求解/冲突）、[MatrixGraph](src/main/java/checker/PolySI/graph/MatrixGraph.java)（可达性） | [PolySI 测试](src/test/java/checker/PolySI/) |
 | 固定历史与预期 | [benchmarks/regression/](benchmarks/regression/) → [RegressionSuite](src/main/java/regression/RegressionSuite.java)（109 例） | [清单契约](src/test/java/regression/RegressionManifestContractTest.java) |
 | 运行归档与脱敏 | [RunRecord](src/main/java/util/RunRecord.java)、[RuntimeDataSerializer](src/main/java/util/RuntimeDataSerializer.java) → [result_store.py](backend/result_store.py) | [归档测试](src/test/java/util/RuntimeDataSerializerTest.java) · [Web 测试](backend/test_main.py) |
@@ -44,6 +44,7 @@
 | 选择输入 | [run_inputs.py](backend/run_inputs.py) 按共享清单筛 text/Elle。`GET /checkers`、`GET /packaged_histories` 给选项；`POST /upload/` 返 `upload_id`，`POST /run` 收上传标识或 `history_path`。Web 经 stdin 发 `--web-config` 帧 |
 | 日志、停止与下载 | `GET /run/{run_id}` 路径段传 `run_uid`；`GET /current_log` 和 `PUT /stop` 用查询参数 `run=<run_uid>`。省略 `run` 会命中最近启动的活跃任务，必须显式传 UID。终态以归档为准 |
 | 图和原件 | [graph_view.py](backend/graph_view.py) 按边 ID 区分平行边。`GET /view/{bug_id}` 取图（传 `bug_uid`），预览受限用 `GET /download_dot/{bug_id}`（[图测试](backend/test_graph_view.py)） |
+| 错误码与诊断包 | 错误经 `backend/diagnostics.py` 统一映射 `code` 与脱敏；`GET /diagnostics/bundle`（可选 `run` 查询参数）返回脱敏 zip；前端提取文案统一用 [errorMessage.js](frontend/src/utils/errorMessage.js) |
 | 阶段和资源 | [metrics.py](backend/metrics.py)；`GET /run_profile/{run_id}` 保留零值、缺失/非有限值给 `null`。堆/RSS/容器口径见[指标范围](docs/plans/checking-and-analysis.md#metrics) |
 
 ## 2. 配置与运行
@@ -70,33 +71,25 @@ Java 用 JDK 11 + Maven 3.9（JDK 25 与 Lombok 1.18.26 不兼容）。Python/No
 | JDBC 驱动探测 | `java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar scripts/standalone/CheckJdbcDrivers.java` | `ci.yaml` `java` |
 | 原生门禁 | `mvn -B -Pnative-tests test`（需 Linux 原生库与外部检查器工具链） | `ci.yaml` `java-native` |
 
-文档检查只用标准库（CI 在装依赖前运行）；后端测试需 `backend/requirements.txt`，实验测试需 `scripts/experiments/requirements.txt`：
+分层门禁统一入口是 [dev.py](scripts/dev.py)（全局选项 `--backend`/`--container`/`--image` 放子命令前）。`--backend auto` 在 Linux 且本机 JDK 11–21 时原生跑 Maven，否则复用 `--container` 指定或自建的常驻容器（挂 `isovista-m2` 卷、按字节增量同步源码；自建镜像默认 `isovista-test-env:local`，构建见 `scripts/standalone/test-env.Dockerfile`）：
+
+| 层 | 预算与时机 | 命令（子命令加 `-h` 看参数） | 范围 |
+| --- | --- | --- | --- |
+| L0 | <5s，改码随手跑 | `python scripts/dev.py l0` | 文档/链接/配置/CLI 参数、Java 包路径一致、Python AST、`git diff --check`；不编译 |
+| L1 | <1min，本地定向 | `python scripts/dev.py l1` | 按改动映射 JUnit 类、Python 测试、前端单测与免打包 Vite 浏览器测试；三流并行、Java 文件锁串行；支持 `--files`/`--tests`（仅跑指定 Java 测试）/`--no-browser` |
+| L2 | 合并前门禁 | `python scripts/dev.py l2` | 非原生 `package`、`CheckJdbcDrivers`、原生测试、Python 三套 unittest、前端单测/构建/Chromium |
+| L3 | 发版前真实环境 | `python scripts/dev.py l3` | `docker build` 当前代码后跑严格回归、真实链路 IT 与 Docker Web 冒烟；有 `--image` 时直接测指定镜像 |
+
+`reg` 用 `test-compile` 薄 classpath 直接跑 `RegressionSuite`（不触发 shade 打包）；`build` 跳过测试编译打 JAR；`diag` 在 `.local/diagnostics/` 导出脱敏诊断包：
 
 ```sh
-python -B -m unittest discover -s scripts -p test_check_docs.py
-python scripts/check_docs.py
-python -m unittest discover -s backend
-python -B -m unittest discover -s scripts/experiments
-```
-
-全量原生与严格回归在 Linux 容器跑：先按[快速开始](README.md#run-this-checkout-with-docker)构建 `isovista:local`，再执行下面命令。源码只读拷入 `/workspace` 避免污染宿主 `target/`；已预热 `isovista-m2` 卷可加 `-o` 离线运行：
-
-```sh
-docker build -f scripts/standalone/test-env.Dockerfile -t isovista-test-env:local .
-docker run --init --rm -v "${PWD}:/source:ro" -v isovista-m2:/root/.m2 -w /workspace \
-  -e PYTHONHASHSEED=1 \
-  -e JAVA_TOOL_OPTIONS="-Djava.library.path=/lib/x86_64-linux-gnu -Dfile.encoding=UTF-8 -Xmx3g" \
-  isovista-test-env:local bash -ec '
-    cp -r /source/pom.xml /source/config.properties /source/src /source/benchmarks /source/examples /source/scripts .
-    ln -s /app/third_party .
-    mvn -B -Pslow-tests package
-    java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar scripts/standalone/CheckJdbcDrivers.java
-    mvn -B -Pnative-tests test
-    PYTHONHASHSEED=1 java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict'
+python scripts/dev.py reg --only si-dgraph-reject --jobs 4
+python scripts/dev.py build
+python scripts/dev.py diag
 ```
 
 - 默认 `java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar config.properties` 导入 Dgraph 样例并预期 PolySI 拒绝、产出 `conflict.dot`。本地 Web 把 `ISOVISTA_JAR` 指向同版 JAR 绝对路径后运行 `python backend/main.py`，前端见[前端指南](frontend/README.md)；生成负载先备[专用数据库](scripts/standalone/README.md)。
-- `RegressionSuite` 默认根目录 `benchmarks/regression`，支持 `--only <前缀>`、`--probe`、`--jobs N`、`--strict`；`--strict` 遇空集或任何非结论性结果退出非零。镜像 CI 还运行 `ISOVISTA_REAL_CHAIN_IT=1 python3 -m unittest backend.test_real_chain -v` 真实链路与 Docker Web 冒烟，全绿后才发布 `:main` 标签（见 `docker-image.yml`）。
+- `RegressionSuite` 默认根目录 `benchmarks/regression`，支持 `--only`、`--probe`、`--jobs`、`--strict`（遇空集或非结论结果非零退出），子进程默认固定 `PYTHONHASHSEED=1`（已显式设置时尊重环境覆盖）。`l3` 与 `docker-image.yml` 一致，全绿后才允许发布 `:main`。
 
 ### 2.3 已记录验证状态
 

@@ -21,6 +21,50 @@ class RegressionSuiteTest {
     Path root;
 
     @Test
+    void caseJsonRoundTripPreservesAllManifestFields() throws IOException {
+        Path manifestRoot = Path.of("benchmarks", "regression");
+        List<Path> manifests;
+        try (var entries = Files.list(manifestRoot)) {
+            manifests = entries.map(p -> p.resolve("case.yaml")).filter(Files::isRegularFile).sorted().collect(Collectors.toList());
+        }
+        assertFalse(manifests.isEmpty(), "benchmarks/regression manifests must be present for the contract test");
+        for (Path manifest : manifests) {
+            RegressionCase original = RegressionSuite.loadCase(manifest);
+            Path snapshot = root.resolve(original.getId().replace('/', '_') + ".json");
+            new com.fasterxml.jackson.databind.ObjectMapper().writeValue(snapshot.toFile(), original);
+            assertEquals(original, RegressionSuite.loadCaseJson(snapshot), "round-trip mismatch for " + manifest);
+        }
+    }
+
+    @Test
+    void pythonHashSeedDefaultsToPinnedValueAndRespectsExplicitOverride() {
+        assertEquals("1", RegressionSuite.effectivePythonHashSeed(java.util.Map.of()));
+        assertEquals("1", RegressionSuite.effectivePythonHashSeed(java.util.Map.of("PYTHONHASHSEED", " ")));
+        assertEquals("7", RegressionSuite.effectivePythonHashSeed(java.util.Map.of("PYTHONHASHSEED", "7")));
+    }
+
+    @Test
+    void interleaveByGroupSpreadsGroupsDeterministicallyAndPreservesEveryItem() {
+        List<String> input = java.util.Arrays.asList("viper-1", "viper-2", "viper-3", "polysi-1", "c4-1", "c4-2");
+        List<String> ordered = RegressionSuite.interleaveByGroup(input, s -> s.split("-")[0]);
+        assertEquals(List.of("c4-1", "polysi-1", "viper-1", "c4-2", "viper-2", "viper-3"), ordered);
+        assertEquals(input.stream().sorted().collect(Collectors.toList()),
+                ordered.stream().sorted().collect(Collectors.toList()));
+        assertEquals(ordered, RegressionSuite.interleaveByGroup(input, s -> s.split("-")[0]));
+        assertEquals(List.of(), RegressionSuite.interleaveByGroup(List.<String>of(), s -> s));
+    }
+
+    @Test
+    void requirementEnvironmentSnapshotRoundTripsAndIgnoresMalformedEntries() {
+        var availability = java.util.Map.of("native-monosat", true, "python3", true, "viper", false);
+        assertEquals(availability, RegressionSuite.parseRequirementEnv(RegressionSuite.encodeRequirements(availability)));
+        assertEquals(java.util.Map.of("python3", true), RegressionSuite.parseRequirementEnv("python3=1;bad entry=1;viper=2;;x"));
+        assertTrue(RegressionSuite.parseRequirementEnv(null).isEmpty());
+        assertEquals("viper", availability.entrySet().stream()
+                .filter(e -> !e.getValue()).findFirst().map(java.util.Map.Entry::getKey).orElse(null));
+    }
+
+    @Test
     void classifiesOutcomesFiltersAndRunsDeterministicallyAcrossJobCounts() throws IOException {
         writeCase("alpha-ok", "accept", "");
         writeCase("beta-mismatch", "reject", "");

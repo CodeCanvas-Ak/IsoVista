@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Properties;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Code identity written into every run manifest, so an artifact can be traced back to the
@@ -32,18 +33,21 @@ public final class BuildInfo {
                 return value.trim();
             }
         }
-        if (!System.getProperty("os.name", "").toLowerCase().startsWith("windows")) {
-            try {
-                Process process = new ProcessBuilder("git", "rev-parse", "HEAD")
-                        .redirectErrorStream(true).start();
-                String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-                if (process.waitFor() == 0 && output.matches("[0-9a-f]{7,40}")) {
-                    return output;
-                }
-            } catch (IOException | InterruptedException e) {
-                Thread.currentThread().interrupt();
-                // fall through to unknown: git is optional at runtime
+        try {
+            Process process = new ProcessBuilder("git", "rev-parse", "HEAD")
+                    .redirectErrorStream(true).start();
+            String output;
+            try (InputStream in = process.getInputStream()) {
+                output = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
             }
+            if (process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 && output.matches("[0-9a-f]{7,40}")) {
+                return output;
+            }
+            if (process.isAlive()) process.destroyForcibly();
+        } catch (IOException e) {
+            // fall through to unknown: git is optional at runtime
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         return "unknown";
     }

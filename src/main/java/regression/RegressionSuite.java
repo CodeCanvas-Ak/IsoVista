@@ -4,6 +4,7 @@ import checker.CheckerCatalog;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import checker.result.IsolatedCheckerRunner;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
 import history.History;
 import history.RangeHistory;
@@ -26,14 +27,21 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -53,6 +61,11 @@ import java.util.stream.Collectors;
 public final class RegressionSuite {
 
     private static final Map<String, Boolean> REQUIREMENTS = new ConcurrentHashMap<>();
+    private static final ObjectMapper CASE_JSON = new ObjectMapper();
+    private static final String REQUIREMENTS_ENV = "ISOVISTA_REGRESSION_REQUIREMENTS";
+    private static final java.util.regex.Pattern SAFE_REQUIREMENT_KEY = java.util.regex.Pattern.compile("[A-Za-z0-9_.-]+");
+    private static final Map<String, Boolean> ENV_REQUIREMENTS = parseRequirementEnv(System.getenv(REQUIREMENTS_ENV));
+    private static final String QUIET_LOGBACK_XML = "<configuration><appender name=\"CONSOLE\" class=\"ch.qos.logback.core.ConsoleAppender\"><encoder><pattern>%m%n</pattern></encoder></appender><root level=\"WARN\"><appender-ref ref=\"CONSOLE\"/></root></configuration>";
 
     private RegressionSuite() {
     }
@@ -131,40 +144,82 @@ public final class RegressionSuite {
         }
 
         List<CaseResult> results = new ArrayList<>();
-        if (jobs == 1 || tasks.size() <= 1) {
-            for (CheckTask task : tasks) {
-                results.add(forkCheck(task.caseDirectory, task.regressionCase, task.index, probe));
-            }
-        } else {
-            ExecutorService pool = Executors.newFixedThreadPool(Math.min(jobs, tasks.size()), runnable -> {
-                Thread thread = new Thread(runnable, "isovista-regression-dispatch");
-                thread.setDaemon(true);
-                return thread;
-            });
-            List<Future<CaseResult>> futures = new ArrayList<>();
-            try {
+        Path snapshotDir = null;
+        Map<String, String> caseSnapshots = new HashMap<>();
+        String forkRequirements = null;
+        String forkLogbackConfig = null;
+        try {
+            if (!tasks.isEmpty() && javaExecutable() != null
+                    && System.getProperty("java.class.path") != null && !System.getProperty("java.class.path").isBlank()) {
+                snapshotDir = Files.createTempDirectory("isovista-regression-snapshots-");
                 for (CheckTask task : tasks) {
-                    futures.add(pool.submit(() ->
-                            forkCheck(task.caseDirectory, task.regressionCase, task.index, probe)));
-                }
-                for (Future<CaseResult> future : futures) {
-                    try {
-                        results.add(future.get());
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException("Interrupted while waiting for regression checks", e);
-                    } catch (ExecutionException e) {
-                        Throwable cause = e.getCause() == null ? e : e.getCause();
-                        throw new IllegalStateException("Regression check task failed: " + cause, cause);
+                    String dirName = task.caseDirectory.getFileName().toString();
+                    if (!caseSnapshots.containsKey(dirName)) {
+                        Path json = snapshotDir.resolve(caseSnapshots.size() + ".json");
+                        CASE_JSON.writeValue(json.toFile(), task.regressionCase);
+                        caseSnapshots.put(dirName, json.toString());
                     }
                 }
-            } finally {
-                for (Future<CaseResult> future : futures) {
-                    if (!future.isDone()) {
-                        future.cancel(true);
-                    }
+                Path logback = snapshotDir.resolve("logback-child.xml");
+                Files.writeString(logback, QUIET_LOGBACK_XML, StandardCharsets.UTF_8);
+                forkLogbackConfig = logback.toAbsolutePath().toString();
+                Set<String> required = new TreeSet<>();
+                for (CheckTask task : tasks) {
+                    required.addAll(task.regressionCase.getChecks().get(task.index).requiresOrEmpty());
                 }
-                pool.shutdownNow();
+                Map<String, Boolean> availability = new LinkedHashMap<>();
+                for (String requirement : required) {
+                    availability.put(requirement, available(requirement));
+                }
+                forkRequirements = encodeRequirements(availability);
+            }
+            final String envRequirements = forkRequirements;
+            final String childLogback = forkLogbackConfig;
+            List<CheckTask> orderedTasks = interleaveByGroup(tasks, RegressionSuite::checkerName);
+            if (jobs == 1 || tasks.size() <= 1) {
+                for (CheckTask task : orderedTasks) {
+                    results.add(forkCheck(task.caseDirectory, task.regressionCase, task.index, probe,
+                            caseSnapshots.get(task.caseDirectory.getFileName().toString()), envRequirements, childLogback));
+                }
+            } else {
+                ExecutorService pool = Executors.newFixedThreadPool(Math.min(jobs, tasks.size()), runnable -> {
+                    Thread thread = new Thread(runnable, "isovista-regression-dispatch");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+                List<Future<CaseResult>> futures = new ArrayList<>();
+                try {
+                    for (CheckTask task : orderedTasks) {
+                        String caseSnapshot = caseSnapshots.get(task.caseDirectory.getFileName().toString());
+                        futures.add(pool.submit(() ->
+                                forkCheck(task.caseDirectory, task.regressionCase, task.index, probe,
+                                        caseSnapshot, envRequirements, childLogback)));
+                    }
+                    for (Future<CaseResult> future : futures) {
+                        try {
+                            results.add(future.get());
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException("Interrupted while waiting for regression checks", e);
+                        } catch (ExecutionException e) {
+                            Throwable cause = e.getCause() == null ? e : e.getCause();
+                            throw new IllegalStateException("Regression check task failed: " + cause, cause);
+                        }
+                    }
+                } finally {
+                    for (Future<CaseResult> future : futures) {
+                        if (!future.isDone()) {
+                            future.cancel(true);
+                        }
+                    }
+                    pool.shutdownNow();
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot prepare regression fork snapshots", e);
+        } finally {
+            if (snapshotDir != null) {
+                deleteTreeQuietly(snapshotDir);
             }
         }
         results.sort(Comparator.comparing(CaseResult::getCaseId)
@@ -195,6 +250,42 @@ public final class RegressionSuite {
             this.regressionCase = regressionCase;
             this.index = index;
         }
+    }
+
+    static RegressionCase loadCaseJson(Path jsonFile) {
+        try {
+            return CASE_JSON.readValue(jsonFile.toFile(), RegressionCase.class);
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read regression case snapshot " + jsonFile, e);
+        }
+    }
+
+    static String encodeRequirements(Map<String, Boolean> availability) {
+        StringBuilder encoded = new StringBuilder();
+        for (Map.Entry<String, Boolean> entry : availability.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !SAFE_REQUIREMENT_KEY.matcher(key).matches() || entry.getValue() == null) {
+                return null;
+            }
+            if (encoded.length() > 0) encoded.append(';');
+            encoded.append(key).append(entry.getValue() ? "=1" : "=0");
+        }
+        return encoded.toString();
+    }
+
+    static Map<String, Boolean> parseRequirementEnv(String encoded) {
+        if (encoded == null || encoded.isBlank()) return Map.of();
+        Map<String, Boolean> parsed = new LinkedHashMap<>();
+        for (String entry : encoded.split(";")) {
+            int eq = entry.indexOf('=');
+            if (eq <= 0 || eq == entry.length() - 1) continue;
+            String key = entry.substring(0, eq);
+            String value = entry.substring(eq + 1);
+            if (SAFE_REQUIREMENT_KEY.matcher(key).matches() && ("0".equals(value) || "1".equals(value))) {
+                parsed.put(key, "1".equals(value));
+            }
+        }
+        return Map.copyOf(parsed);
     }
 
     public static RegressionCase loadCase(Path manifest) {
@@ -253,7 +344,39 @@ public final class RegressionSuite {
      * otherwise kill the whole suite. A check that cannot be forked falls back to the
      * current JVM (serialized so parallel tasks never execute checkers in-process concurrently).
      */
-    private static CaseResult forkCheck(Path caseDirectory, RegressionCase regressionCase, int index, boolean probe) {
+    static String effectivePythonHashSeed(Map<String, String> environment) {
+        String value = environment.get("PYTHONHASHSEED");
+        return value == null || value.isBlank() ? "1" : value;
+    }
+
+    /** Round-robin across groups so slow external-tool checks do not pile up in one alphabetical tail. */
+    static <T> List<T> interleaveByGroup(List<T> items, Function<T, String> groupKey) {
+        TreeMap<String, ArrayDeque<T>> groups = new TreeMap<>();
+        for (T item : items) {
+            String key = groupKey.apply(item);
+            groups.computeIfAbsent(key == null ? "" : key, k -> new ArrayDeque<>()).addLast(item);
+        }
+        List<T> ordered = new ArrayList<>(items.size());
+        while (!groups.isEmpty()) {
+            Iterator<Map.Entry<String, ArrayDeque<T>>> iterator = groups.entrySet().iterator();
+            while (iterator.hasNext()) {
+                ArrayDeque<T> queue = iterator.next().getValue();
+                ordered.add(queue.pollFirst());
+                if (queue.isEmpty()) {
+                    iterator.remove();
+                }
+            }
+        }
+        return ordered;
+    }
+
+    private static String checkerName(CheckTask task) {
+        String checker = task.regressionCase.getChecks().get(task.index).getChecker();
+        return checker == null ? "" : checker;
+    }
+
+    private static CaseResult forkCheck(Path caseDirectory, RegressionCase regressionCase, int index, boolean probe,
+                                        String caseSnapshot, String encodedRequirements, String logbackConfigPath) {
         RegressionCheck check = regressionCase.getChecks().get(index);
         CaseResult result = new CaseResult();
         result.setCaseId(regressionCase.getId());
@@ -279,10 +402,18 @@ public final class RegressionSuite {
             output = Files.createTempFile("isovista-regression-", ".out");
             errors = Files.createTempFile("isovista-regression-", ".err");
             workDir = Files.createTempDirectory("isovista-regression-cwd-");
-            ProcessBuilder builder = new ProcessBuilder(javaExecutable,
-                    "-D" + IsolatedCheckerRunner.DEDICATED_JVM_PROPERTY + "=true",
-                    "-cp", classpath, CheckExecutor.class.getName(),
-                    caseDirectory.toAbsolutePath().toString(), String.valueOf(index), probe ? "--probe" : "--run")
+            List<String> command = new ArrayList<>();
+            command.add(javaExecutable);
+            command.add("-D" + IsolatedCheckerRunner.DEDICATED_JVM_PROPERTY + "=true");
+            if (logbackConfigPath != null) command.add("-Dlogback.configurationFile=" + logbackConfigPath);
+            command.add("-cp");
+            command.add(classpath);
+            command.add(CheckExecutor.class.getName());
+            command.add(caseDirectory.toAbsolutePath().toString());
+            command.add(String.valueOf(index));
+            command.add(probe ? "--probe" : "--run");
+            if (caseSnapshot != null) command.add(caseSnapshot);
+            ProcessBuilder builder = new ProcessBuilder(command)
                     .directory(workDir.toFile())
                     .redirectOutput(output.toFile())
                     .redirectError(errors.toFile());
@@ -291,6 +422,10 @@ public final class RegressionSuite {
             if (rootEnv == null || rootEnv.isBlank()) {
                 builder.environment().put("ISOVISTA_ROOT", Paths.get("").toAbsolutePath().normalize().toString());
             }
+            if (encodedRequirements != null) {
+                builder.environment().put(REQUIREMENTS_ENV, encodedRequirements);
+            }
+            builder.environment().put("PYTHONHASHSEED", effectivePythonHashSeed(System.getenv()));
             process = builder.start();
             long startedAt = System.nanoTime();
             boolean finished = process.waitFor(timeoutMs + STARTUP_GRACE_MS, TimeUnit.MILLISECONDS);
@@ -561,6 +696,8 @@ public final class RegressionSuite {
      * typo cannot silently turn a required dependency into a passing check.
      */
     static boolean available(String requirement) {
+        Boolean preResolved = ENV_REQUIREMENTS.get(requirement);
+        if (preResolved != null) return preResolved;
         return REQUIREMENTS.computeIfAbsent(requirement, RegressionSuite::checkRequirement);
     }
 
@@ -588,12 +725,19 @@ public final class RegressionSuite {
 
     private static boolean commandSucceeds(String... command) {
         try {
-            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            byte[] output = process.getInputStream().readAllBytes();
-            boolean ok = process.waitFor() == 0;
+            Process process = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            boolean finished = process.waitFor(15, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                log.info("Requirement probe timed out (15s): {}", String.join(" ", command));
+                return false;
+            }
+            boolean ok = process.exitValue() == 0;
             if (!ok) {
-                log.info("Requirement probe {} failed: {}", String.join(" ", command),
-                        new String(output, StandardCharsets.UTF_8).trim());
+                log.info("Requirement probe {} exited with {}", String.join(" ", command), process.exitValue());
             }
             return ok;
         } catch (IOException | InterruptedException e) {

@@ -6,10 +6,12 @@ import {
   get_current_profile,
   get_run,
   get_current_runtime_info, get_current_runtime_stage,
-  get_run_profile,
+  get_run_profile, download_diagnostics,
   get_runtime_info, get_runtime_stage,
 } from "@/api/api.js";
 import {checkerDetails, matchingBugUid, runStatus} from './runStatus.js';
+import {saveDownload} from '@/utils/download.js';
+import {extractErrorMessage} from '@/utils/errorMessage.js';
 
 const router = useRouter()
 
@@ -24,6 +26,7 @@ let charts
 const run = ref(null);
 const loadError = ref('');
 const metricWarning = ref('');
+const diagnosticsError = ref('');
 const presentation = computed(() => run.value ? runStatus(run.value) : null);
 let refreshTimer;
 let disposed = false;
@@ -63,6 +66,15 @@ async function refresh() {
   }
 }
 
+async function handleDiagnostics() {
+  const uid = run.value?.run_uid ?? props.run_id
+  try {
+    saveDownload(await download_diagnostics(uid), `isovista-diagnostics-${uid}.zip`)
+  } catch (error) {
+    diagnosticsError.value = extractErrorMessage(error, 'Diagnostics bundle could not be downloaded.')
+  }
+}
+
 function bugUidForRow(row, rowIndex) {
   const checks = run.value?.checker_results || []
   let rejectIndex = 0
@@ -93,6 +105,7 @@ onUnmounted(() => {
     <el-main class="checker-results">
       <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" />
       <el-alert v-else-if="metricWarning" :title="metricWarning" type="warning" :closable="false" />
+      <el-alert v-if="diagnosticsError" :title="diagnosticsError" type="error" @close="diagnosticsError = ''" />
       <template v-if="run">
         <h2>Checker results</h2>
         <el-tag :type="presentation.type">{{ presentation.label }}</el-tag>
@@ -126,7 +139,7 @@ onUnmounted(() => {
       <span class="info">
         Runtime Info
       </span>
-
+      <el-button link type="primary" style="margin-left: 16px" @click="handleDiagnostics">Diagnostics</el-button>
     </el-header>
     <el-main class="runtime-info-container">
       <div id="runtime-cpu" class="chart"></div>
