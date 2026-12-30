@@ -123,7 +123,8 @@ jobs:
             docker pull "${ref}"
           fi
           echo "Testing exact image reference: ${ref}"
-          docker run --rm "${ref}" \
+          # Pin Python set iteration for the Viper fixtures only in this regression container.
+          docker run --rm --env PYTHONHASHSEED=1 "${ref}" \
             java -cp DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict
 
   web-smoke:

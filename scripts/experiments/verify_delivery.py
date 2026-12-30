@@ -1,6 +1,7 @@
 """Prepare fresh runs from a captured SI experiment and verify their evidence offline."""
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import yaml
@@ -125,6 +126,7 @@ def recover(archive, output):
         replay.pop("capture")
         remaining = dict(config, image=index["image_id"], cases=[])
         state = {}
+        attempted = []
         for source in config["cases"]:
             name = source["id"]
             record = journal / (name + ".json")
@@ -133,6 +135,8 @@ def recover(archive, output):
                 raise ValueError(f"Invalid checkpoint for {name}")
             if case is None or "capture_error" in case:
                 state[name] = "failed" if case is not None else "unsealed"
+                if case is not None or (archive / "captures" / name).exists():
+                    attempted.append(name)
                 remaining["cases"].append(source)
                 continue
             if set(case["evidence"]) != required_evidence(source, name):
@@ -147,7 +151,12 @@ def recover(archive, output):
         for filename, spec in (("replay", replay), ("remaining", remaining)):
             if spec["cases"]:
                 (output / (filename + ".yaml")).write_text(yaml.safe_dump(spec), encoding="utf-8")
-        write_json(output / "recovery.json", dict(archive=archive.as_posix(), image=index["image_id"], cases=state))
+        write_json(output / "recovery.json", dict(archive=archive.as_posix(), image=index["image_id"],
+                                                  cases=state, possibly_executed=attempted))
+        if attempted:
+            print("Database work may still be running or committed for: " + ", ".join(attempted)
+                  + ". Check the original instance and use a fresh disposable database for remaining.yaml.",
+                  file=sys.stderr)
         print(json.dumps(state, indent=2))
 
 

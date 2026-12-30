@@ -1,4 +1,5 @@
 import copy
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,7 +51,17 @@ class DeliveryTest(unittest.TestCase):
                     freeze(config, ROOT, archive, "fixed-image", "jar", checkpoint=write_json)
                 with archive_lock(archive), self.assertRaises(OSError):
                     recover(archive, output)
-                recover(archive, output)
+                # An empty evidence directory already marks an attempt, even before any files arrive.
+                early = root / "early"
+                with patch("sys.stderr", new_callable=io.StringIO):
+                    recover(archive, early)
+                self.assertEqual(["failed", "started"], load(early / "recovery.json")["possibly_executed"])
+                # A collector may finish after the worker exits, without an atomic checkpoint.
+                write_json(archive / "captures/started/capture.json", dict(status="complete"))
+                with patch("sys.stderr", new_callable=io.StringIO) as warning:
+                    recover(archive, output)
+                self.assertIn("running or committed for: failed, started.", warning.getvalue())
+                self.assertEqual(["failed", "started"], load(output / "recovery.json")["possibly_executed"])
                 self.assertEqual({"ok": "verified", "failed": "failed", "started": "unsealed",
                                   "pending": "unsealed"}, load(output / "recovery.json")["cases"])
                 replay = load_config(output / "replay.yaml")

@@ -41,6 +41,8 @@
 
 **短计划对照**　固定种子 43、两会话各一个事务、每事务两操作、单键、读比例 0.5。前 64 份样本中 general/v1 出现 4 种读写排列，没有两边都先读后写的计划。可选的 general/v2 出现 15 种，21、35、41 号均为先读后写。第 21 号与仓库示例字节一致。该样本只说明短序列的差异，不能证明统计独立性。
 
+**中断恢复**　PostgreSQL 16.16 的双案例归档中，`shared-read` 通过检查点核对，进入 replay.yaml。另一案例 `waiting` 的 capture.json 记录两笔提交，但没有完成检查点。离线恢复将它标为 `unsealed`，列入 `possibly_executed` 并仅写入 remaining.yaml。该标记提示核查原实例，不能据此推断事务结果。
+
 **共享前驱**　以第 21 号计划在 PostgreSQL 16.16 和 JDBC 42.7.2 的 READ COMMITTED 下做[两组对照](guides/run-si-experiment.md#compare-updates-with-a-shared-predecessor)。两事务同读 0 时，PolySI、SMT_SI、Viper 各三次拒绝；先提交再读得到 1 时，各三次接受。相同历史重放和新实例重采的历史摘要均一致。另对照 20 份既有受控采集，按调度核对读值均通过。这是 SI 判定，不表示数据库违反 READ COMMITTED。
 
 在 PostgreSQL 16.16、JDBC 42.7.2、READ COMMITTED 下，从 5/9 的行为覆盖出发，使用种子 43 和 `examples/plans/coverage.properties` 生成的 8 号计划补齐同会话读取和稳定重复读。再从[写冲突实验](guides/run-si-experiment.md#register-behaviour-coverage)的 64 份候选中按首次写入顺序选取计划。2 号未发生重试，加入基线后改选 5 号，事务 2 首次尝试因死锁（40P01）回滚，重试提交。累计覆盖 8/9，仅缺最终中止。未降低 1000 次尝试上限。交错依赖运行时调度，不能保证重现。

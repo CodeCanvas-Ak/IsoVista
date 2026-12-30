@@ -169,7 +169,7 @@ python scripts/experiments/verify_delivery.py result/interrupted --recover resul
 Recovery runs offline under the archive lock. It requires checkpoints and an empty runs directory. It verifies the configuration, frozen plans, schedules, completed evidence and input hashes. Changed evidence fails verification. The new recovery.json records each case. The generated configurations reference the original frozen files by absolute path. Keep those files in place.
 
 * `verified` cases go into replay.yaml for checking without JDBC.
-* `failed` and `unsealed` cases go into remaining.yaml. Unsealed means no completed checkpoint. A database operation might already have happened. Use a new disposable instance for this new collection.
+* `failed` and `unsealed` cases go into remaining.yaml. Unsealed means no completed checkpoint. Check `possibly_executed` in recovery.json. A capture directory or failed checkpoint means the database may already have executed operations. Even a complete capture.json can appear after the worker exits. Check the original instance and use a fresh disposable instance for this new collection.
 * Empty groups produce no YAML. Run only the files present. The two outputs remain separate experiments and do not turn the interrupted archive into a completed run.
 
 ```sh
