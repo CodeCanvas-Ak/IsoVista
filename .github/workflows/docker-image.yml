@@ -126,7 +126,17 @@ jobs:
             test "$(docker image inspect --format '{{.Id}}' "${ref}")" = "${LOCAL_IMAGE_ID}"
           else
             ref="${IMAGE_REF}"
-            docker pull "${ref}"
+            # GHCR can take ~30-60s after push to propagate every manifest referenced by the index.
+            pulled=0
+            for attempt in $(seq 1 10); do
+              if docker pull "${ref}"; then
+                pulled=1
+                break
+              fi
+              echo "docker pull attempt ${attempt}/10 failed; retrying in 10s" >&2
+              sleep 10
+            done
+            test "${pulled}" -eq 1
           fi
           echo "Testing exact image reference: ${ref}"
           # Pin Python set iteration for the Viper fixtures only in this regression container.
@@ -191,6 +201,18 @@ jobs:
             pull_policy="always"
           fi
           echo "Testing image in Chromium: ${image}"
+          if [[ "${pull_policy}" == "always" ]]; then
+            pulled=0
+            for attempt in $(seq 1 10); do
+              if docker pull "${image}"; then
+                pulled=1
+                break
+              fi
+              echo "docker pull attempt ${attempt}/10 failed; retrying in 10s" >&2
+              sleep 10
+            done
+            test "${pulled}" -eq 1
+          fi
           container=$(docker create --pull "${pull_policy}" \
             --env "VITE_BACKEND_URL=${BACKEND_URL}/" \
             --publish 127.0.0.1:18081:8080 \
