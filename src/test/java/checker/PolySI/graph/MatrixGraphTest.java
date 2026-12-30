@@ -43,16 +43,11 @@ class MatrixGraphTest {
 
     private static void assertClosureMatches(boolean[][] expected, boolean[][] actual) {
         assertEquals(expected.length, actual.length);
-        long count = 0;
         for (int i = 0; i < expected.length; i++) {
             for (int j = 0; j < expected.length; j++) {
                 assertEquals(expected[i][j], actual[i][j], "closure mismatch at (" + i + "," + j + ")");
-                if (actual[i][j]) count++;
             }
         }
-        long sum = 0;
-        for (boolean[] row : actual) for (boolean v : row) if (v) sum++;
-        assertEquals(count, sum);
     }
 
     @Test

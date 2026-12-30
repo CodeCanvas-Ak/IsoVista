@@ -34,6 +34,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -58,6 +62,7 @@ public final class RegressionSuite {
         boolean probe = false;
         boolean strict = false;
         String only = null;
+        int jobs = defaultJobs();
         for (int i = 0; i < args.length; i++) {
             String argument = args[i];
             if ("--strict".equals(argument)) {
@@ -66,11 +71,16 @@ public final class RegressionSuite {
                 probe = true;
             } else if ("--only".equals(argument) && i + 1 < args.length) {
                 only = args[++i];
+            } else if ("--jobs".equals(argument)) {
+                if (i + 1 >= args.length) {
+                    throw new IllegalArgumentException("--jobs requires a positive integer argument");
+                }
+                jobs = Integer.parseInt(args[++i]);
             } else {
                 root = Paths.get(argument);
             }
         }
-        List<CaseResult> results = run(root, probe, only);
+        List<CaseResult> results = run(root, probe, only, jobs);
         System.out.print(render(results));
         long bad = results.stream().filter(result -> !CaseResult.OK.equals(result.getOutcome())
                 && !CaseResult.SKIPPED.equals(result.getOutcome())).count();
@@ -88,7 +98,18 @@ public final class RegressionSuite {
     }
 
     public static List<CaseResult> run(Path root, boolean probe, String only) {
-        List<CaseResult> results = new ArrayList<>();
+        return run(root, probe, only, defaultJobs());
+    }
+
+    /**
+     * Runs all selected checks with bounded concurrency. Every check still runs in its own
+     * dedicated JVM, so a native crash or hang stays isolated from the suite and other checks.
+     */
+    public static List<CaseResult> run(Path root, boolean probe, String only, int jobs) {
+        if (jobs < 1) {
+            throw new IllegalArgumentException("Regression jobs must be positive: " + jobs);
+        }
+        List<CheckTask> tasks = new ArrayList<>();
         List<Path> caseDirectories;
         try (var directories = Files.list(root)) {
             caseDirectories = directories.filter(Files::isDirectory).sorted().collect(Collectors.toList());
@@ -104,12 +125,76 @@ public final class RegressionSuite {
                 continue;
             }
             RegressionCase regressionCase = loadCase(manifest);
-            results.addAll(runCase(caseDirectory, regressionCase, probe));
+            for (int index = 0; index < regressionCase.getChecks().size(); index++) {
+                tasks.add(new CheckTask(caseDirectory, regressionCase, index));
+            }
+        }
+
+        List<CaseResult> results = new ArrayList<>();
+        if (jobs == 1 || tasks.size() <= 1) {
+            for (CheckTask task : tasks) {
+                results.add(forkCheck(task.caseDirectory, task.regressionCase, task.index, probe));
+            }
+        } else {
+            ExecutorService pool = Executors.newFixedThreadPool(Math.min(jobs, tasks.size()), runnable -> {
+                Thread thread = new Thread(runnable, "isovista-regression-dispatch");
+                thread.setDaemon(true);
+                return thread;
+            });
+            List<Future<CaseResult>> futures = new ArrayList<>();
+            try {
+                for (CheckTask task : tasks) {
+                    futures.add(pool.submit(() ->
+                            forkCheck(task.caseDirectory, task.regressionCase, task.index, probe)));
+                }
+                for (Future<CaseResult> future : futures) {
+                    try {
+                        results.add(future.get());
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted while waiting for regression checks", e);
+                    } catch (ExecutionException e) {
+                        Throwable cause = e.getCause() == null ? e : e.getCause();
+                        throw new IllegalStateException("Regression check task failed: " + cause, cause);
+                    }
+                }
+            } finally {
+                for (Future<CaseResult> future : futures) {
+                    if (!future.isDone()) {
+                        future.cancel(true);
+                    }
+                }
+                pool.shutdownNow();
+            }
         }
         results.sort(Comparator.comparing(CaseResult::getCaseId)
                 .thenComparing(CaseResult::getChecker)
                 .thenComparing(CaseResult::getIsolation));
         return results;
+    }
+
+    static int defaultJobs() {
+        String configured = System.getProperty("isovista.regression.jobs");
+        if (configured != null && !configured.isBlank()) {
+            try {
+                return Math.max(1, Integer.parseInt(configured.trim()));
+            } catch (NumberFormatException ignored) {
+                // fall back to processor-based default
+            }
+        }
+        return Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
+    }
+
+    private static final class CheckTask {
+        private final Path caseDirectory;
+        private final RegressionCase regressionCase;
+        private final int index;
+
+        private CheckTask(Path caseDirectory, RegressionCase regressionCase, int index) {
+            this.caseDirectory = caseDirectory;
+            this.regressionCase = regressionCase;
+            this.index = index;
+        }
     }
 
     public static RegressionCase loadCase(Path manifest) {
@@ -162,19 +247,11 @@ public final class RegressionSuite {
     private static final long DEFAULT_TIMEOUT_MS = 300_000;
     private static final long STARTUP_GRACE_MS = 15_000;
 
-    private static List<CaseResult> runCase(Path caseDirectory, RegressionCase regressionCase, boolean probe) {
-        List<CaseResult> results = new ArrayList<>();
-        for (int index = 0; index < regressionCase.getChecks().size(); index++) {
-            results.add(forkCheck(caseDirectory, regressionCase, index, probe));
-        }
-        return results;
-    }
-
     /**
      * Runs one check in a forked JVM. The native solvers used by the SMT checkers keep
      * process wide state and are not safe to run twice in one JVM, and a native crash would
      * otherwise kill the whole suite. A check that cannot be forked falls back to the
-     * current JVM.
+     * current JVM (serialized so parallel tasks never execute checkers in-process concurrently).
      */
     private static CaseResult forkCheck(Path caseDirectory, RegressionCase regressionCase, int index, boolean probe) {
         RegressionCheck check = regressionCase.getChecks().get(index);
@@ -186,28 +263,40 @@ public final class RegressionSuite {
         long timeoutMs = check.getTimeoutMs() > 0 ? check.getTimeoutMs() : DEFAULT_TIMEOUT_MS;
 
         String javaExecutable = javaExecutable();
-        String classpath = System.getProperty("java.class.path");
-        if (javaExecutable == null || classpath == null || classpath.isBlank()) {
-            return executeCheck(caseDirectory, regressionCase, check, probe);
+        String rawClasspath = System.getProperty("java.class.path");
+        if (javaExecutable == null || rawClasspath == null || rawClasspath.isBlank()) {
+            synchronized (RegressionSuite.class) {
+                return executeCheck(caseDirectory, regressionCase, check, probe);
+            }
         }
+        String classpath = absoluteClasspath(rawClasspath);
 
         Path output = null;
         Path errors = null;
+        Path workDir = null;
+        Process process = null;
         try {
             output = Files.createTempFile("isovista-regression-", ".out");
             errors = Files.createTempFile("isovista-regression-", ".err");
-            Process process = new ProcessBuilder(javaExecutable,
+            workDir = Files.createTempDirectory("isovista-regression-cwd-");
+            ProcessBuilder builder = new ProcessBuilder(javaExecutable,
                     "-D" + IsolatedCheckerRunner.DEDICATED_JVM_PROPERTY + "=true",
                     "-cp", classpath, CheckExecutor.class.getName(),
-                    caseDirectory.toString(), String.valueOf(index), probe ? "--probe" : "--run")
+                    caseDirectory.toAbsolutePath().toString(), String.valueOf(index), probe ? "--probe" : "--run")
+                    .directory(workDir.toFile())
                     .redirectOutput(output.toFile())
-                    .redirectError(errors.toFile())
-                    .start();
+                    .redirectError(errors.toFile());
+            // Each check runs in its own scratch cwd; keep third_party/ lookups anchored at the caller's root.
+            String rootEnv = builder.environment().get("ISOVISTA_ROOT");
+            if (rootEnv == null || rootEnv.isBlank()) {
+                builder.environment().put("ISOVISTA_ROOT", Paths.get("").toAbsolutePath().normalize().toString());
+            }
+            process = builder.start();
             long startedAt = System.nanoTime();
             boolean finished = process.waitFor(timeoutMs + STARTUP_GRACE_MS, TimeUnit.MILLISECONDS);
             result.setDurationMs((System.nanoTime() - startedAt) / 1_000_000L);
             if (!finished) {
-                util.RuntimeInfoRecorder.destroyProcessTree(process.toHandle());
+                destroyForkedProcess(process);
                 result.setActual("timeout");
                 result.setOutcome(CaseResult.ERROR);
                 result.setDetail("checker process did not finish within " + timeoutMs + " ms");
@@ -223,15 +312,64 @@ public final class RegressionSuite {
             result.setDetail("checker process exited with code " + process.exitValue()
                     + tailOf(errors));
             return result;
-        } catch (IOException | InterruptedException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for regression check " + result.getCaseId(), e);
+        } catch (IOException e) {
             log.warn("Cannot fork a regression check, running it in process: {}", e.toString());
-            return executeCheck(caseDirectory, regressionCase, check, probe);
+            synchronized (RegressionSuite.class) {
+                return executeCheck(caseDirectory, regressionCase, check, probe);
+            }
         } finally {
+            if (process != null && process.isAlive()) {
+                destroyForkedProcess(process);
+            }
             deleteQuietly(output);
             deleteQuietly(errors);
+            deleteTreeQuietly(workDir);
+        }
+    }
+
+    static String absoluteClasspath(String classpath) {
+        Path originalCwd = Paths.get("").toAbsolutePath().normalize();
+        String[] entries = classpath.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator), -1);
+        StringBuilder joined = new StringBuilder();
+        for (String entry : entries) {
+            if (joined.length() > 0) {
+                joined.append(java.io.File.pathSeparator);
+            }
+            Path path = entry.isEmpty() ? originalCwd : Paths.get(entry);
+            if (!path.isAbsolute()) {
+                path = originalCwd.resolve(path);
+            }
+            joined.append(path.normalize());
+        }
+        return joined.toString();
+    }
+
+    private static void deleteTreeQuietly(Path directory) {
+        if (directory == null) {
+            return;
+        }
+        try (var paths = Files.walk(directory)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // best-effort cleanup of per-check scratch directory
+                }
+            });
+        } catch (IOException ignored) {
+            // best-effort cleanup of per-check scratch directory
+        }
+    }
+
+    private static void destroyForkedProcess(Process process) {
+        util.RuntimeInfoRecorder.destroyProcessTree(process.toHandle());
+        try {
+            process.waitFor(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

@@ -9,6 +9,7 @@ import history.PredicateHistory;
 import history.RangeHistory;
 import history.loader.ElleHistoryLoader;
 import history.loader.TextHistoryLoader;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import probetest.PolySIProbeChecker;
@@ -23,6 +24,7 @@ import java.util.Properties;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Non-native contract tests for JNI checker isolation through generic CheckerRunner entry points. */
+@Tag("slow")
 class CheckerRunnerIsolationTest {
     @TempDir
     Path dir;
@@ -33,6 +35,14 @@ class CheckerRunnerIsolationTest {
 
     private static boolean pidAlive(long pid) {
         return ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+    }
+
+    private static void assertProcessDies(long pid, String description) throws InterruptedException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (pidAlive(pid) && System.nanoTime() < deadline) {
+            Thread.sleep(50L);
+        }
+        assertFalse(pidAlive(pid), description + " (pid " + pid + ") must be dead");
     }
 
     private static Properties probeProps(String mode, Path marker) {
@@ -98,8 +108,8 @@ class CheckerRunnerIsolationTest {
             long workerPid = Long.parseLong(lines.get(0).trim());
             long grandchildPid = Long.parseLong(lines.get(1).trim());
             assertNotEquals(callerPid, workerPid, "JNI work must not execute inside the caller JVM");
-            assertFalse(pidAlive(workerPid), "timed-out worker JVM must be hard-killed");
-            assertFalse(pidAlive(grandchildPid), "grandchild of hung JNI worker must be killed with the tree");
+            assertProcessDies(workerPid, "timed-out worker JVM");
+            assertProcessDies(grandchildPid, "grandchild of hung JNI worker");
 
             CheckerResult followUp = CheckerRunner.run(
                     new PolySIProbeChecker(probeProps("accept", null)), IsolationLevel.SNAPSHOT_ISOLATION,

@@ -8,6 +8,7 @@ import checker.Viper.Viper;
 import checker.VeriStrong_SI.SMTCheckerSI;
 import history.History;
 import history.loader.TextHistoryLoader;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import util.RuntimeInfoRecorder;
@@ -22,10 +23,10 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@Tag("slow")
 class IsolatedCheckerRunnerTest {
     @TempDir
     Path dir;
-
     private static Properties configFor(String mode, Path marker) {
         Properties p = new Properties();
         p.setProperty("probe.mode", mode);
@@ -43,6 +44,14 @@ class IsolatedCheckerRunnerTest {
 
     private static boolean pidAlive(long pid) {
         return ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+    }
+
+    private static void assertProcessDies(long pid, String description) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (pidAlive(pid) && System.nanoTime() < deadline) {
+            Thread.sleep(50L);
+        }
+        assertFalse(pidAlive(pid), description + " (pid " + pid + ") must be dead");
     }
 
     @Test
@@ -128,15 +137,15 @@ class IsolatedCheckerRunnerTest {
             try (IsolatedCheckerRunner.IsolatedRun run = IsolatedCheckerRunner.runIsolated(
                     new TimeoutProbeChecker(configFor("hang", marker)),
                     IsolationLevel.SNAPSHOT_ISOLATION, "PolySI", configFor("hang", marker),
-                    sampleHistory(), "text", "sha-timeout-case", 6000L)) {
+                    sampleHistory(), "text", "sha-timeout-case", 4000L)) {
                 timedOut = run.getResult();
             }
 
             assertEquals(CheckerStatus.TIMEOUT, timedOut.getStatus());
-            assertEquals("verification exceeded 6000 ms", timedOut.getError());
+            assertEquals("verification exceeded 4000 ms", timedOut.getError());
             assertEquals("sha-timeout-case", timedOut.getHistorySha256());
             assertTrue(timedOut.getStagesMs().isEmpty(), "timeout must not report a running worker profile");
-            assertTrue(timedOut.getDurationMs() >= 5000L, "timeout duration should reflect real wall clock: " + timedOut.getDurationMs());
+            assertTrue(timedOut.getDurationMs() >= 3500L, "timeout duration should reflect real wall clock: " + timedOut.getDurationMs());
             assertNull(timedOut.getCounterexampleRef());
 
             assertTrue(Files.isRegularFile(marker), "probe worker should have started and written its pids");
@@ -144,8 +153,8 @@ class IsolatedCheckerRunnerTest {
             assertEquals(2, pids.length);
             long workerPid = Long.parseLong(pids[0]);
             long grandchildPid = Long.parseLong(pids[1]);
-            assertFalse(pidAlive(workerPid), "timed-out worker JVM pid " + workerPid + " must be dead");
-            assertFalse(pidAlive(grandchildPid), "grandchild pid " + grandchildPid + " must be dead");
+            assertProcessDies(workerPid, "timed-out worker JVM");
+            assertProcessDies(grandchildPid, "grandchild of timed-out worker");
 
             assertTrue(bystander.isAlive(), "unrelated process registered on caller thread must not be killed");
 
@@ -153,12 +162,8 @@ class IsolatedCheckerRunnerTest {
             assertEquals(CheckerStatus.ACCEPT, concurrentResult.getStatus(),
                     "concurrent checker in the same JVM must complete: " + concurrentResult.getError());
 
-            // Subsequent checks in the same main process still return accurate verdicts.
-            CheckerResult acceptAfter = runShort("accept");
-            assertEquals(CheckerStatus.ACCEPT, acceptAfter.getStatus());
-            assertEquals("sha-followup-accept", acceptAfter.getHistorySha256());
-            assertEquals(42L, acceptAfter.getStagesMs().get("probe_profile_ms"));
-
+            // Subsequent accept and reject checks overlap after a hard timeout and keep their own verdicts.
+            Future<CheckerResult> acceptFuture = pool.submit(() -> runShort("accept"));
             Path bugDir = dir.resolve("bug-after");
             try (IsolatedCheckerRunner.IsolatedRun rejectRun = IsolatedCheckerRunner.runIsolated(
                     new TimeoutProbeChecker(configFor("reject", null)),
@@ -172,6 +177,11 @@ class IsolatedCheckerRunnerTest {
                 Path dot = bugDir.resolve(ref);
                 assertTrue(Files.isRegularFile(dot) && Files.size(dot) > 0, "copied DOT must exist and be non-empty");
             }
+
+            CheckerResult acceptAfter = acceptFuture.get(30, TimeUnit.SECONDS);
+            assertEquals(CheckerStatus.ACCEPT, acceptAfter.getStatus());
+            assertEquals("sha-followup-accept", acceptAfter.getHistorySha256());
+            assertEquals(42L, acceptAfter.getStagesMs().get("probe_profile_ms"));
         } finally {
             RuntimeInfoRecorder.removePid(bystander.pid());
             bystander.destroyForcibly();

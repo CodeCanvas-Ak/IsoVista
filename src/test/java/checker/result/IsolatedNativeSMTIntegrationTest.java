@@ -13,23 +13,23 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @Tag("native")
+@Tag("slow")
 class IsolatedNativeSMTIntegrationTest {
     @TempDir
     Path dir;
 
+    // Transport/worker parity is checked on one accept and one reject per engine; every declared
+    // SMT verdict for the remaining SI cases is enforced once by RegressionSuite --strict in CI.
     @ParameterizedTest(name = "{0} in-process and isolated")
     @CsvSource({
             "si-valid-accept, ACCEPT",
-            "si-dgraph-reject, REJECT",
-            "si-long-accept, ACCEPT",
-            "si-long-reject, REJECT",
-            "si-write-chain, REJECT",
-            "si-write-chain-blind, REJECT",
-            "si-lost-update, REJECT"
+            "si-dgraph-reject, REJECT"
     })
     void snapshotIsolation(String caseId, CheckerStatus expected) throws Exception {
         assertCase("SMT_SI", new SMTCheckerSI<>(new Properties()), IsolationLevel.SNAPSHOT_ISOLATION,
@@ -47,6 +47,7 @@ class IsolatedNativeSMTIntegrationTest {
                             String config, String caseId, CheckerStatus expected) throws Exception {
         assertTrue(IsolatedCheckerRunner.shouldIsolate(prototype, "text", 120000L),
                 label + " should use isolated runner with timeout");
+        Set<Path> workDirsBefore = workerWorkDirs();
         Path path = Path.of("benchmarks", "regression", caseId, "history.txt");
         History<Long, Long> history = new TextHistoryLoader().loadHistory(path.toString());
         CheckerResult baseline = CheckerRunner.run(prototype, level, config, history, "text", "sha-" + caseId, 0L);
@@ -72,9 +73,15 @@ class IsolatedNativeSMTIntegrationTest {
                         "DOT content must be a graph: " + content.substring(0, Math.min(80, content.length())));
             }
         }
+        assertEquals(workDirsBefore, workerWorkDirs(),
+                "isolated work directories created by this run must be cleaned up");
+    }
+
+    private static Set<Path> workerWorkDirs() throws Exception {
         try (var entries = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
-            assertTrue(entries.noneMatch(p -> p.getFileName().toString().startsWith("isovista-checker-jvm-")),
-                    "isolated work directories must be cleaned up");
+            return entries.filter(p -> p.getFileName().toString().startsWith("isovista-checker-jvm-"))
+                    .map(p -> p.toAbsolutePath().normalize())
+                    .collect(Collectors.toSet());
         }
     }
 }

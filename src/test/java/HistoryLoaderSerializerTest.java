@@ -146,4 +146,52 @@ public class HistoryLoaderSerializerTest {
 
         assertTrue(error.getMessage().contains("line 2"));
     }
+
+    @Test
+    void elleErrorValuesInScalarStringAndNestedVectorFormsDoNotBreakFollowingTransactions(@TempDir Path tempDir)
+            throws IOException {
+        Path file = tempDir.resolve("errors.edn");
+        Files.writeString(file, String.join("\n",
+                "{:index 0, :type :ok, :process 10, :value [[:append 0 1]]}",
+                "{:index 1, :type :fail, :process 11, :value [[:append 0 2]], :error :quorum}",
+                "{:index 2, :type :fail, :process 12, :value [[:append 1 3]], :error [:abort [:timeout, \"close, ] bracket\"]], :time 99}",
+                "{:index 3, :type :fail, :process 13, :value [[:append 1 4]], :error \"timeout, ] retry\"}",
+                "{:index 4, :type :ok, :process 14, :value [[:append 0 5]]}",
+                ""));
+
+        History<Integer, ElleValue> history = new history.loader.ElleHistoryLoader().loadHistory(file.toString());
+
+        assertEquals(2, history.getTransactions().size(), "only :ok records become transactions");
+        assertTrue(history.getTransactions().values().stream().allMatch(Transaction::isSuccess),
+                ":ok transactions loaded from Elle must be marked committed");
+        assertEquals(3, history.getAbortedWrites().size(), "all three :fail writes are recorded as aborted");
+        assertEquals(java.util.Set.of(0L, 4L), history.getSessions().keySet(),
+                "processes 10..14 must map in encounter order to sessions 0..4 (proving every :error value advanced cleanly)");
+        assertEquals(1, history.getSession(0L).getTransactions().size());
+        assertEquals(List.of(1L), history.getSession(4L).getTransactions().stream().map(Transaction::getId).collect(Collectors.toList()));
+        assertEquals("ElleAppend(5)", history.getSession(4L).getTransactions().get(0).getOps().get(0).getValue().toString());
+    }
+
+    @Test
+    void elleLoaderReuseDoesNotLeakProcessMappingsAcrossFiles(@TempDir Path tempDir) throws IOException {
+        Path firstFile = tempDir.resolve("first.edn");
+        Path secondFile = tempDir.resolve("second.edn");
+        Files.writeString(firstFile,
+                "{:index 0, :type :ok, :process 100, :value [[:append 0 11]]}\n"
+                        + "{:index 1, :type :ok, :process 7, :value [[:append 0 12]]}\n");
+        Files.writeString(secondFile,
+                "{:index 0, :type :ok, :process 7, :value [[:append 0 21]]}\n"
+                        + "{:index 1, :type :ok, :process 8, :value [[:append 0 22]]}\n");
+
+        history.loader.ElleHistoryLoader loader = new history.loader.ElleHistoryLoader();
+        History<Integer, ElleValue> first = loader.loadHistory(firstFile.toString());
+        History<Integer, ElleValue> second = loader.loadHistory(secondFile.toString());
+
+        assertEquals(java.util.Set.of(0L, 1L), second.getSessions().keySet(),
+                "a second load must restart process-to-session numbering from 0");
+        assertEquals(Integer.valueOf(21), second.getSession(0L).getTransactions().get(0).getOps().get(0).getValue().getLastElement(),
+                "process 7 in the second file must be session 0, not the session it had in the first file");
+        assertEquals(Integer.valueOf(22), second.getSession(1L).getTransactions().get(0).getOps().get(0).getValue().getLastElement());
+        assertEquals(2, first.getTransactions().size(), "later loads must not mutate previously returned histories");
+    }
 }

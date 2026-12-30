@@ -33,7 +33,7 @@ RUN ln -s /lib/x86_64-linux-gnu/libmonosat.so /lib/x86_64-linux-gnu/liblibmonosa
 COPY third_party ./third_party
 # Java checkers use the bundled JNI library. Build the Python binding used by Viper.
 RUN cmake -S third_party/monosat -B /tmp/monosat-build -DPYTHON=ON -DBUILD_STATIC=OFF -DSHOW_GIT_VERSION=OFF \
-    && cmake --build /tmp/monosat-build --parallel 2 \
+    && cmake --build /tmp/monosat-build --parallel "$(nproc)" \
     && cmake --install /tmp/monosat-build \
     && rm -rf /tmp/monosat-build
 

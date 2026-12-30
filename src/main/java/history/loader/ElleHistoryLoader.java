@@ -28,13 +28,15 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
 
     @Override
     @SneakyThrows
-    public History<Integer, ElleValue> loadHistory(String path) {
+    public synchronized History<Integer, ElleValue> loadHistory(String path) {
         try (var in = new BufferedReader(new FileReader(path))) {
             return parseFile(in);
         }
     }
 
     private History<Integer, ElleHistoryLoader.ElleValue> parseFile(BufferedReader reader) {
+        sessionIdMap = new HashMap<>();
+        minSessionId = 0;
         var history = new History<Integer, ElleHistoryLoader.ElleValue>();
         reader.lines().forEachOrdered(line -> parseLine(history, CharBuffer.wrap(line)));
         return history;
@@ -42,6 +44,9 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
 
     private void parseLine(History<Integer, ElleHistoryLoader.ElleValue> history, CharBuffer line) {
         // todo: Handle timeout
+        if (line.toString().trim().isEmpty()) {
+            return;
+        }
         assertEq(line.charAt(0), '{');
         advance(line, 1);
 
@@ -50,7 +55,7 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
         ArrayList<Triple<Operation.Type, Integer, ElleValue>> txnValue = null;
         Integer txnProcess = null;
         LogType type = null;
-        while (line.charAt(0) != '}') {
+        while (line.hasRemaining() && line.charAt(0) != '}') {
             var result = keyRegex.matcher(line.duplicate());
 
             if (!result.lookingAt()) {
@@ -115,6 +120,7 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
 
         var txnId = history.getTransactions().size();
         var txn = history.addTransaction(session, txnId);
+        txn.setSuccess(true);
 
         txnValue.forEach(v -> history.addOperation(txn, v.getLeft(), v.getMiddle(), v.getRight()));
     }
@@ -232,18 +238,60 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
         return list;
     }
 
+    /** Consumes one EDN :error value (keyword, string, or vector) without swallowing the next key or '}'. */
     private void parseErrorList(CharBuffer s) {
+        if (!s.hasRemaining()) {
+            return;
+        }
         if (s.charAt(0) == '[') {
-            advance(s, 1);
-
-            while (s.charAt(0) != ']') {
+            int depth = 0;
+            boolean inString = false;
+            boolean escaped = false;
+            while (s.hasRemaining()) {
+                char c = s.charAt(0);
                 advance(s, 1);
+                if (inString) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (c == '\\') {
+                        escaped = true;
+                    } else if (c == '"') {
+                        inString = false;
+                    }
+                    continue;
+                }
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '[') {
+                    depth++;
+                } else if (c == ']' && --depth == 0) {
+                    return;
+                }
+            }
+            return;
+        }
+        if (s.charAt(0) == '"') {
+            advance(s, 1);
+            boolean escaped = false;
+            while (s.hasRemaining()) {
+                char c = s.charAt(0);
+                advance(s, 1);
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    return;
+                }
+            }
+            return;
+        }
+        while (s.hasRemaining()) {
+            char c = s.charAt(0);
+            if (c == ',' || c == '}' || c == ']' || Character.isWhitespace(c)) {
+                return;
             }
             advance(s, 1);
-        } else {
-            while (s.charAt(0) != ',') {
-                advance(s, 1);
-            }
         }
     }
 
@@ -255,7 +303,7 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
 
     private CharBuffer skipCommaAndSpace(CharBuffer s) {
         int i = 0;
-        while (s.charAt(i) == ',' || s.charAt(i) == ' ') {
+        while (i < s.remaining() && (s.charAt(i) == ',' || Character.isWhitespace(s.charAt(i)))) {
             i++;
         }
 

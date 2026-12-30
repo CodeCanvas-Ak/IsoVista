@@ -12,6 +12,8 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>11</maven.compiler.source>
         <maven.compiler.target>11</maven.compiler.target>
+        <!-- Default developer loop: fast unit + H2 JDBC tests. Pre-merge runs slow-tests and native-tests. -->
+        <excludedGroups>native,slow</excludedGroups>
     </properties>
 
     <dependencies>
@@ -130,6 +132,7 @@
                 <version>3.5.4</version>
                 <configuration>
                     <forkNode implementation="org.apache.maven.plugin.surefire.extensions.SurefireForkNodeFactory"/>
+                    <excludedGroups>${excludedGroups}</excludedGroups>
                 </configuration>
             </plugin>
             <plugin>
@@ -143,6 +146,7 @@
                         </goals>
                         <configuration>
                             <shadedArtifactAttached>true</shadedArtifactAttached>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
@@ -155,4 +159,27 @@
             </plugin>
         </plugins>
     </build>
+
+    <!-- Test tiers:
+         - mvn test                      : default local fast loop (excludes native and slow tags).
+         - mvn -Pslow-tests test/package : pre-merge non-native gate (fast + slow non-native, excludes native).
+         - mvn -Pnative-tests test       : pre-merge native gate (all native tags; needs Linux + native .so libraries).
+         Full benchmarks/regression manifest (strict mode, 109 checks) runs once per merge in Docker Image CI. -->
+    <profiles>
+        <!-- Pre-merge non-native tier: fast non-native tests plus process-isolation slow tests. -->
+        <profile>
+            <id>slow-tests</id>
+            <properties>
+                <excludedGroups>native</excludedGroups>
+            </properties>
+        </profile>
+        <!-- Pre-merge native tier: every native JUnit check, including native slow tests. -->
+        <profile>
+            <id>native-tests</id>
+            <properties>
+                <excludedGroups></excludedGroups>
+                <groups>native</groups>
+            </properties>
+        </profile>
+    </profiles>
 </project>

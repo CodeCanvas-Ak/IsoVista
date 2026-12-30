@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Tag("native")
+@Tag("slow")
 class CounterexampleNativeIntegrationTest {
     @TempDir
     Path dir;

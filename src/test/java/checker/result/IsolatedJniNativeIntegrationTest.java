@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Native JNI end-to-end tests for generic CheckerRunner and Main CLI isolation. */
 @Tag("native")
+@Tag("slow")
 class IsolatedJniNativeIntegrationTest {
     @TempDir
     Path dir;
