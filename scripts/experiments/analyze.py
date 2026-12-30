@@ -11,7 +11,7 @@ from pathlib import Path
 import matplotlib
 import yaml
 
-from protocol import CAPABILITIES, check_group, verify_checker, viper_hash_seed
+from protocol import CAPABILITIES, CAPTURE_INPUTS, check_group, verify_checker, viper_hash_seed
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -92,7 +92,7 @@ def verify_inputs(config, root, *, frozen):
     for case in config["cases"]:
         name = case["id"]
         files = {"history": f"inputs/{name}.txt"} if config["schema_version"] == 1 else {
-            key: f"plans/{name}/{key}.json" for key in ("plan", "schedule") if key in case}
+            key: f"plans/{name}/{key}.json" for key in CAPTURE_INPUTS if key in case}
         if not isinstance(pins[name], dict) or set(pins[name]) != set(files):
             raise ValueError(f"Invalid input hashes for {name}")
         for key, relative in files.items():

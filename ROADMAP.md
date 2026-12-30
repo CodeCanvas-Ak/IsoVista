@@ -11,6 +11,7 @@
 - **Web**　Vue → FastAPI 队列 → 每次运行的独立目录 → Java CLI → 归档索引。Web 导入只开放 text 和 Elle。
 - **批量实验**　Python 解析 YAML，导入 text 或在 PostgreSQL 采集，冻结历史，逐项在独立容器和 JVM 中检查，离线重建报告。 [寄存器覆盖工具](docs/guides/run-si-experiment.md#register-behaviour-coverage)按隔离级别汇总失败尝试的 SQLSTATE。可用 `--candidates` 从 Java 计划池补缺，附加 `--probe-retry` 时尝试反向写入顺序。[自适应实验](docs/guides/run-si-experiment.md#run-an-adaptive-coverage-campaign)按实际缺口选择受控调度或生成新计划，逐轮采集、检查和更新覆盖，支持离线复核。[定向合成](docs/guides/run-si-experiment.md#synthesize-register-plans-and-compare-schedules)支持 2 至 64 个会话组合七种读写目标及丢失更新、环形写偏斜。自适应实验加 `--directed --directed-sessions N` 可一次合成多个缺口。[逐边对照](docs/guides/run-si-experiment.md#break-a-write-skew-ring)用 `read_changes.py --directed-pair` 核对读值和写者，`cross_spec.py` 用相同历史分别验证 SI 和串行化。只有重新采集观察到的行为才算覆盖。
 - **[依赖图实验](docs/guides/run-si-experiment.md#compile-a-dependency-graph)**　`dependency_graph.py` 根据 RW、WR 约束生成单写者寄存器计划、最少读值变化的串行对照和逐边翻转。可用 `graph_source.py` 从已提交历史提取图，`graph_report.py` 从真实轨迹重建依赖，输出 JSON 或桌面 HTML 对照。
+- **[多写者与多事务](docs/guides/run-si-experiment.md#solve-version-and-session-orders)**　`version_experiment.py` 接收会话划分、写者集合、读来源和 WW 偏序。`version_order.py` 联合求解 WW、WR、RW 和会话顺序。v2 可附带固定哈希的 `constraints.json`，采集、恢复、重采和离线报告均复核约束。`graph_report.py` 区分实测版本顺序和历史允许的其他解释。`version_report.py` 核对仅改变会话分组的对照。
 - **反例归约**　[保留标记环](docs/guides/run-history-reduction.md#preserve-a-marked-cycle)可用 `--preserve-cycle` 指定 PolySI 的参考 DOT，逐次核对事务编号、方向和依赖标签。
 
 ### 1.2 按任务定位

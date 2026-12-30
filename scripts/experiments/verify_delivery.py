@@ -9,13 +9,15 @@ from pathlib import Path
 import yaml
 
 from analyze import collect, completed, load, sha256, verify_inputs
-from protocol import CAPABILITIES
+from protocol import CAPABILITIES, CAPTURE_INPUTS
 from capture import inspect_capture, plan_hashes
 
 
 def required_evidence(source, name):
     paths = {f"captures/{name}/{file}" for file in ("trace.jsonl", "capture.json", "history.txt")}
     paths.add(f"plans/{name}/plan.json")
+    if "constraints" in source:
+        paths.add(f"plans/{name}/constraints.json")
     if "schedule" in source:
         paths.update({f"plans/{name}/schedule.json", f"captures/{name}/schedule.json"})
     return paths
@@ -71,13 +73,13 @@ def prepare(archive, output):
                 case = dict(id=name, expected=source["expected"], history=(archive / cases[name]["history"]).as_posix())
             else:
                 case = source.copy()
-                for field in ("plan", "schedule"):
+                for field in CAPTURE_INPUTS:
                     if field in case:
                         case[field] = (archive / "plans" / name / (field + ".json")).as_posix()
             spec["input_sha256"][name] = (
                 {"history": cases[name]["sha256"]} if mode == "replay" else
                 {key: cases[name]["evidence"][f"plans/{name}/{key}.json"]
-                 for key in ("plan", "schedule") if key in source})
+                 for key in CAPTURE_INPUTS if key in source})
             spec["cases"].append(case)
         (output / (mode + ".yaml")).write_text(yaml.safe_dump(spec), encoding="utf-8")
 
@@ -96,8 +98,10 @@ def compare(original, other, recapture):
             raise ValueError(f"Different expectation: {name}")
         if recapture:
             schedule = f"plans/{name}/schedule.json"
+            constraints = f"plans/{name}/constraints.json"
             if (case["plan_sha256"] != new["plan_sha256"] or case["db_isolation"] != new["db_isolation"]
                     or case.get("reads") != new.get("reads")
+                    or case["evidence"].get(constraints) != new["evidence"].get(constraints)
                     or case["evidence"].get(schedule) != new["evidence"].get(schedule)):
                 raise ValueError(f"Different plan, schedule or isolation: {name}")
         elif case["sha256"] != new["sha256"]:
@@ -202,6 +206,7 @@ def verify_group(root, spec, observations):
         name = source["id"]
         if (source["expected"] != actual["expected"] or source.get("db_isolation") != actual.get("db_isolation")
                 or ("schedule" in source) != ("schedule" in actual)
+                or ("constraints" in source) != ("constraints" in actual)
                 or cases[name]["history"] != f"inputs/{name}.txt"):
             raise ValueError(f"Different recovery case: {name}")
     known = 0

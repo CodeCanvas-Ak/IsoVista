@@ -16,7 +16,7 @@ import yaml
 
 from analyze import analyze, sha256, validate_measurement, verify_inputs, verify_limits
 
-from protocol import CAPABILITIES, CHECKERS, check_group, verify_checker, viper_hash_seed
+from protocol import CAPABILITIES, CAPTURE_INPUTS, CHECKERS, check_group, verify_checker, viper_hash_seed
 
 JAR = "/app/DBTest-1.0-SNAPSHOT-shaded.jar"
 MIB = 1024 ** 2
@@ -68,7 +68,7 @@ def load_config(path, *, frozen=False):
         seen.add(name)
         if version == 2:
             if frozen:
-                for field in ("plan", "schedule"):
+                for field in CAPTURE_INPUTS:
                     if field in case:
                         case[field] = (path.parent / "plans" / name / (field + ".json")).as_posix()
             continue

@@ -9,9 +9,10 @@ import uuid
 from collections import defaultdict, deque
 
 import directed
+import version_order as vo
 import dependency_graph as graph
 from analyze import load, sha256, verify_evidence, verify_inputs
-from protocol import CAPABILITIES
+from protocol import CAPABILITIES, CAPTURE_INPUTS
 
 ISOLATIONS = {
     "TRANSACTION_READ_COMMITTED": (2, [0, 1], "reject"),
@@ -82,10 +83,11 @@ def validate(config, root):
     spec = CAPABILITIES[config["checkers"][0]]["resolved_isolation"]
     for case in config["cases"]:
         keys = {"id", "plan", "db_isolation", "expected"}
-        if (set(case) not in (keys, keys | {"schedule"}) or not isinstance(case["db_isolation"], str)
+        if (set(case) not in (keys, keys | {"schedule"}, keys | {"schedule", "constraints"})
+                or not isinstance(case["db_isolation"], str)
                 or case["db_isolation"] not in ISOLATIONS):
             raise ValueError(f"Invalid capture case {case['id']}")
-        for key in ("plan", "schedule"):
+        for key in CAPTURE_INPUTS:
             if key in case and (not isinstance(case[key], str) or not (root / case[key]).is_file()):
                 raise ValueError(f"Missing {key} for {case['id']}")
         try:
@@ -94,11 +96,16 @@ def validate(config, root):
             raise ValueError(f"Invalid JSON in register plans: {case['id']}") from error
         if not isinstance(plan, dict):
             raise ValueError(f"Invalid register plan: {case['id']}")
+        if vo.is_versioned(plan) != ("constraints" in case):
+            raise ValueError("Versioned plan requires its constraints and schedule")
         if plan.get("generator") == directed.GENERATOR:
             if "schedule" not in case:
                 raise ValueError("Directed plan requires its schedule")
             gates = load(root / case["schedule"])
-            if graph.is_graph(plan):
+            if vo.is_versioned(plan):
+                actual, _ = vo.identify(load(root / case["constraints"]), plan, gates, case)
+                expected = vo.predictions(actual)[spec]["expected"]
+            elif graph.is_graph(plan):
                 proof, _ = graph.identify(plan, gates, case["db_isolation"], case["id"])
                 expected = proof[spec]["expected"]
             else:
@@ -367,13 +374,18 @@ def inspect_capture(source, plan, evidence):
         if (not summary["schedule_complete"] or summary["schedule_sha256"] != sha256(plan / "schedule.json")
                 or summary["schedule_sha256"] != sha256(evidence / "schedule.json")):
             raise ValueError("Schedule not confirmed")
-        result["reads"] = verify_control(events, history, isolation, document, load(plan / "schedule.json"), source.get("id"))
+        gates = load(plan / "schedule.json")
+        if vo.is_versioned(document):
+            actual, versions = vo.identify(load(plan / "constraints.json"), document, gates, source)
+            result["reads"] = vo.verify_events(document, gates, events, actual, versions)
+        else:
+            result["reads"] = verify_control(events, history, isolation, document, gates, source.get("id"))
     return result
 
 
 def plan_hashes(config, archive):
     return {case["id"]: {key: sha256(archive / "plans" / case["id"] / (key + ".json"))
-                         for key in ("plan", "schedule") if key in case}
+                         for key in CAPTURE_INPUTS if key in case}
             for case in config["cases"]}
 
 
@@ -382,7 +394,7 @@ def freeze(config, root, archive, image, jar, *, checkpoint=None):
     for source in config["cases"]:
         plan = archive / "plans" / source["id"]
         plan.mkdir(parents=True)
-        for key in ("plan", "schedule"):
+        for key in CAPTURE_INPUTS:
             if key in source:
                 shutil.copyfile(root / source[key], plan / (key + ".json"))
     verify_inputs(config, archive, frozen=True)
@@ -425,7 +437,7 @@ def verify_sources(config, archive, root, cases):
         if (case["id"], case["db_isolation"], case["expected"]) != (
                 source["id"], source["db_isolation"], source["expected"]):
             raise ValueError("Capture identity changed")
-        for key in ("plan", "schedule"):
+        for key in CAPTURE_INPUTS:
             if key in source and sha256(root / source[key]) != sha256(archive / "plans" / case["id"] / (key + ".json")):
                 raise ValueError(f"Changed {key} for {case['id']}")
         verify_evidence(archive, case)

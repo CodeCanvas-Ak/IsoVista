@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 
 
+CAPTURE_INPUTS = ("plan", "schedule", "constraints")
+
+
 def register_capabilities(entries):
     """Expose only catalog entries approved for text register comparisons."""
     capabilities = {}

@@ -31,6 +31,10 @@ def reconstruct(index, count):
 def report(root, inspected):
     _, config, cases, checks = inspected
     plan = json.loads((root / "plans/directed/plan.json").read_bytes())
+    from version_order import is_versioned
+    if is_versioned(plan):
+        from version_report import report as version_report
+        return version_report(root, inspected)
     n, edges = graph.recover(plan)
     target = cases["directed"]
     level = target["db_isolation"]

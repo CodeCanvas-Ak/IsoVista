@@ -20,6 +20,10 @@ def diagram(n, edges, spec, changed):
         else:
             a, b = f"C{edge.writer}", f"S{edge.reader}"
         arcs.append((a, b, f"K{k} {edge.kind}" + (" *" if k in changed else "")))
+    return render_arcs(arcs)
+
+
+def render_arcs(arcs):
     # Mark every arc lying on a directed cycle, including overlapping cycles.
     reached = {x: set() for a, b, _ in arcs for x in (a, b) if x}
     for a, b, _ in arcs:
@@ -45,6 +49,9 @@ def diagram(n, edges, spec, changed):
 
 
 def render(data, confirmed):
+    if "transactions" in data:
+        from version_view import render_versions
+        return render_versions(data, confirmed, render_arcs)
     tabs, panels = [], []
     for index, (name, row) in enumerate(data["cases"].items()):
         title = {"directed": "目标交错", "serial": "最接近的串行对照"}.get(name, "翻转 K" + name[5:])

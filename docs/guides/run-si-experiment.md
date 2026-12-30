@@ -332,6 +332,35 @@ python scripts/experiments/graph_source.py result/diamond/inputs/directed.txt re
 
 The extractor requires zero initialization, one transaction per nonzero session and at most one business write per key. It rejects repeated identical dependency rows. It records the source digest, original transaction and session IDs and read, source and write line numbers. Read-only constants and local reads add no cross-transaction dependencies. Verification checks the normalized typed graph after fresh collection. Original key identities, operation order and history bytes can differ.
 
+### Solve version and session orders
+
+Use [the multi-writer skew example](../../examples/plans/version-skew.json) with the disposable PostgreSQL setup above. Start from the repository root with new output paths.
+
+```sh
+python scripts/experiments/version_experiment.py examples/plans/version-skew.json --target TRANSACTION_REPEATABLE_READ --orders 4 --repeats 1 --image isovista:local --output result/versions-input
+python scripts/experiments/run.py result/versions-input/experiment.yaml --output result/versions
+python scripts/experiments/cross_spec.py result/versions --prepare result/versions-si.yaml
+python scripts/experiments/run.py result/versions-si.yaml --output result/versions-si
+python scripts/experiments/graph_report.py result/versions --cross result/versions-si --html result/versions.html
+```
+
+| JSON field | Meaning |
+| --- | --- |
+| `sessions` | Each row lists one session's transactions in execution order. Use at least two equally sized rows, with IDs 1 through N in row order and N at most 16. |
+| `writers` | The first row lists the writers of K1, the second those of K2 and so on. Each transaction writes a given key at most once. Row order within a key has no effect. Write values are 1-based positions in sorted writer IDs, independent of commit time. |
+| `reads` | Each row is `[reader, key, source transaction]`. Zero denotes the initial value. A transaction performs its reads in the listed order before writing. |
+| `ww` | Each row is `[key, earlier writer, later writer]`. These constraints are partial and apply to collection. Use `[]` to leave the version order open. |
+
+The planner supports 1–64 keys, 1–128 reads and at most 4,096 combinations before filtering, computed as the product of the factorials of the per-key writer counts. Exceeding the bound stops generation. The planner tests every permitted combination for a common timeline. Session order (SO) requires a commit before the next transaction starts. WW links successive writers. WR links a source to its reader. RW links a reader to the next overwrite by another transaction when the immediate successor is external. READ COMMITTED uses separate statement reads and a write/commit block. REPEATABLE READ uses one snapshot per transaction and requires the previous conflicting writer to commit before that snapshot. A cyclic timeline cannot be scheduled.
+
+`--orders` selects up to 64 feasible orders in deterministic order, default 1. Each uses the same plan and read sources. The serial control keeps the first selected WW chains and SO, minimizing changed read slots by subset dynamic programming. Each candidate next transaction must have all required predecessors in the prefix. Its cost counts reads whose latest committed writer in that prefix differs from the target. The reported minimum is conditional on those WW chains. The default checker group is PolySER and SMT_SER with three repeats. Each case pins the plan, schedule and constraints file. The ordinary replay and recapture commands apply.
+
+The desktop diagrams show the measured chains. The checker input contains session order and read values but omits the measured commit order. Predictions therefore search all version orders again without collection-only WW constraints. A rejection requires excluding every combination. The JSON includes the number considered, a feasible order or a sample cycle, and separate fixed-order results. See [an alternative legal order](../../examples/plans/version-alternate.json) and [a lost update](../../examples/plans/version-lost.json). Both run at READ COMMITTED. Use `--html` with Graphviz installed, or omit it for JSON alone.
+
+For a session-only comparison run [two sessions](../../examples/plans/version-session.json) and [four independent sessions](../../examples/plans/version-independent.json) at READ COMMITTED with identical checker and budget settings. Run `python scripts/experiments/version_report.py result/two result/four` on the two capture archives. This compares the directed cases and requires matching operations, values, transaction IDs, measured WW chains, database, driver, image and checker settings.
+
+To re-synthesize from text, run `python scripts/experiments/graph_source.py result/versions/inputs/directed.txt result/extracted --versioned`. Feed `result/extracted/graph.json` to `version_experiment.py`, collect again, then repeat the extraction command with `--verify result/new-capture`. The extractor normalizes session, transaction and key IDs, preserves session and read order, and omits read-only constants. It leaves WW unconstrained because numeric write values do not establish commit order. Verification checks the original digest, normalized sessions, writer sets and read sources. Unsupported inputs include in-session interleaving, business reads after writes, repeated writes to a key within a transaction, and nonzero initialization.
+
 ### Run an adaptive coverage campaign
 
 Use one complete version 2 archive that already contains the target isolation. The example below allows at most five additional PostgreSQL captures. Run the first command with the disposable instance and environment variables described above. It uses the baseline image ID, connection reference, checker list, limits and repeat count. Each round runs one plan, so five rounds with three checkers and three repeats can start up to 45 checker jobs. The round limit does not change transaction retry limits.
