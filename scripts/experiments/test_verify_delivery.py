@@ -10,7 +10,8 @@ import yaml
 from analyze import load, sha256
 from capture import freeze
 from run import ROOT, archive_lock, load_config, write_json
-from verify_delivery import compare, prepare, recover
+from protocol import CAPABILITIES
+from verify_delivery import compare, prepare, recover, verify_group, verify_recovery
 
 
 class DeliveryTest(unittest.TestCase):
@@ -78,6 +79,20 @@ class DeliveryTest(unittest.TestCase):
                 self.assertEqual(["ok"], [c["id"] for c in replay["cases"]])
                 remaining = load_config(output / "remaining.yaml")
                 self.assertEqual(["failed", "started", "pending"], [c["id"] for c in remaining["cases"]])
+                replay_root, db_root = root / "replayed", root / "recaptured"
+                for folder, version in ((replay_root, 1), (db_root, 2)):
+                    folder.mkdir()
+                    write_json(folder / "manifest.json", dict(schema_version=version))
+                with patch("verify_delivery.verify_group", return_value={}) as verify:
+                    with self.assertRaisesRegex(ValueError, "Missing recovery results: remaining"):
+                        verify_recovery(archive, [replay_root])
+                    with self.assertRaisesRegex(ValueError, "duplicate"):
+                        verify_recovery(archive, [db_root, db_root])
+                    verify.reset_mock()
+                    result = verify_recovery(archive, [db_root, replay_root])
+                    self.assertEqual({"replay", "remaining"}, set(result))
+                    self.assertEqual(remaining, verify.call_args_list[0].args[1])
+                    self.assertEqual(replay, verify.call_args_list[1].args[1])
                 with self.assertRaises(FileExistsError):
                     recover(archive, output)
                 with self.assertRaisesRegex(ValueError, "separate"):
@@ -93,6 +108,54 @@ class DeliveryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "plans"):
                     recover(archive, root / "bad")
                 self.assertFalse((root / "bad").exists())
+
+    def test_recovery_accepts_only_the_nonempty_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp)
+            (archive / "runs").mkdir()
+            config = load_config(ROOT / "benchmarks/experiments/si-captured.yaml")
+            write_json(archive / "experiment.yaml", config)
+            with archive_lock(archive), patch("capture.connection"), \
+                    patch("capture.execute", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                freeze(config, ROOT, archive, "image", "jar", checkpoint=write_json)
+            result = archive / "result"
+            result.mkdir()
+            write_json(result / "manifest.json", {"schema_version": 2})
+            with patch("verify_delivery.verify_group", return_value={}) as verify:
+                self.assertEqual({"remaining": {}}, verify_recovery(archive, [result]))
+                self.assertEqual(4, len(verify.call_args.args[1]["cases"]))
+
+    def test_recovery_checks_original_inputs_and_cross_group_verdicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inputs").mkdir()
+            history = root / "inputs/free.txt"
+            history.write_bytes(b"w(1,1,1,1)\n")
+            digest = sha256(history)
+            spec = dict(schema_version=1, checkers=["PolySI"], image="fixed", repeats=1,
+                        cases=[dict(id="free", history="old/path.txt", expected="unknown")],
+                        budget={"cpus": 1}, input_sha256={"free": {"history": digest}})
+            manifest, config, cases, checks = self.original
+            manifest.update(image_id="fixed", capabilities={"PolySI": CAPABILITIES["PolySI"]})
+            config.update(copy.deepcopy(spec))
+            config.pop("input_sha256")  # Legacy results still need to match the original bytes.
+            cases["free"].update(sha256=digest, history="inputs/free.txt")
+            with patch("verify_delivery.inspect", return_value=self.original):
+                seen = {}
+                self.assertEqual(dict(cases=["free"], checks=1, matched=0, unknown=1, accept=1, reject=0),
+                                 verify_group(root, spec, seen))
+                for other in (("parsed", "reject"), ("other", "accept")):
+                    checks[self.key] = other
+                    with self.assertRaisesRegex(ValueError, "Conflicting"):
+                        verify_group(root, spec, seen)
+                for field, value in (("budget", {}), ("repeats", 2), ("checkers", ["Viper"])):
+                    with patch.dict(config, {field: value}), self.assertRaisesRegex(ValueError, field):
+                        verify_group(root, spec, {})
+                with patch.dict(manifest, image_id="other"), self.assertRaisesRegex(ValueError, "image"):
+                    verify_group(root, spec, {})
+                history.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "Changed delivery input"):
+                    verify_group(root, spec, {})
 
     def test_changed_schedule_stops_the_whole_batch_before_capture(self):
         with tempfile.TemporaryDirectory() as tmp:

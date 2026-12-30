@@ -2,11 +2,14 @@
 import argparse
 import json
 import sys
+from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
 
-from analyze import collect, completed, load, sha256
+from analyze import collect, completed, load, sha256, verify_inputs
+from protocol import CAPABILITIES
 from capture import inspect_capture, plan_hashes
 
 
@@ -106,14 +109,14 @@ def compare(original, other, recapture):
     return [name for name in cases if cases[name]["sha256"] != observed[name]["sha256"]]
 
 
-def recover(archive, output):
-    """Prepare separate replay and recapture inputs without touching interrupted work."""
-    from run import archive_lock, load_config, write_json
+@contextmanager
+def recovery_plan(archive):
+    """Derive both groups from the interrupted archive under its lock."""
+    from run import archive_lock, load_config
     from capture import verify_sources
 
-    archive, output = archive.resolve(), output.resolve()
-    if output.is_relative_to(archive) or not (archive / ".lock").is_file():
-        raise ValueError("Expected a separate output and an existing capture archive")
+    if not (archive / ".lock").is_file():
+        raise ValueError("Expected an existing capture archive")
     with archive_lock(archive):
         journal = archive / "checkpoints"
         if ((archive / "manifest.json").exists() or not (journal / "_index.json").is_file()
@@ -156,17 +159,77 @@ def recover(archive, output):
             state[name] = "verified"
             replay["input_sha256"][name] = {"history": case["sha256"]}
             replay["cases"].append(dict(id=name, expected=source["expected"], history=history.as_posix()))
+        groups = {key: spec for key, spec in (("replay", replay), ("remaining", remaining)) if spec["cases"]}
+        yield groups, dict(archive=archive.as_posix(), image=index["image_id"],
+                           cases=state, possibly_executed=attempted)
+
+
+def recover(archive, output):
+    from run import write_json
+
+    archive, output = archive.resolve(), output.resolve()
+    if output.is_relative_to(archive):
+        raise ValueError("Expected a separate output directory")
+    with recovery_plan(archive) as (groups, report):
         output.mkdir(parents=True, exist_ok=False)
-        for filename, spec in (("replay", replay), ("remaining", remaining)):
-            if spec["cases"]:
-                (output / (filename + ".yaml")).write_text(yaml.safe_dump(spec), encoding="utf-8")
-        write_json(output / "recovery.json", dict(archive=archive.as_posix(), image=index["image_id"],
-                                                  cases=state, possibly_executed=attempted))
+        for filename, spec in groups.items():
+            (output / (filename + ".yaml")).write_text(yaml.safe_dump(spec), encoding="utf-8")
+        write_json(output / "recovery.json", report)
+        attempted = report["possibly_executed"]
         if attempted:
             print("Database work may still be running or committed for: " + ", ".join(attempted)
                   + ". Check the original instance and use a fresh disposable database for remaining.yaml.",
                   file=sys.stderr)
-        print(json.dumps(state, indent=2))
+        print(json.dumps(report["cases"], indent=2))
+
+
+def verify_group(root, spec, observations):
+    """Check archived bytes independently of the paths used to launch the new run."""
+    manifest, config, cases, checks = inspect(root, spec["schema_version"])
+    if spec["schema_version"] == 2 and config["capture"]["db_type"] != spec["capture"]["db_type"]:
+        raise ValueError("Different recovery database type")
+    for key in ("budget", "checkers", "repeats", "viper_hash_seed"):
+        if config.get(key) != spec.get(key):
+            raise ValueError(f"Different recovery {key}")
+    if manifest["image_id"] != spec["image"]:
+        raise ValueError("Different recovery image")
+    if manifest.get("capabilities") != {key: CAPABILITIES[key] for key in spec["checkers"]}:
+        raise ValueError("Different recovery checker capabilities")
+    if list(cases) != [source["id"] for source in spec["cases"]]:
+        raise ValueError("Different recovery cases")
+    verify_inputs(spec, root, frozen=True)
+    for source, actual in zip(spec["cases"], config["cases"], strict=True):
+        name = source["id"]
+        if (source["expected"] != actual["expected"] or source.get("db_isolation") != actual.get("db_isolation")
+                or ("schedule" in source) != ("schedule" in actual)
+                or cases[name]["history"] != f"inputs/{name}.txt"):
+            raise ValueError(f"Different recovery case: {name}")
+    known = 0
+    for (name, _, _), result in checks.items():
+        digest = cases[name]["sha256"]
+        if observations.setdefault(digest, result) != result:
+            raise ValueError(f"Conflicting parsed histories or verdicts for identical input: {name}")
+        known += cases[name]["expected"] != "unknown"
+    verdicts = Counter(status for _, status in checks.values())
+    return dict(cases=list(cases), checks=len(checks), matched=known, unknown=len(checks) - known,
+                accept=verdicts["accept"], reject=verdicts["reject"])
+
+
+def verify_recovery(archive, outputs):
+    archive = archive.resolve()
+    observations, results = {}, {}
+    with recovery_plan(archive) as (groups, _):
+        for root in outputs:
+            if root.resolve() == archive:
+                raise ValueError("Expected separate recovery results")
+            version = load(root / "manifest.json")["schema_version"]
+            group = {1: "replay", 2: "remaining"}.get(version)
+            if group not in groups or group in results:
+                raise ValueError(f"Unexpected or duplicate recovery group: {group}")
+            results[group] = verify_group(root, groups[group], observations)
+        if results.keys() != groups.keys():
+            raise ValueError("Missing recovery results: " + ", ".join(sorted(groups.keys() - results.keys())))
+    return results
 
 
 def main():
@@ -174,12 +237,17 @@ def main():
     parser.add_argument("archive", type=Path)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--recover", type=Path, metavar="NEW_DIRECTORY")
+    modes.add_argument("--verify-recovery", type=Path, nargs="+", metavar="RESULT_ARCHIVE",
+                       help="Verify one result archive for each non-empty recovery group, in either order")
     modes.add_argument("--prepare", type=Path, metavar="NEW_DIRECTORY")
     modes.add_argument("--verify", type=Path, nargs=2, metavar=("REPLAY", "RECAPTURE"))
     args = parser.parse_args()
     archive = args.archive.resolve()
     if args.recover:
         recover(archive, args.recover)
+        return
+    if args.verify_recovery:
+        print(json.dumps(verify_recovery(archive, args.verify_recovery), indent=2))
         return
     if args.prepare:
         prepare(archive, args.prepare)

@@ -179,6 +179,16 @@ python scripts/experiments/run.py result/recovery/replay.yaml --output result/re
 python scripts/experiments/run.py result/recovery/remaining.yaml --output result/new-captures
 ```
 
+After the new runs finish, verify their result directories offline against the **interrupted archive**. Supply one directory for each nonempty group, in either order. Omit the directory for a group that produced no YAML.
+
+```sh
+python scripts/experiments/verify_delivery.py result/interrupted --verify-recovery result/recovered-checks result/new-captures
+```
+
+The verifier rebuilds the groups from the original checkpoints. It checks replay history bytes, recapture plans and schedules, database type and isolation, image ID, checker selection, repeats, limits and measurements. A new database run may observe different values. Identical history bytes must have consistent parsed fingerprints and verdicts across both groups. Missing, extra, duplicate or incomplete groups fail verification.
+
+The JSON summary reports case IDs and check counts per group. `matched` counts checks that met a known expectation. `unknown` counts observations without an expected verdict. `accept` and `reject` include both categories. The interrupted run had no checker results to compare against. Keep the two result archives separate.
+
 If a manifest exists, use the normal resume procedure. Without a checkpoint index, start a new archive.
 
 ## Verify replay and recapture
