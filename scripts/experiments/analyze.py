@@ -82,6 +82,24 @@ def table_stats(group, field):
             f"{field}_count": len(values)}
 
 
+def verify_inputs(config, root, *, frozen):
+    """Verify the source or staged copy against the delivery configuration."""
+    if "input_sha256" not in config:
+        return
+    pins = config["input_sha256"]
+    if not isinstance(pins, dict) or set(pins) != {case["id"] for case in config["cases"]}:
+        raise ValueError("Input hashes must cover exactly the configured cases")
+    for case in config["cases"]:
+        name = case["id"]
+        files = {"history": f"inputs/{name}.txt"} if config["schema_version"] == 1 else {
+            key: f"plans/{name}/{key}.json" for key in ("plan", "schedule") if key in case}
+        if not isinstance(pins[name], dict) or set(pins[name]) != set(files):
+            raise ValueError(f"Invalid input hashes for {name}")
+        for key, relative in files.items():
+            if sha256(root / (relative if frozen else case[key])) != pins[name][key]:
+                raise ValueError(f"Changed delivery input: {name}/{key}")
+
+
 def verify_evidence(archive, case):
     name = case["id"]
     evidence = case["evidence"]
@@ -116,6 +134,7 @@ def verify_experiment(archive, manifest):
     if sha256(path) != manifest["config_sha256"]:
         raise ValueError("Experiment configuration changed")
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    verify_inputs(config, archive, frozen=True)
     check_group(config["checkers"], capture=config["schema_version"] == 2)
     seed = manifest.get("viper_hash_seed")
     if viper_hash_seed(config) != seed or (seed is not None and type(seed) is not int):

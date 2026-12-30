@@ -51,7 +51,15 @@ class DeliveryTest(unittest.TestCase):
                     freeze(config, ROOT, archive, "fixed-image", "jar", checkpoint=write_json)
                 with archive_lock(archive), self.assertRaises(OSError):
                     recover(archive, output)
-                # An empty evidence directory already marks an attempt, even before any files arrive.
+                intent = archive / "checkpoints/started.json"
+                self.assertEqual({"id": "started", "state": "started"}, load(intent))
+                (archive / "captures/started").rmdir()
+                with patch("sys.stderr", new_callable=io.StringIO):
+                    recover(archive, root / "intent-only")
+                self.assertEqual(["failed", "started"], load(root / "intent-only/recovery.json")["possibly_executed"])
+                # Older archives have no intent checkpoint.
+                intent.unlink()
+                (archive / "captures/started").mkdir()
                 early = root / "early"
                 with patch("sys.stderr", new_callable=io.StringIO):
                     recover(archive, early)
@@ -75,12 +83,43 @@ class DeliveryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "separate"):
                     recover(archive, archive / "nested")
                 (archive / "inputs/ok.txt").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "Changed delivery input: ok/history"):
+                    load_config(output / "replay.yaml")
                 with self.assertRaisesRegex(ValueError, "history"):
                     recover(archive, root / "bad")
                 (archive / "plans/pending/plan.json").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "Changed delivery input: pending/plan"):
+                    load_config(output / "remaining.yaml")
                 with self.assertRaisesRegex(ValueError, "plans"):
                     recover(archive, root / "bad")
                 self.assertFalse((root / "bad").exists())
+
+    def test_changed_schedule_stops_the_whole_batch_before_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = load_config(ROOT / "benchmarks/experiments/si-captured.yaml")
+            cases = config["cases"][:2]
+            config["cases"] = cases
+            config["input_sha256"] = {
+                case["id"]: {key: sha256(ROOT / case[key]) for key in ("plan", "schedule")}
+                for case in cases}
+            schedule = root / "schedule.json"
+            schedule.write_bytes((ROOT / cases[-1]["schedule"]).read_bytes())
+            cases[-1]["schedule"] = schedule.as_posix()
+            path = root / "config.yaml"
+            write_json(path, config)
+            checked = load_config(path)
+            schedule.write_bytes(schedule.read_bytes() + b" ")
+            with self.assertRaisesRegex(ValueError, "Changed delivery input: repeat-rc/schedule"):
+                load_config(path)
+            with patch("capture.connection"), patch("capture.execute") as execute:
+                with self.assertRaisesRegex(ValueError, "Changed delivery input: repeat-rc/schedule"):
+                    freeze(checked, ROOT, root / "archive", "image", "jar", checkpoint=write_json)
+                execute.assert_not_called()
+            config["input_sha256"].pop("repeat-rc")
+            write_json(path, config)
+            with self.assertRaisesRegex(ValueError, "exactly"):
+                load_config(path)
 
     def test_replay_requires_matching_bytes_parse_and_verdict(self):
         self.assertEqual([], compare(self.original, self.other, False))
@@ -121,13 +160,16 @@ class DeliveryTest(unittest.TestCase):
     def test_prepare_pins_image_and_frozen_files_without_overwriting(self):
         source = dict(id="free", expected="unknown", plan="old.json", schedule="old-schedule.json")
         self.original[1].update(schema_version=2, cases=[source], capture={}, image="mutable")
-        self.original[2]["free"]["history"] = "inputs/free.txt"
+        self.original[2]["free"].update(history="inputs/free.txt", evidence={
+            "plans/free/plan.json": "plan", "plans/free/schedule.json": "schedule"})
         with tempfile.TemporaryDirectory() as tmp, patch("verify_delivery.inspect", return_value=self.original):
             root = Path(tmp).resolve()
             output = root / "configs"
             prepare(root, output)
             replay = yaml.safe_load((output / "replay.yaml").read_text(encoding="utf-8"))
             recapture = yaml.safe_load((output / "recapture.yaml").read_text(encoding="utf-8"))
+            self.assertEqual({"free": {"history": "a"}}, replay["input_sha256"])
+            self.assertEqual({"free": {"plan": "plan", "schedule": "schedule"}}, recapture["input_sha256"])
             self.assertEqual("image", replay["image"])
             self.assertEqual("image", recapture["image"])
             self.assertEqual(1, replay["schema_version"])

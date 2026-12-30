@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from analyze import analyze, sha256, validate_measurement, verify_limits
+from analyze import analyze, sha256, validate_measurement, verify_inputs, verify_limits
 
 from protocol import CAPABILITIES, CHECKERS, check_group, verify_checker, viper_hash_seed
 
@@ -46,8 +46,7 @@ def load_config(path, *, frozen=False):
     if type(version) is not int or version not in (1, 2):
         raise ValueError("Expected schema_version 1 (import) or 2 (capture)")
     keys = ["schema_version", "image", "budget", "repeats", "checkers", "cases"]
-    if "viper_hash_seed" in config:
-        keys.append("viper_hash_seed")
+    keys.extend(key for key in ("viper_hash_seed", "input_sha256") if key in config)
     fields(config, keys + (["capture"] if version == 2 else []), "experiment")
     if not isinstance(config["image"], str) or not config["image"]:
         raise ValueError("Expected a Docker image")
@@ -80,6 +79,7 @@ def load_config(path, *, frozen=False):
     if version == 2:
         import capture
         capture.validate(config, ROOT)
+    verify_inputs(config, ROOT, frozen=False)
     return config
 
 
@@ -175,6 +175,7 @@ def prepare(config_path, config, archive, resume):
             cases, _ = expand(config)
             for case, entry in zip(cases, config["cases"]):
                 shutil.copyfile(ROOT / entry["history"], archive / case["history"])
+            verify_inputs(config, archive, frozen=True)
         plan.update(cases=cases, jobs=schedule(config, cases))
         write_json(manifest, plan)
     for case in cases:

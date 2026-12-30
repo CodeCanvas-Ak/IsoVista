@@ -58,7 +58,7 @@ def prepare(archive, output):
     output.mkdir(parents=True, exist_ok=False)
     # Use the frozen image ID and inputs, even if the checkout or image tag has moved.
     for mode in ("replay", "recapture"):
-        spec = dict(config, image=manifest["image_id"], cases=[])
+        spec = dict(config, image=manifest["image_id"], cases=[], input_sha256={})
         if mode == "replay":
             spec.pop("capture")
             spec["schema_version"] = 1
@@ -71,6 +71,10 @@ def prepare(archive, output):
                 for field in ("plan", "schedule"):
                     if field in case:
                         case[field] = (archive / "plans" / name / (field + ".json")).as_posix()
+            spec["input_sha256"][name] = (
+                {"history": cases[name]["sha256"]} if mode == "replay" else
+                {key: cases[name]["evidence"][f"plans/{name}/{key}.json"]
+                 for key in ("plan", "schedule") if key in source})
             spec["cases"].append(case)
         (output / (mode + ".yaml")).write_text(yaml.safe_dump(spec), encoding="utf-8")
 
@@ -122,20 +126,24 @@ def recover(archive, output):
         config = load_config(path, frozen=True)
         if config["schema_version"] != 2 or index["plans"] != plan_hashes(config, archive):
             raise ValueError("Changed frozen plans")
-        replay = dict(config, schema_version=1, image=index["image_id"], cases=[])
+        replay = dict(config, schema_version=1, image=index["image_id"], cases=[], input_sha256={})
         replay.pop("capture")
-        remaining = dict(config, image=index["image_id"], cases=[])
+        remaining = dict(config, image=index["image_id"], cases=[], input_sha256={})
         state = {}
         attempted = []
         for source in config["cases"]:
             name = source["id"]
             record = journal / (name + ".json")
             case = load(record) if record.is_file() else None
-            if record.is_file() and not isinstance(case, dict):
+            started = case == {"id": name, "state": "started"}
+            if record.is_file() and (not isinstance(case, dict) or case.get("id") != name
+                                     or ("state" in case and not started)):
                 raise ValueError(f"Invalid checkpoint for {name}")
-            if case is None or "capture_error" in case:
-                state[name] = "failed" if case is not None else "unsealed"
-                if case is not None or (archive / "captures" / name).exists():
+            if case is None or started or "capture_error" in case:
+                state[name] = "failed" if case is not None and not started else "unsealed"
+                remaining["input_sha256"][name] = index["plans"][name]
+                if (case is not None or (archive / "captures" / name).exists()
+                        or (archive / "inputs" / (name + ".txt")).exists()):
                     attempted.append(name)
                 remaining["cases"].append(source)
                 continue
@@ -146,6 +154,7 @@ def recover(archive, output):
             if sha256(history) != case["sha256"]:
                 raise ValueError(f"Changed frozen history for {name}")
             state[name] = "verified"
+            replay["input_sha256"][name] = {"history": case["sha256"]}
             replay["cases"].append(dict(id=name, expected=source["expected"], history=history.as_posix()))
         output.mkdir(parents=True, exist_ok=False)
         for filename, spec in (("replay", replay), ("remaining", remaining)):

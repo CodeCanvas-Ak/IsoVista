@@ -8,7 +8,7 @@ import subprocess
 import uuid
 from collections import defaultdict, deque
 
-from analyze import load, sha256, verify_evidence
+from analyze import load, sha256, verify_evidence, verify_inputs
 from protocol import CAPABILITIES
 
 ISOLATIONS = {
@@ -354,6 +354,7 @@ def freeze(config, root, archive, image, jar, *, checkpoint=None):
         for key in ("plan", "schedule"):
             if key in source:
                 shutil.copyfile(root / source[key], plan / (key + ".json"))
+    verify_inputs(config, archive, frozen=True)
     if checkpoint:
         journal = archive / "checkpoints"
         journal.mkdir()
@@ -364,6 +365,9 @@ def freeze(config, root, archive, image, jar, *, checkpoint=None):
         name = source["id"]
         plan = archive / "plans" / name
         evidence = archive / "captures" / name
+        if checkpoint:
+            # Replace this intent only after collecting evidence.
+            checkpoint(journal / (name + ".json"), {"id": name, "state": "started"})
         evidence.mkdir(parents=True)
         case = {"id": name, "plan": f"plans/{name}/plan.json", "capture": f"captures/{name}/capture.json",
                 "expected": source["expected"], "db_isolation": source["db_isolation"],

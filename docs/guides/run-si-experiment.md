@@ -160,7 +160,9 @@ The archive holds `experiment.yaml`, `manifest.json`, the snapshotted inputs and
 
 ## Recover an interrupted capture
 
-During a version 2 capture, the runner freezes the plans and schedules, records hashes and the resolved image ID, then atomically saves one checkpoint per finished case. If the worker exits before manifest.json exists, preserve its directory. Once the worker stops, use a separate new output directory. For a sweep, point at its experiment subdirectory.
+Both `--prepare` and `--recover` pin the original bytes in the generated YAML under `input_sha256`, keyed by case ID and file type. A replay pins the history. A fresh collection pins the plan and any schedule. The runner checks the files when loading the configuration and again after copying the whole batch, before launching any collector or checker. Offline analysis checks the archived copies. If a digest differs, restore the original file or prepare a new experiment for the changed input. Older YAML without this optional field still runs without these extra checks. Keep the generated YAML itself unchanged.
+
+During a version 2 capture, the runner freezes the plans and schedules, records hashes and the resolved image ID, then writes a started checkpoint before launching each collector. The final checkpoint atomically replaces that record after the evidence is saved. If the worker exits before manifest.json exists, preserve its directory. Once the worker stops, use a separate new output directory. For a sweep, point at its experiment subdirectory.
 
 ```sh
 python scripts/experiments/verify_delivery.py result/interrupted --recover result/recovery
@@ -169,7 +171,7 @@ python scripts/experiments/verify_delivery.py result/interrupted --recover resul
 Recovery runs offline under the archive lock. It requires checkpoints and an empty runs directory. It verifies the configuration, frozen plans, schedules, completed evidence and input hashes. Changed evidence fails verification. The new recovery.json records each case. The generated configurations reference the original frozen files by absolute path. Keep those files in place.
 
 * `verified` cases go into replay.yaml for checking without JDBC.
-* `failed` and `unsealed` cases go into remaining.yaml. Unsealed means no completed checkpoint. Check `possibly_executed` in recovery.json. A capture directory or failed checkpoint means the database may already have executed operations. Even a complete capture.json can appear after the worker exits. Check the original instance and use a fresh disposable instance for this new collection.
+* `failed` and `unsealed` cases go into remaining.yaml. Unsealed means no completed checkpoint. Check `possibly_executed` in recovery.json. A started or failed checkpoint, a capture directory or a saved input history all trigger this warning. A started record alone does not confirm execution. Older archives may lack that record. Missing evidence cannot prove that no database operation ran. Even a complete capture.json can appear after the worker exits. Check the original instance and use a fresh disposable instance for this new collection.
 * Empty groups produce no YAML. Run only the files present. The two outputs remain separate experiments and do not turn the interrupted archive into a completed run.
 
 ```sh
