@@ -1,46 +1,29 @@
 # Use Cases
 
-Build and start IsoVista from this checkout. The upload demo runs locally and needs no database service. [Docker startup](../../README.md#run-this-checkout-with-docker)
+[Start this checkout with Docker](../../README.md#run-this-checkout-with-docker). Importing a history requires no database.
 
 ## Demonstrate SI with uploaded histories
 
-1. Open **Configuration** and choose **Presets → Default**. Open the **Workload Setting** card, turn on **Skip Generator**, and choose **Read-Write Register(Text)** as the history type. The default collector settings are sufficient because the run uses uploaded history.
-2. Use **Upload** to select one file. Wait for the upload to finish, then select **Snapshot Isolation(PolySI)** in **Checker Setting** and click **Start**.
-3. In **Runs**, find the new run and select **View**. The **Checker results** table shows the checker, isolation level, and verdict when a check completes. Return to **Configuration** and repeat the setup and upload for each file.
+1. In **Configuration → Presets → Default**, open **Workload Setting**, enable **Skip Generator** and choose **Read-Write Register(Text)**.
+2. Use **Upload file → Upload** and wait for completion. For a built-in sample, use **Built-in fixture** and select it from **Fixture**.
+3. In **Checker Setting**, select **Snapshot Isolation(PolySI)** and click **Start**. Open **Runs → View** for **Checker results**. Expand **Checker assumptions** when available.
 
 ### Accept a valid history
 
-Upload the known-good text history. PolySI reports `accept`, and the run produces no bug. [benchmarks/regression/si-valid-accept/history.txt](../../benchmarks/regression/si-valid-accept/history.txt)
+Use the [known-good history](../../benchmarks/regression/si-valid-accept/history.txt). Expect `accept` and no bug.
 
 ### Explain a rejected history
 
-Upload the recorded Dgraph history. PolySI reports `reject`. Open **Bugs** and select **View** on the counterexample from this run. [examples/histories/dgraph_si.txt](../../examples/histories/dgraph_si.txt)
+Use the [recorded Dgraph history](../../examples/histories/dgraph_si.txt). Expect `reject`. Click **Inspect counterexample** in that checker’s row.
 
-- Start with the checker-marked cycle. Select a transaction to see its operations and use the legend to read the dependency labels on the edges.
-- Select a cycle edge with derivation evidence and expand it to inspect the supporting transactions and dependencies. Collapse the derivation to return focus to the cycle, or switch to the full graph to see all archived context. PolySI can choose different witnesses across runs of the same history, so select an expandable edge in the graph you see.
-- Select **Original DOT** to download `conflict.dot`, or select **Bug archive** to save it with `bug.json` and `bug_hist.txt`. The bug manifest attributes the counterexample to its checker and isolation level. The DOT records edge directions, labels, cycle markers, and derivation links.
+- Select a transaction or dependency in the graph or the inspection menu. **Expand derivation** appears when a cycle edge has supporting evidence. Use **Collapse derivation** or **View full graph** to change scope.
+- **Original DOT** downloads `conflict.dot`. **Bug archive** includes the checker and isolation in `bug.json` and the rejected input in `bug_hist.txt`.
 
-For a worked example, compare the [cycle](../images/dgraph_si_bug_collapsed.png) with the [expanded derivation](../images/dgraph_si_bug_expanded.png). Follow the edge from transaction 429 to 400 on key 378. Expanding it reveals transaction 234 and the dependencies behind the edge.
+The selected cycle can vary. In this recorded example, compare the [cycle](../images/dgraph_si_bug_collapsed.png) with the [expanded derivation](../images/dgraph_si_bug_expanded.png). Follow the edge from transaction 429 to 400 on key 378. Expanding it reveals transaction 234 and the dependencies behind the edge.
 
 ### Inspect a failed run
 
-Create a text file in a temporary directory containing the single line `invalid history line`. To create it and print its path on Windows, run the following in PowerShell.
-
-```powershell
-$demoHistory = Join-Path ([System.IO.Path]::GetTempPath()) ("isovista-invalid-{0}.txt" -f [guid]::NewGuid())
-Set-Content -LiteralPath $demoHistory -Value 'invalid history line' -Encoding ascii
-$demoHistory
-```
-
-On macOS or Linux, use the following commands.
-
-```bash
-demo_history="$(mktemp -d)/invalid-history.txt"
-printf '%s\n' 'invalid history line' > "$demo_history"
-printf '%s\n' "$demo_history"
-```
-
-Upload this file as read-write text and start the run. The text loader fails before PolySI checks the history. **Runs** shows **Failed** with no checker verdict. Download the failed run to inspect its `metadata.json`, input snapshot, and `output.log`. For the Java parser message from a Docker launch, use `docker logs isovista-demo`.
+Save `invalid history line` as the only line in a temporary plain-text file. Upload the file as read-write text and start the run. The text loader fails before PolySI checks the history. **Runs** shows **Failed** with no checker verdict. Download the failed run and inspect `metadata.json`, the input snapshot and `output.log`.
 
 ### Verify the run archive
 
@@ -48,13 +31,9 @@ Select **Download** in **Runs**. For the accept and reject scenarios, `run.json`
 
 ## Compare SI checkers on the same history
 
-1. Upload a single text history for all three checkers.
-2. Select the PolySI, Viper, and VeriStrong snapshot isolation options in **Checker Setting**.
-3. After the run, compare verdicts, total time, stage profiles, and runtime information.
+Select **Snapshot Isolation** for PolySI, Viper and VeriStrong on one text input. Compare the verdicts before inspecting **Runtime Info** and **Statistics**. This [archived chart](../images/runtime_info.png) illustrates a session-count sweep. A single imported history provides no scaling curve.
 
-![Runtime information](../images/runtime_info.png)
-
-For a rigorous comparison, also record the history hash, timeout, memory limit, software versions, and machine environment. Compare semantic verdicts independently of the witness each checker emits, and record timeouts and execution errors separately. [Performance metrics](../plans/checking-and-analysis.md#metrics)
+For performance comparisons use the [same-budget runner](run-si-experiment.md). Keep timeouts and execution errors separate from verdicts.
 
 ## Execute a generated workload against a local database
 

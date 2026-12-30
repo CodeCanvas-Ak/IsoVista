@@ -5,21 +5,46 @@ import config.Config;
 import history.History;
 import history.Operation;
 import org.junit.jupiter.api.Test;
+import org.reflections.Reflections;
 
+import java.lang.reflect.Modifier;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RegisterCollectorTest {
     private static final String USER = "sa";
+
+    @Test
+    void cliCollectorNamesAreUnambiguousAndConstructible() throws ReflectiveOperationException {
+        // Main looks up db.type case-insensitively. Duplicate keys silently replace an adapter.
+        var collectors = new HashMap<String, Class<?>>();
+        for (var type : new Reflections("collector").getSubTypesOf(Collector.class)) {
+            if (Modifier.isAbstract(type.getModifiers())) continue;
+            assertTrue(Modifier.isPublic(type.getModifiers()), type.getName());
+            type.getConstructor(Properties.class);
+            var field = type.getDeclaredField("NAME");
+            assertTrue(Modifier.isPublic(field.getModifiers()) && Modifier.isStatic(field.getModifiers()), type.getName());
+            String name = assertInstanceOf(String.class, field.get(null)).toLowerCase(Locale.ROOT);
+            assertFalse(name.isBlank() || name.equals("none"), type.getName());
+            assertNull(collectors.putIfAbsent(name, type), "Duplicate db.type " + name + " on " + type.getName());
+        }
+        assertEquals(collector.postgresql.PostgreSQLCollector.class, collectors.get("postgres-save"));
+        assertEquals(collector.postgresql_reproduce.PostgreSQLCollector.class, collectors.get("postgres"));
+    }
 
     @Test
     void simultaneousCollectionsDoNotReplaceExistingTables() throws Exception {

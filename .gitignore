@@ -4,6 +4,7 @@ AGENTS.md
 .workbuddy/
 /.local/
 /NEXT_SESSION_HANDOFF.md
+/OPTIMIZATION_ISSUES.md
 
 # Java / Maven
 target/

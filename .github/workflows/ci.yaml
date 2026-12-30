@@ -38,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -46,6 +48,12 @@ jobs:
           cache-dependency-path: |
             backend/requirements.txt
             scripts/experiments/requirements.txt
+      - name: Check repository boundaries and documentation
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python -m unittest discover -s scripts -p test_check_docs.py
+          python scripts/check_docs.py --base "$BASE"
       - name: Install dependencies
         run: python -m pip install -r backend/requirements.txt
       - name: Check syntax and run isolated regressions
@@ -72,7 +80,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked dependencies
         run: npm ci
-      - name: Check graph presentation
+      - name: Check frontend behavior
         run: node --test "src/**/*.test.js"
       - name: Build the frontend
         run: npm run build

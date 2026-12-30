@@ -5,6 +5,7 @@ import io
 import json
 import os
 import queue
+import re
 import shutil
 import sys
 import tempfile
@@ -1056,9 +1057,27 @@ child.wait()
             self.assertEqual("PolySI", result["series"][0]["checker"])
             self.assertEqual({"Construction": [10]}, result["series"][0]["stage_times"])
 
+    def test_documented_web_routes_match_fastapi(self):
+        paths = self.main.app.openapi()["paths"]
+        guide = Path("ROADMAP.md").read_text(encoding="utf-8")
+        endpoints = re.findall(r"`(GET|POST|PUT|PATCH|DELETE) (/[^?`]+)(?:\?[^`]*)?`", guide)
+        self.assertTrue(endpoints)
+        for method, path in endpoints:
+            with self.subTest(method=method, path=path):
+                self.assertIn(method.lower(), paths.get(path, {}))
+
     def test_checkers_endpoint_reads_shared_catalog_and_filters_to_web_formats(self):
         checkers = asyncio.run(self.main.get_checkers())
         configs = {item["config"]: item for item in checkers}
+        catalog = json.loads(Path("src/main/resources/isovista-checkers.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(checkers), len(configs))
+        self.assertTrue(all(entry["formats"] for entry in checkers))
+        self.assertEqual(
+            {(entry["config"], entry["checker"], entry["isolation"], fmt)
+             for entry in catalog for fmt in entry["formats"] if fmt in ("text", "elle")},
+            {(entry["config"], entry["checker"], entry["isolation"], fmt)
+             for entry in checkers for fmt in entry["formats"]},
+        )
         self.assertIn("SNAPSHOT_ISOLATION", configs)
         self.assertIn("POLYSI_SERIALIZABLE", configs)
         self.assertIn("ELLE_TRANSACTIONAL_CAUSAL_CONSISTENCY", configs)

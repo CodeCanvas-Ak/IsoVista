@@ -1,45 +1,41 @@
 # Standalone Test Databases
 
-Docker Compose configurations for local MySQL and PostgreSQL testing. Use these services only as disposable development databases.
-
-## Prerequisites
-
-Install Docker with the Compose v2 plugin. Commands below use `docker compose`, not the legacy `docker-compose` binary.
+Use Docker Compose v2 from the repository root. These disposable development databases publish host ports using fixed sample credentials. Use them only on an isolated test host.
 
 ## Start a database
 
-From this directory:
+Choose one service.
 
 ```bash
 # MySQL
-docker compose -f mysql/docker-compose.yml up -d
+docker compose -f scripts/standalone/mysql/docker-compose.yml up -d
 
 # PostgreSQL
-docker compose -f postgres/docker-compose.yml up -d
+docker compose -f scripts/standalone/postgres/docker-compose.yml up -d
 ```
 
-Default development connection settings:
+Use these JDBC settings for a local CLI or Web worker.
 
 | Service | JDBC URL | Database | User | Password |
 | --- | --- | --- | --- | --- |
-| MySQL | `jdbc:mysql://127.0.0.1:3306/` | `dbtest` | `dbtest` | `dbtest_pwd` |
-| PostgreSQL | `jdbc:postgresql://127.0.0.1:5432/` | `dbtest` | `dbtest` | `dbtest_pwd` |
+| MySQL | `jdbc:mysql://127.0.0.1:3306/dbtest` | `dbtest` | `dbtest` | `dbtest_pwd` |
+| PostgreSQL | `jdbc:postgresql://127.0.0.1:5432/dbtest` | `dbtest` | `dbtest` | `dbtest_pwd` |
 
-Select the collector from the registration table in [ROADMAP.md](../../ROADMAP.md). IsoVista creates and removes a private table per collection in the dedicated `dbtest` namespace.
+For preloaded registers use [MYSQL](../../src/main/java/collector/mysql/MySQLCollector.java) or [POSTGRES-SAVE](../../src/main/java/collector/postgresql/PostgreSQLCollector.java). `POSTGRES` uses the empty-table reproduction strategy. Each register collection creates and drops a private table in `dbtest`.
 
 ## Inspect and stop
 
 ```bash
 # Follow logs
-docker compose -f mysql/docker-compose.yml logs -f
-docker compose -f postgres/docker-compose.yml logs -f
+docker compose -f scripts/standalone/mysql/docker-compose.yml logs -f
+docker compose -f scripts/standalone/postgres/docker-compose.yml logs -f
 
 # Stop and remove containers; named volumes remain
-docker compose -f mysql/docker-compose.yml down
-docker compose -f postgres/docker-compose.yml down
+docker compose -f scripts/standalone/mysql/docker-compose.yml down
+docker compose -f scripts/standalone/postgres/docker-compose.yml down
 ```
 
-The Compose files currently use `latest` images and named volumes. Pin database versions for reproducible experiments, and reset persistent data explicitly when a clean initial state is required.
+The Compose files specify `latest` and named volumes. For reproducible runs pin a version and check that the volume mounts the data directory used by that image.
 
 ## Stop a running JDBC workload
 
@@ -68,7 +64,7 @@ PostgreSQL must show a granted RowExclusiveLock with an UPDATE. For InnoDB the p
 
 ## Inspect possible JDBC leftovers without modifying the database
 
-Stop or account for active runs first. An active register collector normally has a pending marker. From the project root, inspect the local workspace and archives with:
+Stop or account for active runs first. An active register collector normally has a pending marker. Inspect local evidence from the project root.
 
 ```sh
 python backend/jdbc_cleanup.py

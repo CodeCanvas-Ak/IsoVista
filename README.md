@@ -23,22 +23,33 @@ Generated register workloads use a private table per collection in the `dbtest` 
 ## What you can check
 
 - Load register or list-append histories. For generated register workloads, use a dedicated MySQL, PostgreSQL, MariaDB or H2 database.
-- Reproduce a [concurrent insert between two SQL range reads](docs/guides/range-insert.md) and check the complete row sets with RangeSnapshot and Viper.
+- Reproduce a [concurrent insert between two SQL range reads](docs/guides/predicates.md#range-insert) and check the complete row sets with RangeSnapshot and Viper.
 - See which row a concurrent insert displaces in an [ordered YCSB scan](docs/guides/ycsb-scan.md).
-- Compare [SmallBank balance reads across a transfer](docs/guides/smallbank-balance.md) on H2 and PostgreSQL.
-- Check whether the [RUBiS auction summary and bid history](docs/guides/rubis-bid.md) agree across a new bid.
-- Find a [timeline post invisible in both committed states](docs/guides/twitter-timeline.md) after a concurrent unfollow and post.
+- Compare [SmallBank balance reads across a transfer](docs/guides/predicates.md#smallbank-balance) on H2 and PostgreSQL.
+- Check whether the [RUBiS auction summary and bid history](docs/guides/predicates.md#rubis-bid) agree across a new bid.
+- Find a [timeline post invisible in both committed states](docs/guides/predicates.md#twitter-timeline) after a concurrent unfollow and post.
 - Compare [hospital shift write skew](docs/guides/doctor-duty.md) across H2, PostgreSQL, MySQL and MariaDB. Trace [transaction retries on CockroachDB](docs/guides/doctor-duty.md#cockroachdb) and compare [TiDB transaction modes](docs/guides/doctor-duty.md#tidb). The duty experiments also cover YugabyteDB, OceanBase, MongoDB, Dgraph, DB9 and YDB through product-specific scripts.
-- Choose from C4, PolySI, PolySER, VeriStrong, Viper, Elle and workload-specific checkers. Each implementation has [specific models, isolation levels and runtime requirements](ROADMAP.md#21-配置键).
+- Choose from C4, PolySI, PolySER, VeriStrong, Viper, Elle and workload-specific checkers. See the [supported formats and isolation levels](src/main/resources/isovista-checkers.json).
 - Inspect counterexamples and performance profiles, download original artifacts, compare SI checkers under Docker limits, or reduce PolySI counterexamples offline.
 
-![IsoVista architecture](docs/images/arch.png)
+## How a run works
+
+```mermaid
+flowchart LR
+    UI[Vue] --> API[FastAPI queue] --> CLI[Java CLI]
+    EXP[Python experiments] --> CLI
+    CLI --> Plan[Transaction plan] --> DB[JDBC capture] --> H[Frozen history]
+    CLI --> Import[Import] --> H
+    H --> Check[Compatible checkers] --> Archive[Results and evidence]
+    Archive --> API
+    Archive --> Reports[Offline analysis]
+```
 
 ## History input
 
 ### Read-write register
 
-Each text operation specifies the key, value, session ID and transaction ID in that order.
+Each text operation is `r(key,value,session,txn)` or `w(key,value,session,txn)` with non-negative key/value/session integers and no spaces inside parentheses. `txn=-1` records an aborted write (`w` only) and commits nothing.
 
 ```text
 w(1,0,0,0)

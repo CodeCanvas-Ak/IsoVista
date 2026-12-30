@@ -1,61 +1,37 @@
-# IsoVista Frontend
-
-Vue 3 and Vite frontend for experiment configuration, run monitoring, bug lists, G6 counterexample graphs, and ECharts profiles.
+# IsoVista frontend
 
 ## Prerequisites
 
-- Node.js 24 and npm
-- The FastAPI backend started from the repository root as described in [ROADMAP.md](../ROADMAP.md)
-
-The backend URL is read from `VITE_BACKEND_URL`. The current `.env` uses:
-
-```dotenv
-VITE_BACKEND_URL=http://127.0.0.1:8000/
-```
-
-Use a URL reachable from the browser. Do not put database credentials in frontend environment files.
+Start the [matching backend and JAR](../ROADMAP.md) from the repository root. Use Node.js 24 in `frontend/`. To change the [browser-facing API](.env), set `VITE_BACKEND_URL` in `.env.local` before starting Vite or building. Keep credentials out of the client bundle.
 
 ## Commands
 
-Run these commands from `frontend/`:
-
-```bash
-# Install the locked dependency versions
+```sh
 npm ci
-
-# Start the Vite development server
 npm run dev
-
-# Create a production build
-npm run build
-
-# Preview the production build locally
-npm run preview
 ```
+
+Use `npm run preview` after a production build to inspect it manually.
 
 ## Browser smoke tests
 
-With the locked dependencies installed, run these commands from `frontend/`:
-
-```bash
-npx playwright install --only-shell chromium
+```sh
+node --test "src/**/*.test.js"
 npm run build
+npx playwright install --only-shell chromium
 npm run test:browser
 ```
 
-The tests start a local preview of `dist/` and serve fixed archive API responses inside Chromium. They cover the archived run charts, direct navigation from run results to counterexample graphs, the counterexample cycle and full graph, original DOT download when the graph has no preview, and catalog-driven built-in fixture submission. The frontend CI job runs the same tests after building and saves traces for failures.
-
-To exercise the real upload, queue, checker, and archive flow, [start a disposable Docker container](../README.md#run-this-checkout-with-docker) and run `npm run test:docker-web`. The tests upload SI and SER fixtures plus malformed input and also run a built-in regression fixture from `/packaged_histories`, verifying the archived bytes, SHA-256, DOT downloads, and direct `RunView` → `BugView` navigation. Set `ISOVISTA_WEB_URL` if the container's frontend is published at an address other than `http://127.0.0.1:8080`. The container's `VITE_BACKEND_URL` must be reachable from the browser.
-
-Docker Image CI tests the candidate image before updating the `main` tag. Pull requests use an image artifact, and pushes to main use the candidate digest in GHCR. To test the same upload and both downloads without publishing, run `gh workflow run docker-image.yml --ref main` in the target repository. Both jobs check the loaded image ID before testing. A failed run records container logs and uploads any available Playwright traces.
+[Browser tests](tests/browser/archive.spec.js) start their own preview of `dist/` and stub the API. For uploads, queueing and archive integrity, start a [disposable container](../README.md#run-this-checkout-with-docker) and run `npm run test:docker-web`. Override `ISOVISTA_WEB_URL` for a UI outside `http://127.0.0.1:8080`. [Docker CI](../.github/workflows/docker-image.yml) runs the [same checks](tests/docker/history-upload.spec.js) on the candidate image.
 
 ## Code map
 
-- `src/features/configuration/` handles configuration and history upload.
-- `src/features/runs/` shows run status, checker results, logs and downloads. [runCharts.js](src/features/runs/runCharts.js) owns the five runtime and profile charts, including unit conversion and refresh.
-- `src/features/bugs/` shows and annotates counterexamples.
-- `src/components/` contains shared navigation. `src/api/` and `src/utils/` contain HTTP and browser utilities.
-- `src/api/api.js`: backend endpoint wrappers.
-- `src/utils/request.js`: Axios instance and backend base URL.
+See [interaction conventions](DESIGN.md) before adding a control or status.
 
-When changing an API or graph DTO, update the backend producer and all consuming components together. Run `npm run build` after frontend changes; a production build does not replace API or Web end-to-end smoke testing.
+| Change | Reuse |
+| --- | --- |
+| Navigation and shared widgets | [Routes](src/router/index.js), [sidebar](src/components/Sidebar/Sidebar.vue), [Element Plus registration](src/main.js) |
+| API and files | [FastAPI](../backend/main.py), [Vue endpoints](src/api/api.js), [Axios](src/utils/request.js), [saveDownload](src/utils/download.js) |
+| Setup and input selection | [Configuration](src/features/configuration/Configuration.vue), [checker options and saved settings](src/features/configuration/options.js) |
+| Queue and metrics | [Run views](src/features/runs/), [status and bug matching](src/features/runs/runStatus.js), [ECharts units and lifecycle](src/features/runs/runCharts.js) |
+| Counterexamples | [Bug list and G6 graph](src/features/bugs/), [cycle selection and TikZ](src/features/bugs/graphPresentation.js) |

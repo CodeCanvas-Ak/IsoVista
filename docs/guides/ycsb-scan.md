@@ -1,6 +1,14 @@
 # Reproduce a YCSB scan whose last row is displaced
 
-The [YCSB scan API](https://github.com/brianfrankcooper/YCSB/blob/master/core/src/main/java/site/ycsb/DB.java) takes a starting key and a record count. The [default JDBC binding](https://github.com/brianfrankcooper/YCSB/blob/master/jdbc/src/main/java/site/ycsb/db/flavors/DefaultDBFlavor.java) includes the starting key, orders by primary key and limits the result. IsoVista repeats this operation inside transaction A. In v1, transaction B inserts one fresh key and commits between the reads. The [v2 extension](#two-overlapping-writers) adds a field filter and another writer. This is a controlled snapshot isolation (SI) experiment over a single table. The repeated reads, schedule and extra key observations are instrumentation. The experiment covers a subset of YCSB and makes no throughput claim.
+The [YCSB scan API](https://github.com/brianfrankcooper/YCSB/blob/master/core/src/main/java/site/ycsb/DB.java) takes a starting key and a record count. The [JDBC binding](https://github.com/brianfrankcooper/YCSB/blob/master/jdbc/src/main/java/site/ycsb/db/flavors/DefaultDBFlavor.java) includes that key, sorts by primary key and limits the result. IsoVista repeats the scan in one transaction to check snapshot isolation (SI).
+
+| Plan | Concurrent changes |
+| --- | --- |
+| [v1](#read-the-windows) | One fresh insert |
+| [v2](#two-overlapping-writers) | Two inserts and a field filter |
+| [v3](#update-and-delete) | Update and delete on distinct keys |
+| [v4](#same-key-retry-history) | Lock timeout, rollback and retry on the same key |
+| [v5](#three-writers-and-repeated-rollbacks) | Third writer and repeated rollbacks |
 
 ## Run the experiment
 
@@ -15,11 +23,11 @@ python scripts/experiments/ycsb_scan.py --recheck result/scan --output result/sc
 python scripts/experiments/ycsb_scan.py --report-only result/scan --output result/scan-report
 ```
 
-The first command that runs [the script](../../scripts/experiments/ycsb_scan.py) starts an isolated temporary PostgreSQL database, collects ten histories, checks table cleanup and stops the database before checking SI. The second rechecks the captures without PostgreSQL. The last reads the full archive using Python alone. Open `report.md` and follow each case link to `scan_diff.json`. The script compares the two checkers with fixed expected rows for each plan and verifies hashes, trace, schedule, isolation, counts and differences. Both checkers share a JVM. Use these results for correctness comparisons only.
+[The v1 script](../../scripts/experiments/ycsb_scan.py) collects ten PostgreSQL histories, checks cleanup, stops the database and checks the frozen inputs. Use `--recheck` for a new checker run or `--report-only` to rebuild in Python. Follow `report.md` to `scan_diff.json`. The shared [predicate runner](../../scripts/experiments/predicate.py) sets a positive timeout, so eligible PolySI projections run in a worker JVM. Compare verdicts here. Use the [register matrix](run-si-experiment.md) for timing studies.
 
 ## Read the windows
 
-The initial keys are user1, user10, user20, user30 and user40. The table below omits the common `user` prefix. Each scan returns at most three rows. The last two columns describe READ COMMITTED (RC). Under REPEATABLE READ (RR) both databases retained the first window in all five cases, and both SI checks accepted.
+The initial keys are user1, user10, user20, user30 and user40. The table below omits the common `user` prefix. Each scan returns at most three rows. The last two columns describe READ COMMITTED (RC). At REPEATABLE READ (RR) the expected PostgreSQL window stays unchanged and both SI checks accept. Use [the CLI](#run-a-single-plan) for individual H2 runs.
 
 | Plan | Start | Insert | First | Second at RC | SI at RC |
 | --- | --- | --- | --- | --- | --- |
@@ -33,7 +41,7 @@ In *shift*, user30 still exists. Seeing user15 pushes it past the limit. In *sta
 
 ## Two overlapping writers
 
-The [dual plan](../../benchmarks/ycsb-scan/dual.json) uses `ycsb-scan/v2` and requires an additional distinct fresh row (`secondInsert`) and a signed BIGINT lower bound (`minField0`). This controlled extension adds a filter to the YCSB-style scan. The CLI history type stays `ycsb-scan`. Use the image built above.
+The [dual plan](../../benchmarks/ycsb-scan/dual.json) uses `ycsb-scan/v2` and requires an additional distinct fresh row (`secondInsert`) and a signed BIGINT lower bound (`minField0`). This controlled extension adds a filter to the YCSB-style scan. Use the image built above.
 
 ```sh
 python scripts/experiments/ycsb_scan_dual.py --image isovista:scan --output result/dual-pg
@@ -67,9 +75,7 @@ A scans → B updates → C deletes → first writer commits → A scans
         → second writer commits → A scans → A commits
 ```
 
-The plan uses `ycsb-scan/v3` with `update`, `delete`, `minField0` and `commitOrder` (`BC` or `CB`). A `ycsb-scan-history/v3` records nine events including the initial table. The ordered commit confirmations establish the actual order. Missing evidence skips verification. The CLI history type stays `ycsb-scan`.
-
-Use the image built above and fresh output directories.
+The plan uses `ycsb-scan/v3` with `update`, `delete`, `minField0` and `commitOrder` (`BC` or `CB`). A `ycsb-scan-history/v3` records nine events including the initial table. The ordered commit confirmations establish the actual order. Missing evidence skips verification.
 
 ```sh
 python scripts/experiments/ycsb_scan_mutation.py --image isovista:scan --output result/mutation-pg
@@ -171,7 +177,7 @@ java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar benchmarks/ycsb-scan/offline.pro
 java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only scan-
 ```
 
-Add `--collect-only` to the execution command for capture alone. Use `--sha256 HASH` to pin the plan. The [offline configuration](../../benchmarks/ycsb-scan/offline.properties) checks the [shift fixture](../../benchmarks/regression/scan-shift/history.json). Set `history.path` in a copy to check a different `captures/capture-1/history.json`. The [stable fixture](../../benchmarks/regression/scan-stable/history.json) retains the original window. This CLI format is separate from [YCSB point operations](workload-defaults.md#ycsb-point-operations).
+Use `--load-plan` for the digest. Its fixed session and operation counts do not describe multi-writer predicates. Use the executed capture for counts. Add `--collect-only` for capture alone. Use `--sha256 HASH` to pin the plan. The [offline configuration](../../benchmarks/ycsb-scan/offline.properties) checks the [shift fixture](../../benchmarks/regression/scan-shift/history.json). Set `history.path` in a copy to check a different `captures/capture-1/history.json`. The [stable fixture](../../benchmarks/regression/scan-stable/history.json) retains the original window. This CLI format is separate from [YCSB point operations](transaction-plans.md#ycsb-point-operations).
 
 ## Evidence and limitations for v1
 

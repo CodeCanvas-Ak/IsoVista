@@ -56,6 +56,36 @@ async function expectPainted(canvas) {
   }), {message: 'The canvas should contain painted content'}).toBe(true)
 }
 
+test('logs and stop use the selected UID and a pending stop keeps downloads hidden', async ({page}) => {
+  const target = {run_uid: runUid, run_id: 2, db_type: 'H2', status: 'Running'}
+  const errors = await stubArchive(page, {
+    '/run_list': [{run_uid: 'run_other', run_id: 1, db_type: 'MYSQL', status: 'Running'}, target],
+  })
+  const headers = {'Access-Control-Allow-Origin': '*'}
+  const stops = []
+  await page.route('**/current_log*', route => {
+    const uid = new URL(route.request().url()).searchParams.get('run')
+    return route.fulfill({headers, json: 'Logs for ' + uid})
+  })
+  await page.route('**/stop*', route => {
+    const request = route.request()
+    stops.push([request.method(), new URL(request.url()).searchParams.get('run')])
+    target.status = 'Stopping'
+    return route.fulfill({headers, json: {message: 'Stop requested', run_uid: runUid}})
+  })
+
+  await page.goto('/#/runs')
+  const row = page.getByRole('row').filter({hasText: 'H2'})
+  await row.getByRole('button', {name: 'Logs'}).click()
+  await expect(page.getByRole('dialog')).toContainText('Logs for ' + runUid)
+  await page.keyboard.press('Escape')
+  await row.getByRole('button', {name: 'Stop'}).click()
+  await expect(row).toContainText('Stopping')
+  await expect(row.getByRole('button', {name: /Stop|Download/})).toHaveCount(0)
+  expect(stops).toEqual([['PUT', runUid]])
+  expect(errors).toEqual([])
+})
+
 test('archived runtime charts survive an unavailable checker profile', async ({page}) => {
   await stubArchive(page, {
     [`/run/${runUid}`]: {run_uid: runUid, status: 'Finished', bug_count: 0},
@@ -230,6 +260,8 @@ test('configuration loads shared checker catalog and submits a built-in fixture'
   })
 
   await page.goto('/#/configuration')
+  await page.getByPlaceholder('JDBC URL').fill('jdbc:mysql://host/db?token=fixture-secret')
+  await page.getByPlaceholder('DB password').fill('fixture-secret')
   await page.locator('.el-carousel__arrow--right').click()
   await page.locator('.el-switch').filter({hasText: 'Skip Generator'}).click()
   await page.getByRole('button', {name: 'Built-in fixture', exact: true}).click()
@@ -247,5 +279,9 @@ test('configuration loads shared checker catalog and submits a built-in fixture'
     checker_timeout_ms: 5000,
   })
   expect(submitted[0].upload_id).toBeUndefined()
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('savedOptions')))
+  expect(saved).toHaveLength(1)
+  expect(JSON.stringify(saved)).not.toContain('fixture-secret')
+  expect(saved[0]).not.toHaveProperty('history_path')
   expect(errors).toEqual([])
 })

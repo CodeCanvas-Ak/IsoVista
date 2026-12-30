@@ -1,6 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
 import {DEFAULT_CHECKER_OPTIONS, compatibilityWarning, normalizeCheckerOptions, sanitizedOption} from './options.js'
+
+test('the offline checker menu matches the Web formats in the shared catalog', async () => {
+  const path = new URL('../../../../src/main/resources/isovista-checkers.json', import.meta.url)
+  const catalog = JSON.parse(await readFile(path, 'utf8'))
+  const expected = new Map()
+  for (const {config, formats} of catalog) {
+    const supported = formats.filter(format => ['text', 'elle'].includes(format))
+    if (supported.length) expected.set(config, supported.sort())
+  }
+  const fallback = normalizeCheckerOptions([])
+  assert.equal(fallback.length, expected.size)
+  assert.deepEqual(new Map(fallback.map(({value, formats}) => [value, [...formats].sort()])), expected)
+})
 
 test('stored options exclude upload references and embedded credentials without mutating the submission', () => {
   const option = {db_password: 'private', db_url: 'jdbc:mysql://user:private@host/db?token=private',

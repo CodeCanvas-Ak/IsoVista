@@ -1,9 +1,12 @@
 package regression;
 
+import checker.CheckerCatalog;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -128,6 +131,7 @@ class RegressionManifestContractTest {
     void manifestMatchesExplicitCaseAndCheckBaseline() throws Exception {
         var ids = new HashSet<String>();
         var checks = new HashSet<String>();
+        var verdicts = new HashMap<String, Set<String>>();
         try (var directories = Files.list(Path.of("benchmarks", "regression"))) {
             for (var dir : directories.filter(Files::isDirectory).sorted().collect(Collectors.toList())) {
                 var manifest = dir.resolve("case.yaml");
@@ -140,6 +144,9 @@ class RegressionManifestContractTest {
                 assertFalse(entry.getChecks().isEmpty(), id + " has no checks");
                 boolean rejects = false;
                 for (var check : entry.getChecks()) {
+                    var adapter = CheckerCatalog.require(check.getIsolation()).getChecker();
+                    assertEquals(adapter, check.getChecker(), manifest.toString());
+                    verdicts.computeIfAbsent(adapter, key -> new HashSet<>()).add(check.getVerdict());
                     if (Set.of("PolySI", "PolySER", "SMT_SI", "SMT_SER").contains(check.getChecker())) {
                         assertTrue(check.requiresOrEmpty().contains("native-monosat"), manifest.toString());
                     }
@@ -152,5 +159,10 @@ class RegressionManifestContractTest {
             }
         }
         assertEquals(EXPECTED_CHECKS, checks, "Update the baseline only for intentional changes");
+        // Several isolation configurations can share one adapter (e.g. C4).
+        for (var row : new ObjectMapper().readValue(CheckerCatalog.toJson(), CheckerCatalog.Entry[].class)) {
+            assertEquals(Set.of("accept", "reject"), verdicts.get(row.getChecker()),
+                    "Missing positive or negative regression for " + row.getChecker());
+        }
     }
 }

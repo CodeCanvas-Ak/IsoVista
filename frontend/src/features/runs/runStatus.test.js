@@ -2,6 +2,18 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {checkerDetails, matchingBugUid, runStatus} from './runStatus.js'
 
+test('finished runs retain partial failures alongside valid decisions', () => {
+    const summary = (...statuses) => runStatus({
+        status: 'Finished', checker_results: statuses.map(status => ({status})),
+    })
+    assert.equal(summary().label, 'No check details')
+    assert.equal(summary('accept', 'accept').type, 'success')
+    for (const status of ['skipped', 'error', 'oom', 'timeout']) {
+        assert.deepEqual(summary('accept', status), {label: 'Incomplete', type: 'warning'})
+        assert.deepEqual(summary(status, 'reject'), {label: 'Violations · incomplete', type: 'danger'})
+    }
+})
+
 test('checkerDetails explains rejected checks whose counterexample graph is unavailable', () => {
     const reason = 'checker produced a non-empty DOT file with no graph statements'
     const details = checkerDetails({status: 'reject', counterexample_ref: null, counterexample_note: reason})
