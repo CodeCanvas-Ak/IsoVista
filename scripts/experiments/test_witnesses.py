@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from reproduction import observation, sha256, summarize, verified_dot
-from witnesses import canonical_cycle as parse_dot, group
+from witnesses import canonical_cycle as parse_dot, group, marked_cycle
 
 
 def graph(edges):
@@ -22,6 +22,15 @@ def edge(a, b, label):
 
 
 class WitnessTest(unittest.TestCase):
+    def test_exact_cycle_keeps_transaction_ids_and_keys_but_ignores_edge_and_label_order(self):
+        original = graph(edge(10, 2, r"SO\nWR 3") + edge(2, 10, "RW 3"))
+        other = graph(edge(2, 10, "RW 3") + edge(10, 2, r"WR 3\nSO"))
+        target = sorted(marked_cycle(original))
+        self.assertEqual(target, sorted(marked_cycle(other)))
+        for changed in (other.replace("10", "11"), other.replace(" 3", " 4")):
+            self.assertNotEqual(target, sorted(marked_cycle(changed)))
+            self.assertEqual(parse_dot(original), parse_dot(changed))
+
     def test_rotation_renaming_order_and_unmarked_context(self):
         first = edge(1, 2, r"WR 3\nSO") + edge(2, 3, "RW 3") + edge(3, 1, "WW 7")
         other = edge(8, 4, "RW 7") + edge(6, 8, r"SO\nWR 7") + edge(4, 6, "WW 2")

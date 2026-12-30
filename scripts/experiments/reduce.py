@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from run import CHECKERS, docker_json, run_job, write_json
+from witnesses import marked_cycle
 
 
 ROW = re.compile(rb"([rw])\(([0-9]+),([0-9]+),([0-9]+),([0-9]+)\)")
@@ -160,9 +161,11 @@ def shrink(history, kept, by_transaction, limit, verify):
     return kept, used
 
 
-def reduce_history(source, archive, image, max_attempts):
+def reduce_history(source, archive, image, max_attempts, *, preserve_cycle=None):
     source_bytes = source.read_bytes()
     history = TextHistory(source_bytes)
+    reference = preserve_cycle.read_bytes() if preserve_cycle is not None else None
+    required = sorted(marked_cycle(reference.decode("utf-8"))) if reference is not None else None
     image_info = docker_json("image", "inspect", image)[0]
     plan = {"image_id": image_info["Id"], "budget": BUDGET}
     archive.mkdir(parents=True, exist_ok=False)
@@ -171,6 +174,9 @@ def reduce_history(source, archive, image, max_attempts):
         "schema_version": 1, "checker": CHECKER, "isolation": CHECKERS[CHECKER], "image_id": plan["image_id"],
         "signature": SIGNATURE, "budget": BUDGET, "max_attempts": max_attempts,
     }
+    if required is not None:
+        (archive / "reference.dot").write_bytes(reference)
+        config.update(reference_sha256=hashlib.sha256(reference).hexdigest(), required_edges=required)
     write_json(archive / "checker.json", config)
     attempts = []
     started = time.monotonic()
@@ -181,6 +187,7 @@ def reduce_history(source, archive, image, max_attempts):
         digest = hashlib.sha256(payload).hexdigest()
         size = history.size(kept)
         witness = None
+        details = {}
         status = "too_few_transactions"
         if size["transactions"] >= 2:
             folder = archive / "runs" / job_id
@@ -192,13 +199,21 @@ def reduce_history(source, archive, image, max_attempts):
             try:
                 measurement = run_job(plan, case, job, archive, folder)
                 if measurement["status"] == "reject":
-                    witness = signature(witness_path(folder / "run_check"))
+                    dot = witness_path(folder / "run_check")
+                    witness = signature(dot)
+                    if required is not None:
+                        try:
+                            details["marked_edges"] = sorted(marked_cycle(dot.read_text(encoding="utf-8")))
+                        except ValueError as error:
+                            details["unsupported_cycle"] = str(error)
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
                 measurement = {**job, "status": "error", "detail": str(error), "history_sha256": digest}
             write_json(folder / "measurement.json", measurement)
             status = measurement["status"]
         matched = status == "reject" and witness == SIGNATURE
-        attempts.append({"id": job_id, "phase": phase, **size, "sha256": digest,
+        if required is not None:
+            matched = matched and details.get("marked_edges") == required
+        attempts.append({"id": job_id, "phase": phase, **size, **details, "sha256": digest,
                          "status": status, "signature": witness, "matched": matched})
         write_json(archive / "attempts.json", attempts)
         if mandatory and not matched:
@@ -233,12 +248,15 @@ def main():
     parser.add_argument("history", type=Path)
     parser.add_argument("--image", required=True, help="local IsoVista Docker image or image ID")
     parser.add_argument("--output", type=Path, required=True, help="new archive directory")
+    parser.add_argument("--preserve-cycle", type=Path, metavar="REFERENCE_DOT",
+                        help="require the same marked transactions, edge directions, keys and dependencies")
     parser.add_argument("--max-attempts", type=int, default=40, help="limit on candidates, excluding baseline/final checks")
     args = parser.parse_args()
     if args.max_attempts < 2:
         parser.error("--max-attempts must be at least 2")
     try:
-        summary = reduce_history(args.history, args.output.resolve(), args.image, args.max_attempts)
+        summary = reduce_history(args.history, args.output.resolve(), args.image, args.max_attempts,
+                                 preserve_cycle=args.preserve_cycle)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Reduction failed: {error}\n")
     original, reduced = summary["original_size"], summary["reduced_size"]

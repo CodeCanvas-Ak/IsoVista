@@ -1,6 +1,6 @@
 # Offline PolySI history reduction
 
-Use the reducer to shorten a rejected read-write register history for graph inspection and regression. The current checker contract is PolySI under snapshot isolation. Both the original and the shortened history must produce `reject` with a directed cycle of checker-marked edges. The transactions and dependencies chosen for the final witness can differ from those in the original DOT.
+Use the reducer to shorten a rejected read-write register history for graph inspection and regression. The current checker contract is PolySI under snapshot isolation. Both the original and the shortened history must produce `reject` with a directed cycle of checker-marked edges. By default, the transactions and dependencies chosen for the final witness can differ from those in the original DOT.
 
 ## Run the Dgraph example
 
@@ -14,6 +14,18 @@ python scripts/experiments/reduce.py examples/histories/dgraph_si.txt --image is
 Use a new output directory for each run. The first version accepts committed text operations, unique write values per key, and a leading write-only transaction with ID 0. Each recorded read must have a committed source write in the original history. Original transaction and session IDs are retained.
 
 The reducer starts with two independent baseline checks. It tries contiguous chunks of whole transactions first and removes dependent readers with a deleted writer. It then tries removing chunks of operations, keeping the original source of each remaining read and the initialization of each retained key originally initialized in transaction 0. It retains the original line order and bytes. The limit counts proposed candidates, with the baseline and final checks outside that total. Each checker run uses a separate Docker container, a 30-second wall deadline, one CPU quota, 2 GiB memory and zero swap. A candidate accepted by PolySI or rejected without a marked cycle stays out of the reduction. An inconclusive checker run stops the search and leaves its diagnostics in the archive.
+
+## Preserve a marked cycle
+
+A combined [directed experiment](run-si-experiment.md#synthesize-register-plans-and-compare-schedules) may expose more than one violation. To focus on a particular PolySI witness, pass its DOT from the same input history. For example, after running the paired lost-update example, use the following command.
+
+```sh
+python scripts/experiments/reduce.py result/lost/inputs/directed.txt --image isovista:local --preserve-cycle result/lost/runs/directed-PolySI-001/run_check/bug_0/conflict.dot --output result/lost-reduced
+```
+
+The reference must contain one supported closed marked cycle. Both baseline checks, every retained candidate and the fresh final check must match its directed edges by source and destination transaction ID, dependency types, key IDs and label multiplicity. Line order and label order may vary. The reducer saves reference.dot and records its SHA-256 and required edges in checker.json. A rejection with a different cycle has `matched=false` in attempts.json. A mismatch on either baseline or the final check prevents publication of a reduced history.
+
+This option preserves the marked dependencies. Unmarked context, operation positions and transaction contents may change. The check does not establish root-cause equivalence or global minimality.
 
 ## Verify the output
 

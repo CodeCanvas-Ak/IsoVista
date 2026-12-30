@@ -56,6 +56,39 @@ class ReductionTest(unittest.TestCase):
         self.assertEqual(2, attempts)
         self.assertEqual(path.read_bytes(), history.render(kept))
 
+    def test_preserved_cycle_excludes_other_rejections_and_rechecks_final(self):
+        edge = '"Transaction(id={})" -> "Transaction(id={})" [id="edge" label="RW 2" relate_to="" in_cycle=true];\n'
+        reference = "digraph Anomaly {\n" + edge.format(1, 2) + edge.format(2, 1) + "}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "input.txt"
+            source.write_bytes(HISTORY)
+            dot = root / "reference.dot"
+            dot.write_text(reference, encoding="utf-8")
+            change_final = False
+
+            def mock_run(_, case, job, archive, folder):
+                candidate = (archive / case["history"]).read_bytes()
+                run = folder / "run_check"
+                (run / "bug_1").mkdir(parents=True)
+                (run / "history_source.txt").write_bytes(candidate)
+                different = candidate != HISTORY or (change_final and job["id"].endswith("final"))
+                graph = reference.replace("RW 2", "RW 1") if different else reference
+                (run / "bug_1/conflict.dot").write_text(graph, encoding="utf-8")
+                return {"status": "reject"}
+
+            with patch("reduce.docker_json", return_value=[{"Id": "image"}]), patch("reduce.run_job", mock_run):
+                output = root / "archive"
+                reduce_history(source, output, "image", 8, preserve_cycle=dot)
+                self.assertEqual(HISTORY, (output / "reduced_history.txt").read_bytes())
+                self.assertEqual(dot.read_bytes(), (output / "reference.dot").read_bytes())
+                attempts = json.loads((output / "attempts.json").read_text(encoding="utf-8"))
+                self.assertTrue(any(a["status"] == "reject" and not a["matched"] for a in attempts))
+                change_final = True
+                with self.assertRaisesRegex(ValueError, "final check"):
+                    reduce_history(source, root / "failed", "image", 8, preserve_cycle=dot)
+                self.assertFalse((root / "failed/reduction.json").exists())
+
     def test_no_smaller_cycle_publishes_original_after_fresh_final_check(self):
         self.run_mocked_reduction("accept")
 

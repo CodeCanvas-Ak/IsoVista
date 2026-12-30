@@ -12,7 +12,8 @@ EDGE = re.compile(r'^"Transaction\(id=(\d+)\)" -> "Transaction\(id=(\d+)\)" '
 DEPENDENCY = re.compile(r'SO|(?:WR|RW|WW) -?\d+')
 
 
-def canonical_cycle(dot):
+def marked_cycle(dot):
+    """Return one closed cycle in traversal order, retaining transaction and key IDs."""
     edges = {}
     lines = dot.strip().splitlines()
     if not lines or lines[0] != "digraph Anomaly {" or lines[-1] != "}":
@@ -35,18 +36,24 @@ def canonical_cycle(dot):
     start = node = next(iter(edges))
     cycle = []
     while node in edges:
+        source = node
         node, labels = edges.pop(node)
-        cycle.append(labels)
+        cycle.append((source, node, sorted(labels)))
     if edges or node != start:
         raise ValueError("Expected one closed directed cycle")
 
+    return cycle
+
+
+def canonical_cycle(dot):
+    cycle = [labels for _, _, labels in marked_cycle(dot)]
     # A key is identified by all its occurrences, including the edge position.
     # Sorting these lists removes key names and label order without losing aliases.
     def rotation(offset):
         sessions = []
         keys = defaultdict(list)
         for index, labels in enumerate(cycle[offset:] + cycle[:offset]):
-            for label in sorted(labels):
+            for label in labels:
                 if label == "SO":
                     sessions.append(index)
                 else:
