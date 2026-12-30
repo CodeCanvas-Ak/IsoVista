@@ -13,11 +13,14 @@ from protocol import CAPABILITIES, check_group
 
 def generate(doc, directory, image, level, checkers, limit, repeats):
     check_group(checkers, capture=True)
-    if type(repeats) is not int or repeats < 1 or type(limit) is not int or not 1 <= limit <= 64:
+    if type(repeats) is not int or repeats < 1 or type(limit) is not int or not 1 <= limit <= vo.MAX_ORDERS:
         raise ValueError("Expected positive repeats and 1..64 captures of version orders")
     p = vo.parse(doc)
     choices = vo.feasible(p, level)
-    cost, sequence, _ = vo.nearest(p, choices[0])
+    cost, sequence, serial = vo.nearest(p, choices[0])
+    # Finish both bounded searches before materializing any experiment files.
+    predictions = vo.predictions(p)
+    serial_predictions = vo.predictions(serial)
     spec = CAPABILITIES[checkers[0]]["resolved_isolation"]
     config = dict(schema_version=2, image=image, capture=dict(db_type="POSTGRES-SAVE", connection_ref="pg_test"),
                   budget=dict(timeout_ms=240000, cpus=1, memory_mib=2048), repeats=repeats, checkers=checkers,
@@ -35,14 +38,15 @@ def generate(doc, directory, image, level, checkers, limit, repeats):
     plan, plan_hash = save("plan", vo.compile_plan(p))
     selected = min(limit, len(choices))
     for name in ["directed", "serial"] + [f"order-{i}" for i in range(2, selected + 1)]:
-        actual, _, gates = vo.variant(p, level, name)
+        _, _, gates = vo.variant(p, level, name)
+        proof = serial_predictions if name == "serial" else predictions
         path, gate_hash = save(name, gates)
         config["input_sha256"][name] = dict(plan=plan_hash, schedule=gate_hash, constraints=digest)
-        config["cases"].append(dict(id=name, expected=vo.predictions(actual)[spec]["expected"],
+        config["cases"].append(dict(id=name, expected=proof[spec]["expected"],
                                     db_isolation=level, plan=plan, schedule=path, constraints=constraints))
     (directory / "experiment.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
-    return dict(feasible_orders=len(choices), selected=selected, versions=choices[0],
-                serial_order=sequence, minimum_changed_reads=cost, predictions=vo.predictions(p))
+    return dict(**vo.coverage(p, choices), selected=selected, versions=choices[0],
+                serial_order=sequence, minimum_changed_reads=cost, predictions=predictions)
 
 
 if __name__ == "__main__":

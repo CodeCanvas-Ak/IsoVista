@@ -222,7 +222,7 @@ def identify(plan, gates, level, name):
 
 def is_graph(plan):
     mask = plan.get("historyIndex")
-    return plan.get("generator") == directed.GENERATOR and type(mask) is int and mask >= BASE
+    return plan.get("generator") in directed.GENERATORS and type(mask) is int and mask >= BASE
 
 
 def generate(document, directory, image, level, checkers, flips=False, repeats=3):

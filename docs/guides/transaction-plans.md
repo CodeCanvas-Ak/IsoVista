@@ -53,6 +53,8 @@ This produces six files. Reordering the three points changes file names, while e
 
 The instance ID hashes the compact UTF-8 JSON array of generator name, canonical parameters, history index and sessions, without a trailing newline. The plan seed is the signed first 64 bits. Java verifies this identity and the register format. The Python experiment runner additionally reconstructs the goal recipe and requires the corresponding schedule. Keep the schedule with the plan. A serial control changes only the separate schedule and its expected verdict. See the [plan](../../examples/plans/directed.json) and [schedule](../../examples/plans/directed.schedule.json) for all seven deterministic coverage goals.
 
+[Variable-length directed plans](run-si-experiment.md#variable-sessions-and-repeated-writes) keep wire version 1 and use the `directed/v2` generator. The [fixture](../../examples/plans/directed-variable.json) contains sessions of lengths 3, 2 and 1. For this generator only, `transactions` and `operations` are the observed maxima. Java checks both maxima, nonempty lists, sequential write values, the actual read ratio and the canonical identity before execution. Existing generators retain their exact rectangular dimensions. The version-order experiment uses history index 20000 and archives constraints separately from the plan.
+
 ## Version 1 format
 
 - Each file is compact UTF-8 JSON with one final LF. Field order and number spelling follow the checked-in fixture. Keep the original bytes. Unknown versions, reordered IDs, invalid writes, extra fields and noncanonical encodings fail before connection.

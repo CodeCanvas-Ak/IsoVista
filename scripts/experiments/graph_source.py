@@ -91,23 +91,36 @@ def extract_versions(data):
     mapped = {t: i for i, t in enumerate(txns, 1)}
     doc = dict(sessions=[[mapped[t] for t in sessions[s]] for s in sorted(sessions)],
                writers=[[] for _ in keys], reads=[], ww=[])
-    evidence = []
+    evidence, tail = [], []
+    finals = {}
     for t in txns:
-        written = False
+        local = {}
         for i in history.transactions[t]:
             op = history.operations[i]
             if op.key not in ids:
                 continue
             k = ids[op.key]
             if op.kind == b"w":
-                written = True
-                doc["writers"][k-1].append(mapped[t])
+                if k not in local:
+                    doc["writers"][k - 1].append(mapped[t])
+                local[k] = finals[t, k] = i
+                tail.append([mapped[t], k])
+            elif local:
+                if local.get(k) != history.sources[i]:
+                    raise ValueError("Expected the latest local version after writes")
+                tail.append([mapped[t], -k])
+                evidence.append(dict(read_line=i + 1, source_line=history.sources[i] + 1))
             else:
-                if written:
-                    raise ValueError("Business reads after writes are unsupported")
                 source = history.sources[i]
                 doc["reads"].append([mapped[t], k, mapped.get(history.operations[source].txn, 0)])
                 evidence.append(dict(read_line=i + 1, source_line=source + 1))
+    for i, source in history.sources.items():
+        writer, reader = history.operations[source], history.operations[i]
+        if writer.txn and writer.txn != reader.txn and finals[writer.txn, ids[writer.key]] != source:
+            raise ValueError("External read of an intermediate write")
+    default = sorted([[i, k] for k, row in enumerate(doc["writers"], 1) for i in row])
+    if tail != default:
+        doc["tail"] = tail
     vo.parse(doc)
     return dict(sha256=hashlib.sha256(data).hexdigest(), graph=doc, transactions=txns,
                 sessions=sorted(sessions), keys=keys, evidence=evidence)
@@ -123,7 +136,12 @@ def verify(data, directory, archive, *, versioned=False):
         import version_order as vo
         original = vo.parse(extracted["graph"])
         actual = vo.parse(json.loads((archive / "plans/directed/constraints.json").read_bytes()))
-        if (actual.sessions, actual.writers, actual.reads) != (original.sessions, original.writers, original.reads):
+
+        def projection(p):
+            return (p.sessions, p.writers, sorted(p.reads, key=lambda r: r[0]),
+                    sorted(p.write_steps, key=lambda r: r[0]))
+
+        if projection(actual) != projection(original):
             raise ValueError("Captured sessions, writers or reads differ from source")
         return dict(source=extracted["sha256"], history=observed["cases"]["directed"]["history"],
                     transactions=len(actual.ids), versions=observed["cases"]["directed"]["versions"])

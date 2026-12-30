@@ -149,7 +149,8 @@ public final class TransactionPlan implements ExecutionPlan.Registers {
         var spec = data.parameters;
         require(data.historyIndex > 0, "invalid history index");
         String expectedId;
-        if ("directed/v1".equals(data.generator)) {
+        boolean variable = "directed/v2".equals(data.generator);
+        if (variable || "directed/v1".equals(data.generator)) {
             // Synthesized steps are not samples from the general generator.
             require(PlanSpec.TEMPLATE.equals(data.template) && spec.getSampling() == null
                     && "uniform".equals(spec.getDistribution()), "invalid directed parameters");
@@ -166,17 +167,29 @@ public final class TransactionPlan implements ExecutionPlan.Registers {
         require(data.sessions != null && data.sessions.size() == spec.getSessions(), "session count");
         int sessionId = 0;
         int txnId = 0;
+        int longestSession = 0;
+        int longestTxn = 0;
+        long operations = 0;
+        long reads = 0;
         var counts = new HashMap<Integer, Integer>();
         for (var session : data.sessions) {
             require(session != null && session.id == ++sessionId && session.transactions != null
-                    && session.transactions.size() == spec.getTransactions(), "session ID or transaction count");
+                    && !session.transactions.isEmpty()
+                    && (variable || session.transactions.size() == spec.getTransactions()),
+                    "session ID or transaction count");
+            longestSession = Math.max(longestSession, session.transactions.size());
             for (var txn : session.transactions) {
                 require(txn != null && txn.id == ++txnId && txn.operations != null
-                        && txn.operations.size() == spec.getOperations(), "transaction ID or operation count");
+                        && !txn.operations.isEmpty()
+                        && (variable || txn.operations.size() == spec.getOperations()),
+                        "transaction ID or operation count");
+                longestTxn = Math.max(longestTxn, txn.operations.size());
+                operations += txn.operations.size();
                 for (var step : txn.operations) {
                     require(step != null && step.type != null && step.key > 0 && step.key <= spec.getKeys(),
                             "operation type or key");
                     if (step.type == Operation.Type.READ) {
+                        reads++;
                         require(step.value == null && spec.getReadRatio() > 0, "invalid read");
                     } else {
                         require(spec.getReadRatio() < 1 && counts.merge(step.key, 1, Integer::sum).equals(step.value),
@@ -184,6 +197,11 @@ public final class TransactionPlan implements ExecutionPlan.Registers {
                     }
                 }
             }
+        }
+        // v2 describes the actual non-rectangular plan by its two maxima.
+        if (variable) {
+            require(longestSession == spec.getTransactions() && longestTxn == spec.getOperations()
+                    && (double) reads / operations == spec.getReadRatio(), "invalid directed dimensions");
         }
     }
 

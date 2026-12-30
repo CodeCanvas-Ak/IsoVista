@@ -10,6 +10,8 @@ import yaml
 from protocol import CAPABILITIES, check_group
 
 GENERATOR = "directed/v1"
+VARIABLE = "directed/v2"
+GENERATORS = (GENERATOR, VARIABLE)
 RC = "TRANSACTION_READ_COMMITTED"
 RR = "TRANSACTION_REPEATABLE_READ"
 SER = "TRANSACTION_SERIALIZATION"
@@ -102,9 +104,9 @@ def synthesize(goals, seed=0, width=2):
     return make_plan(params, recipe, sessions), schedule, reads
 
 
-def make_plan(params, recipe, sessions):
-    identity = hashlib.sha256(compact([GENERATOR, params, recipe, sessions])).hexdigest()
-    plan = dict(version=1, template="rw-register/v1", generator=GENERATOR, parameters=params,
+def make_plan(params, recipe, sessions, generator=GENERATOR):
+    identity = hashlib.sha256(compact([generator, params, recipe, sessions])).hexdigest()
+    plan = dict(version=1, template="rw-register/v1", generator=generator, parameters=params,
                 distributionParameters="", historyIndex=recipe, instanceId=identity,
                 planSeed=int.from_bytes(bytes.fromhex(identity[:16]), "big", signed=True), waits=[], sessions=sessions)
     return plan

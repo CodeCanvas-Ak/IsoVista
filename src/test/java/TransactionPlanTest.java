@@ -38,6 +38,41 @@ class TransactionPlanTest {
     }
 
     @Test
+    void variableDirectedPlanKeepsRealSessionLengthsAndRepeatedWrites() throws Exception {
+        var bytes = Files.readAllBytes(Path.of("examples/plans/directed-variable.json"));
+        var plan = TransactionPlan.parse(bytes);
+        assertArrayEquals(bytes, plan.bytes());
+        var history = plan.newHistory();
+        assertEquals(6, history.getTransactions().size());
+        assertEquals(3, history.getTransaction(1).getSession().getTransactions().size());
+        assertEquals(2, history.getTransaction(4).getSession().getTransactions().size());
+        assertEquals(1, history.getTransaction(6).getSession().getTransactions().size());
+        assertEquals(7, history.getTransaction(1).getOps().size());
+        assertEquals(3, history.getTransaction(6).getOps().size());
+        assertEquals(1L, history.getTransaction(1).getOps().get(3).getValue());
+        assertEquals(2L, history.getTransaction(1).getOps().get(5).getValue());
+        assertEquals(3L, history.getTransaction(2).getOps().get(2).getValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"transactions", "operations", "readRatio"})
+    void variableDimensionsMustMatchEvenWithFreshIdentity(String field) throws Exception {
+        var json = new ObjectMapper();
+        var doc = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
+                Files.readAllBytes(Path.of("examples/plans/directed-variable.json")));
+        var params = (com.fasterxml.jackson.databind.node.ObjectNode) doc.get("parameters");
+        if ("readRatio".equals(field)) params.put(field, 0.5);
+        else params.put(field, params.get(field).asInt() + 1);
+        var id = HistoryFingerprint.sha256(json.writeValueAsBytes(new Object[]{
+                doc.get("generator"), params, doc.get("historyIndex"), doc.get("sessions")}));
+        doc.put("instanceId", id);
+        doc.put("planSeed", Long.parseUnsignedLong(id.substring(0, 16), 16));
+        var bytes = (json.writeValueAsString(doc) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var error = assertThrows(IOException.class, () -> TransactionPlan.parse(bytes));
+        assertTrue(error.getMessage().contains("invalid directed dimensions"));
+    }
+
+    @Test
     void directedIdentityBindsOperationsAndRecipe() throws Exception {
         var bytes = Files.readAllBytes(Path.of("examples/plans/directed.json"));
         var plan = TransactionPlan.parse(bytes);

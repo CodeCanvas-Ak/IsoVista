@@ -65,6 +65,7 @@ class VersionTest(unittest.TestCase):
                 for model, answers in feasible.items():
                     actual = {v for v in vo.orders(p, False) if not vo.solve(p, v, model)[1]}
                     self.assertEqual(answers, actual, (model, p))
+                    self.assertEqual(answers, set(vo.search(p, model, False)), (model, p))
                 for v, expected in minima.items():
                     cost, seq, serial = vo.nearest(p, v)
                     self.assertEqual(expected, cost)
@@ -114,12 +115,65 @@ class VersionTest(unittest.TestCase):
     def test_invalid_and_impossible(self):
         for bad in (dict(sessions=[[1], [2, 3]]), dict(writers=[[1, 1]]),
                     dict(reads=[[1, 1, 1]]), dict(ww=[[1, 3, 2]]), dict(reads=[[True, 1, 0]]),
-                    dict(writers=[[1, 2, 3, 4]] * 4)):
+                    dict(sessions=[[1], [], [2, 3, 4]]), dict(tail=[[1, -1]]),
+                    dict(tail=[[1, 1], [3, 1]]), dict(tail=[[1, 0]])):
             with self.assertRaises(ValueError):
                 vo.parse(dict(example("lost"), **bad))
         p = vo.parse(dict(example("lost"), ww=[[1, 1, 3], [1, 3, 1]]))
         with self.assertRaisesRegex(ValueError, "contradictory"):
             vo.feasible(p, directed.RC)
+
+    def test_large_writer_sets_share_pair_directions(self):
+        p = vo.parse(example("shared"))
+        self.assertEqual(6 ** 16, p.combinations)
+        with self.assertRaisesRegex(ValueError, "shared writer"):
+            next(vo.orders(p, False))
+        choices = vo.feasible(p, directed.RC)
+        self.assertEqual(6, len(choices))
+        self.assertTrue(all(len(set(v)) == 1 for v in choices))
+        self.assertEqual(2, vo.nearest(p, choices[0])[0])
+        for proof in vo.predictions(p).values():
+            self.assertEqual("reject", proof["expected"])
+            self.assertTrue(proof["cycle"])
+        self.assertEqual(3, len(vo.feasible(replace(p, ww=((1, 3, 1),)), directed.RC)))
+        with self.assertRaisesRegex(ValueError, "No feasible"):
+            vo.feasible(replace(p, ww=((1, 3, 1), (2, 1, 3))), directed.RC)
+        with self.assertRaisesRegex(ValueError, "no verdict"):
+            next(vo.search(p, directed.RC, True, budget=1))
+
+    def test_previous_product_limit_and_truncated_count(self):
+        p = vo.parse(dict(example("lost"), writers=[[1, 2, 3, 4]] * 4))
+        self.assertGreater(p.combinations, 4096)
+        self.assertEqual(set(vo.search(p, directed.RC, True)), set(vo.feasible(p, directed.RC)))
+        p = vo.parse(dict(sessions=[[i] for i in range(1, 10)], writers=[list(range(1, 9))],
+                          reads=[[9, 1, 0]], ww=[]))
+        choices = vo.feasible(p, directed.RR)
+        self.assertEqual(65, len(choices))
+        self.assertIsNone(vo.coverage(p, choices)["feasible_orders"])
+        self.assertEqual("accept", vo.predictions(p)[vo.SER]["expected"])
+
+    def test_variable_lengths_and_local_writes(self):
+        p = vo.parse(example("ragged"))
+        plan = vo.compile_plan(p)
+        self.assertEqual((ROOT / "examples/plans/directed-variable.json").read_bytes(),
+                         directed.compact(plan) + b"\n")
+        self.assertEqual([1, 1, 1, 2, 2, 3], [p.session(i) for i in p.ids])
+        self.assertEqual([2, 3, 4], [p.value(1, i) for i in (1, 2, 5)])
+        for name in ("directed", "serial", "order-2"):
+            _, _, gates = vo.variant(p, directed.RR, name)
+            for gate in gates:
+                self.assertNotEqual(p.session(gate["after_txn"]), p.session(gate["before_txn"]))
+        self.assertEqual(directed.GENERATOR, vo.compile_plan(vo.parse(example("skew")))["generator"])
+
+    def test_only_final_versions_may_escape_a_transaction(self):
+        data = b"w(1,0,0,0)\nw(1,1,1,1)\nr(1,1,1,1)\nw(1,2,1,1)\nr(1,2,2,2)\n"
+        problem = vo.parse(extract_versions(data)["graph"])
+        self.assertEqual(((1, 1), (1, -1), (1, 1)), problem.tail)
+        self.assertEqual(((2, 1, 1),), problem.reads)
+        with self.assertRaisesRegex(ValueError, "intermediate"):
+            extract_versions(data.replace(b"r(1,2,2,2)", b"r(1,1,2,2)"))
+        with self.assertRaisesRegex(ValueError, "latest local"):
+            extract_versions(data.replace(b"r(1,1,1,1)", b"r(1,0,1,1)"))
 
     def test_per_key_orders_must_agree_on_commits(self):
         p = vo.parse(dict(sessions=[[1, 2], [3, 4]], writers=[[1, 3]] * 12,

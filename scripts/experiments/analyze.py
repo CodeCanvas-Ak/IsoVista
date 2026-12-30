@@ -120,11 +120,11 @@ def verify_evidence(archive, case):
     if case["expected"] != "unknown":
         # Each controlled witness defines its own read slots, possibly across sessions.
         from capture import controlled_reads, inspect_capture
-        from directed import GENERATOR
+        from directed import GENERATORS
         plan = archive / "plans" / name
         observed = archive / "captures" / name
         document = load(plan / "plan.json")
-        if document.get("generator") == GENERATOR:
+        if document.get("generator") in GENERATORS:
             reads = inspect_capture(dict(case, schedule="schedule.json"), plan, observed)["reads"]
         else:
             events = [json.loads(line) for line in (observed / "trace.jsonl").read_text(encoding="utf-8").splitlines()]

@@ -98,7 +98,7 @@ def validate(config, root):
             raise ValueError(f"Invalid register plan: {case['id']}")
         if vo.is_versioned(plan) != ("constraints" in case):
             raise ValueError("Versioned plan requires its constraints and schedule")
-        if plan.get("generator") == directed.GENERATOR:
+        if plan.get("generator") in directed.GENERATORS:
             if "schedule" not in case:
                 raise ValueError("Directed plan requires its schedule")
             gates = load(root / case["schedule"])
@@ -341,7 +341,7 @@ def verify_control(events, history, isolation, document, schedule, name=None):
     if graph.is_graph(document):
         _, reads = graph.identify(document, schedule, isolation, name)
         return directed.verify_events(document, schedule, events, reads)
-    if document.get("generator") == directed.GENERATOR:
+    if document.get("generator") in directed.GENERATORS:
         return directed.verify_trace(document, schedule, events, isolation)
     return controlled_reads(events, history, isolation, document["sessions"], schedule)
 
@@ -368,7 +368,7 @@ def inspect_capture(source, plan, evidence):
     validate_projection(sessions, events, summary["outcomes"], history)
     result = {"sha256": summary["history_sha256"], "transactions": summary["committed"],
               "database_version": summary["database_version"], "driver_version": summary["driver_version"]}
-    if document.get("generator") == directed.GENERATOR and "schedule" not in source:
+    if document.get("generator") in directed.GENERATORS and "schedule" not in source:
         raise ValueError("Directed capture requires a schedule")
     if "schedule" in source:
         if (not summary["schedule_complete"] or summary["schedule_sha256"] != sha256(plan / "schedule.json")

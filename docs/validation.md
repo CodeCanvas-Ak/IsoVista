@@ -41,6 +41,12 @@
 
 **短计划对照**　固定种子 43、两会话各一个事务、每事务两操作、单键、读比例 0.5。前 64 份样本中 general/v1 出现 4 种读写排列，没有两边都先读后写的计划。可选的 general/v2 出现 15 种，21、35、41 号均为先读后写。第 21 号与仓库示例字节一致。该样本只说明短序列的差异，不能证明统计独立性。
 
+**[非等长会话、事务内重复写和共同写者](guides/run-si-experiment.md#variable-sessions-and-repeated-writes)**　2026-12-30，PostgreSQL 16.16、pgJDBC 42.7.2。容器 `isovista:variable-63c8dce` 在先前实测环境中替换为本轮 JDK 11 打包的 JAR。每份采集由 PolySER、SMT_SER 各检查一次，冻结历史交给 PolySI、SMT_SI、Viper 各重放一次。两组共 10 份采集、50 次检查符合预测。
+
+- [3、2、1 笔事务](../examples/plans/version-ragged.json)的三个会话在 RR 下执行。T1 两次写 K1，分别读回 1 和 2，T6 读到最终值 2。两个目标顺序产生同一历史 `557f947fffbc…`，每份 SER 拒绝、SI 接受。固定 WW 的串行对照改变 1 处读值，两组接受。由文本提取再合成，重新采集的目标历史摘要相同，两个 SER 检查器复核通过。
+- [三个写者共享 16 个键](../examples/plans/version-shared.json)的逐键排列乘积为 2,821,109,907,456。联合求解得到 6 种可行提交顺序，RC 下全部实测，目标历史摘要均为 `4685b33b5c92…`，SER 和 SI 均拒绝。固定 WW 的串行对照改变 2 处读值，两组均接受。乘积是未考虑共同提交约束时的候选数，未逐个枚举。
+- 360 组小型读来源组合的共同写者搜索与独立提交前缀枚举结果一致。Ego 桌面验证两份报告的 10 个调度。未验证任意写后外部读取。
+
 **[多写者版本顺序与会话约束](guides/run-si-experiment.md#solve-version-and-session-orders)**　2026-12-30，PostgreSQL 16.16、pgJDBC 42.7.2、`isovista:directed-4cccc36`。每份历史先由 PolySER、SMT_SER 各检查一次，再冻结重放给 PolySI、SMT_SI、Viper 各一次。五组样例共 11 份采集、55 次检查符合预期，包含五份固定 WW 的串行对照。
 
 | 样例 | 目标观察 | 串行对照最少改变的读值数 |
