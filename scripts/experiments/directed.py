@@ -1,4 +1,4 @@
-"""Compile register behaviour goals into paired transactions and cross-session gates."""
+"""Compile register behaviour goals into multi-session transactions and cross-session gates."""
 import argparse
 import hashlib
 import json
@@ -23,7 +23,13 @@ def compact(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("ascii")
 
 
-def synthesize(goals, seed=0):
+def validate_width(width):
+    if type(width) is not int or not 2 <= width <= 64:
+        raise ValueError("Expected 2 to 64 directed sessions")
+
+
+def synthesize(goals, seed=0, width=2):
+    validate_width(width)
     goals = set(goals)
     if not goals or goals - set(GOALS) or type(seed) is not int or not -2**63 <= seed < 2**63:
         raise ValueError("Expected supported goals and a signed 64-bit seed")
@@ -37,37 +43,47 @@ def synthesize(goals, seed=0):
         return keys
 
     # Symbolic steps are (key, expected read value). None denotes a write.
-    # Gates are (waiting side, operation, peer signal), where zero denotes commit.
+    # Each frame has one transaction per session. A gate waits before a
+    # position for a peer's read (positive) or commit (zero).
+    followers = range(1, width)
+    chain = [(i, 1, i - 1, 0) for i in followers]
     if "changed_reread" in goals:
         k = key()
-        frames.append(([(k, 0), (k, 1)], [(k, None), (k, 1)], [(1, 1, 1), (0, 2, 0)]))
+        steps = [[(k, 0), (k, width - 1)]] + [[(k, None), (k, i)] for i in followers]
+        frames.append((steps, [(1, 1, 0, 1), *chain[1:], (0, 2, width - 1, 0)]))
     if "lost_update" in goals:
         k = key()
-        frames.append(([(k, 0), (k, None)], [(k, 0), (k, None)], [(1, 1, 1), (0, 2, 1), (1, 2, 0)]))
+        # Pass the read signal down the chain, then serialize overwrites.
+        gates = [(i, 1, i - 1, 1) for i in followers] + [(0, 2, width - 1, 1)]
+        gates.extend((i, 2, i - 1, 0) for i in followers)
+        frames.append(([[(k, 0), (k, None)]] * width, gates))
     if "write_skew" in goals:
-        a, b = key(), key()
-        frames.append(([(b, 0), (a, None)], [(a, 0), (b, None)], [(0, 2, 1), (1, 2, 1)]))
+        ring = [key() for _ in range(width)]
+        steps = [[(ring[i - 1], 0), (ring[i], None)] for i in range(width)]
+        # Each key has exactly one reader and one writer. The dependency
+        # cycle is in the history, while the wait graph stays acyclic.
+        frames.append((steps, [(i, 2, (i + 1) % width, 1) for i in range(width)]))
     if goals & {"own_write_read", "other_session_read", "multi_session_write", "same_session_read"}:
         k = key()
-        frames.append(([(k, None), (k, 1)], [(k, 1), (k, None)], [(1, 1, 0)]))
+        frames.append(([[(k, None), (k, 1)]] + [[(k, i), (k, None)] for i in followers], chain))
         if "same_session_read" in goals:
-            # The second session reads its preceding transaction's committed version.
             other = key()
-            frames.append(([(other, 0), (other, 0)], [(k, 2), (k, 2)], [(0, 1, 0)]))
+            steps = [[(other, 0), (other, 0)]] * (width - 1) + [[(k, width), (k, width)]]
+            frames.append((steps, [(i, 1, width - 1, 0) for i in range(width - 1)]))
     if ("stable_reread" in goals and "same_session_read" not in goals) or (
             "initial_read" in goals and not goals & {"changed_reread", "lost_update", "write_skew",
                                                        "same_session_read"}):
         k = key()
-        frames.append(([(k, 0), (k, 0)], [(k, None), (k, 1)], [(1, 1, 0)]))
+        frames.append(([[(k, 0), (k, 0)]] + [[(k, None), (k, i)] for i in followers], chain))
 
     sessions, schedule, reads = [], [], {}
     versions = Counter()
-    for side in range(2):
+    for side in range(width):
         txns = []
         for index, frame in enumerate(frames, 1):
             tid = side * len(frames) + index
             steps = []
-            for pos, (symbol, value) in enumerate(frame[side], 1):
+            for pos, (symbol, value) in enumerate(frame[0][side], 1):
                 k = (symbol - 1 + seed) % keys + 1
                 if value is None:
                     versions[k] += 1
@@ -76,12 +92,12 @@ def synthesize(goals, seed=0):
                     steps.append(dict(type="READ", key=k))
                     reads[tid, pos] = value
             txns.append(dict(id=tid, operations=steps))
-            for waiter, pos, signal in frame[2]:
+            for waiter, pos, peer, signal in frame[1]:
                 if waiter == side:
                     schedule.append(dict(before_txn=tid, before_op=pos,
-                                         after_txn=(1 - side) * len(frames) + index, after_op=signal))
+                                         after_txn=peer * len(frames) + index, after_op=signal))
         sessions.append(dict(id=side + 1, transactions=txns))
-    params = dict(sessions=2, transactions=len(frames), operations=2, readRatio=len(reads) / (4 * len(frames)),
+    params = dict(sessions=width, transactions=len(frames), operations=2, readRatio=len(reads) / (2 * width * len(frames)),
                   keys=keys, distribution="uniform", seed=seed)
     identity = hashlib.sha256(compact([GENERATOR, params, recipe, sessions])).hexdigest()
     plan = dict(version=1, template="rw-register/v1", generator=GENERATOR, parameters=params,
@@ -109,11 +125,12 @@ ANOMALIES = {"changed_reread", "lost_update", "write_skew"}
 
 
 def serial_control(plan):
-    first, second = plan["sessions"]
-    gate = dict(before_txn=second["transactions"][0]["id"], before_op=1,
-                after_txn=first["transactions"][-1]["id"], after_op=0)
+    sessions = plan["sessions"]
+    gates = [dict(before_txn=b["transactions"][0]["id"], before_op=1,
+                  after_txn=a["transactions"][-1]["id"], after_op=0)
+             for a, b in zip(sessions, sessions[1:])]
     values, reads = Counter(), {}
-    for session in (first, second):
+    for session in sessions:
         for txn in session["transactions"]:
             for pos, step in enumerate(txn["operations"], 1):
                 key = step["key"]
@@ -121,25 +138,50 @@ def serial_control(plan):
                     values[key] = step["value"]
                 else:
                     reads[txn["id"], pos] = values[key]
-    return [gate], reads
+    return gates, reads
 
 
-def decode(plan, schedule):
+def ring_control(width, writer):
+    """Flip only writer -> successor from a stale read to a committed read."""
+    validate_width(width)
+    if type(writer) is not int or not 1 <= writer <= width:
+        raise ValueError("Invalid ring writer")
+    reader = writer % width + 1
+    gates = [dict(before_txn=i, before_op=2, after_txn=i % width + 1, after_op=1)
+             for i in range(1, width + 1) if i != writer]
+    gates.append(dict(before_txn=reader, before_op=1, after_txn=writer, after_op=0))
+    return gates, {(i, 1): int(i == reader) for i in range(1, width + 1)}
+
+
+def identify(plan, schedule):
     if not isinstance(plan.get("parameters"), dict) or "seed" not in plan["parameters"]:
         raise ValueError("Invalid directed parameters")
     mask = plan.get("historyIndex")
     if type(mask) is not int or not 0 < mask < 1 << len(GOALS):
         raise ValueError("Invalid directed recipe")
     goals = [name for i, name in enumerate(GOALS) if mask & (1 << i)]
-    original, gates, reads = synthesize(goals, plan["parameters"]["seed"])
+    original, gates, reads = synthesize(goals, plan["parameters"]["seed"], plan["parameters"].get("sessions"))
     if compact(original) != compact(plan):
         raise ValueError("Directed operations differ from recipe")
     if compact(gates) == compact(schedule):
-        return goals, reads, False
+        return goals, reads, "directed"
     control, serial_reads = serial_control(plan)
     if ANOMALIES.intersection(goals) and compact(control) == compact(schedule):
-        return goals, serial_reads, True
+        return goals, serial_reads, "serial"
+    if goals == ["write_skew"] and isinstance(schedule, list) and schedule:
+        last = schedule[-1]
+        width = len(plan["sessions"])
+        writer = last.get("after_txn") if isinstance(last, dict) else None
+        if type(writer) is int and 1 <= writer <= width:
+            control, changed = ring_control(width, writer)
+            if compact(control) == compact(schedule):
+                return goals, changed, f"cut-{writer}"
     raise ValueError("Directed gates differ from recipe")
+
+
+def decode(plan, schedule):
+    goals, reads, role = identify(plan, schedule)
+    return goals, reads, role != "directed"
 
 
 def verify_trace(plan, schedule, events, isolation):
@@ -187,8 +229,8 @@ def verify_trace(plan, schedule, events, isolation):
     return list(reads.values())
 
 
-def materialize(directory, goals, seed, audit=False):
-    plan, gates, _ = synthesize(goals, seed)
+def materialize(directory, goals, seed, audit=False, width=2):
+    plan, gates, _ = synthesize(goals, seed, width)
     result = {}
     if not audit:
         directory.mkdir(parents=True, exist_ok=False)
@@ -209,28 +251,37 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("goals", choices=GOALS, nargs="+")
     parser.add_argument("--target", choices=[RC, RR, SER], default=RC)
+    parser.add_argument("--sessions", type=int, default=2)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--image", required=True)
     parser.add_argument("--paired", action="store_true", help="also run the same operations in session order")
+    parser.add_argument("--break-ring", action="store_true", help="include serial and every one-edge control")
     parser.add_argument("--checkers", nargs="+", default=["PolySI", "SMT_SI", "Viper"])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     check_group(args.checkers, capture=True)
     verdict = expected(args.goals, args.target, CAPABILITIES[args.checkers[0]]["resolved_isolation"])
+    if args.break_ring and set(args.goals) != {"write_skew"}:
+        parser.error("--break-ring requires write_skew alone")
     if args.paired and not ANOMALIES.intersection(args.goals):
         parser.error("--paired requires changed_reread, lost_update or write_skew")
     root = args.output.resolve()
-    files = materialize(root, args.goals, args.seed)
+    files = materialize(root, args.goals, args.seed, width=args.sessions)
     config = dict(schema_version=2, image=args.image, capture=dict(db_type="POSTGRES-SAVE", connection_ref="pg_test"),
                   budget=dict(timeout_ms=240000, cpus=1, memory_mib=2048), repeats=3, checkers=args.checkers,
                   input_sha256={"directed": {k: files[k + "_sha256"] for k in ("plan", "schedule")}},
                   cases=[dict(id="directed", expected=verdict, db_isolation=args.target,
                               plan=files["plan"], schedule=files["schedule"])])
-    if args.paired:
+    if args.paired or args.break_ring:
         plan = json.loads(Path(files["plan"]).read_bytes())
-        data = compact(serial_control(plan)[0]) + b"\n"
-        control = root / "serial.json"
-        control.write_bytes(data)
-        config["cases"].append(dict(config["cases"][0], id="serial", schedule=control.as_posix(), expected="accept"))
-        config["input_sha256"]["serial"] = dict(plan=files["plan_sha256"], schedule=hashlib.sha256(data).hexdigest())
+        controls = {"serial": serial_control(plan)[0]}
+        if args.break_ring:
+            for writer in range(1, args.sessions + 1):
+                controls[f"cut-{writer}"] = ring_control(args.sessions, writer)[0]
+        for name, gates in controls.items():
+            data = compact(gates) + b"\n"
+            control = root / f"{name}.json"
+            control.write_bytes(data)
+            config["cases"].append(dict(config["cases"][0], id=name, schedule=control.as_posix(), expected="accept"))
+            config["input_sha256"][name] = dict(plan=files["plan_sha256"], schedule=hashlib.sha256(data).hexdigest())
     (root / "experiment.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")

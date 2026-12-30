@@ -59,6 +59,14 @@ class CampaignTest(unittest.TestCase):
         self.choose.side_effect = lambda directory, mode, *args: dict(
             candidate="plan", plan="plan-" + mode, adds=["retry" if mode == "contention" else "same_session_read"])
 
+    def test_custom_width_pinned_for_offline_audit(self):
+        self.report.return_value = group("base", *FEATURES)
+        with self.assertRaisesRegex(ValueError, "requires"):
+            campaign(self.base, RC, self.output, 1, width=3)
+        campaign(self.base, RC, self.output, 1, synthesize=True, width=3)
+        with self.assertRaisesRegex(ValueError, "evidence changed"):
+            campaign(self.base, RC, self.output, 1, synthesize=True, width=4, audit=True)
+
     def test_feedback_uses_observations_and_audit_never_executes(self):
         samples = [self.base_group, group("locality", "same_session_read"), group("contention", "retry")]
         self.report.side_effect = samples * 3

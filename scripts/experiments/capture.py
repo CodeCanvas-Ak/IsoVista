@@ -96,9 +96,9 @@ def validate(config, root):
         if plan.get("generator") == directed.GENERATOR:
             if "schedule" not in case:
                 raise ValueError("Directed plan requires its schedule")
-            goals, _, serial = directed.decode(plan, load(root / case["schedule"]))
+            goals, _, control = directed.decode(plan, load(root / case["schedule"]))
             expected = directed.expected(goals, case["db_isolation"], spec)
-            if serial:
+            if control:
                 expected = "accept"
         elif "schedule" in case:
             kind = witness_kind(plan["sessions"], load(root / case["schedule"]))

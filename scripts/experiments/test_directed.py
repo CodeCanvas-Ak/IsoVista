@@ -8,7 +8,8 @@ import directed
 from coverage_campaign import strategy
 from reduce import TextHistory
 from register_coverage import count_events
-from read_changes import directed_pair
+from read_changes import directed_pair, ring_changes
+from cross_spec import replay_config, verify
 from run import ROOT, write_json
 
 
@@ -26,9 +27,13 @@ class DirectedTest(unittest.TestCase):
                 directed.materialize(output, directed.BEHAVIOURS, 43)
 
     def test_all_recipe_subsets_have_requested_read_sources_and_legal_waits(self):
+        for width in (2, 3, 8):
+            self.check_recipes(width)
+
+    def check_recipes(self, width):
         for size in range(1, len(directed.GOALS) + 1):
             for goals in itertools.combinations(directed.GOALS, size):
-                plan, gates, reads = directed.synthesize(goals, -7)
+                plan, gates, reads = directed.synthesize(goals, -7, width)
                 self.assertEqual((list(goals), reads, False), directed.decode(plan, gates))
                 lines = [f"w({k},0,0,0)" for k in range(1, plan["parameters"]["keys"] + 1)]
                 pending = {}
@@ -59,6 +64,50 @@ class DirectedTest(unittest.TestCase):
                     control, serial_reads = directed.serial_control(plan)
                     self.assertNotEqual(serial_reads, reads)
                     self.assertEqual((list(goals), serial_reads, True), directed.decode(plan, control))
+
+    def test_every_cut_flips_one_read_and_keeps_all_other_gates(self):
+        for width in (2, 3, 5, 64):
+            plan, gates, reads = directed.synthesize(["write_skew"], 17, width)
+            for writer in range(1, width + 1):
+                reader = writer % width + 1
+                control, values = directed.ring_control(width, writer)
+                self.assertEqual(dict(reads) | {(reader, 1): 1}, values)
+                self.assertEqual([gate for gate in gates if gate["before_txn"] != writer], control[:-1])
+                self.assertEqual(dict(before_txn=reader, before_op=1, after_txn=writer, after_op=0), control[-1])
+                self.assertEqual((["write_skew"], values, f"cut-{writer}"), directed.identify(plan, control))
+                control[-1]["after_op"] = 1
+                with self.assertRaisesRegex(ValueError, "gates"):
+                    directed.identify(plan, control)
+        for invalid in (None, 1, 65, 3.0, True):
+            with self.assertRaises(ValueError):
+                directed.synthesize(["lost_update"], width=invalid)
+
+    def test_cut_report_rejects_missing_or_wrong_writer(self):
+        plan, _, _ = directed.synthesize(["write_skew"], width=3)
+        with patch("read_changes.differences", return_value=[]), self.assertRaisesRegex(ValueError, "one changed"):
+            ring_changes(plan, {}, {"cut-1": {}})
+        wrong = dict(session=2, txn=2, op=1, key=1, baseline=dict(value=0),
+                     trial=dict(value=1, writers=[dict(txn=3)]))
+        with patch("read_changes.differences", return_value=[wrong]), self.assertRaisesRegex(ValueError, "source"):
+            ring_changes(plan, {}, {"cut-1": {}})
+
+    def test_cross_spec_pins_inputs_and_recomputes_expectations(self):
+        report = dict(goals=["write_skew"], isolation=directed.RR, specification="SNAPSHOT_ISOLATION")
+        manifest = dict(image_id="fixed", budget={"cpus": 1})
+        cases = {name: dict(history=name, sha256=name, expected="accept") for name in ("directed", "serial")}
+        spec = replay_config(Path("archive"), report, manifest, dict(repeats=1), cases)
+        cases["directed"]["expected"] = "reject"
+        checks = {(name, checker, 1): ("parsed", case["expected"])
+                  for name, case in cases.items() for checker in spec["checkers"]}
+        replay = manifest, spec, cases, checks
+        self.assertEqual({"reject": 2}, verify(spec, replay)["directed"])
+        with patch.dict(cases["serial"], sha256="other"), self.assertRaisesRegex(ValueError, "history"):
+            verify(spec, replay)
+        with patch.dict(manifest, budget={}), self.assertRaisesRegex(ValueError, "budget"):
+            verify(spec, replay)
+        checks.popitem()
+        with self.assertRaisesRegex(ValueError, "results"):
+            verify(spec, replay)
 
     def test_isolation_and_checker_spec_are_independent(self):
         self.assertEqual("accept", directed.expected(["write_skew"], directed.RR, "SNAPSHOT_ISOLATION"))

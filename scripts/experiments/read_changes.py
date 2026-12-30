@@ -121,18 +121,40 @@ def compare_cases(root, cases):
     return pairs
 
 
+def ring_changes(plan, trial, controls):
+    """Locate the unique changed read and its committed writer for every cut."""
+    width = len(plan["sessions"])
+    changes = []
+    for writer in range(1, width + 1):
+        reader = writer % width + 1
+        key = plan["sessions"][writer - 1]["transactions"][0]["operations"][1]["key"]
+        name = f"cut-{writer}"
+        delta = differences(trial, controls[name])
+        if len(delta) != 1:
+            raise ValueError(f"Expected exactly one changed read in {name}")
+        item = delta[0]
+        before, after = item["baseline"], item["trial"]
+        if ((item["session"], item["txn"], item["op"], item["key"]) != (reader, reader, 1, key)
+                or not before or not after or before["value"] != 0 or after["value"] != 1
+                or len(after["writers"]) != 1 or after["writers"][0]["txn"] != writer):
+            raise ValueError(f"Wrong read source in {name}")
+        changes.append(dict(baseline="directed", trial=name, writer=writer, reader=reader, change=item))
+    return changes
+
+
 def directed_pair(root):
-    """Contrast a synthesized schedule with its session-serial control only."""
-    from directed import decode, expected
+    """Contrast a synthesized schedule with its serial and optional one-edge controls."""
+    from directed import identify, expected
     from protocol import CAPABILITIES
     from verify_delivery import inspect
 
     _, config, cases, checks = inspect(root, 2)
-    if set(cases) != {"directed", "serial"}:
+    if not {"directed", "serial"} <= cases.keys():
         raise ValueError("Expected a directed and serial pair")
-    trial, base = cases["directed"], cases["serial"]
+    base = cases["serial"]
+    trial = cases["directed"]
     for field in ("plan_sha256", "db_isolation", "database_version", "driver_version"):
-        if trial[field] != base[field]:
+        if any(case[field] != base[field] for case in cases.values()):
             raise ValueError(f"Different {field} in directed pair")
     spec = CAPABILITIES[config["checkers"][0]]["resolved_isolation"]
     verdicts = {}
@@ -140,17 +162,26 @@ def directed_pair(root):
         folder = root / "plans" / name
         plan = json.loads((folder / "plan.json").read_bytes())
         gates = json.loads((folder / "schedule.json").read_bytes())
-        goals, _, serial = decode(plan, gates)
+        goals, _, role = identify(plan, gates)
         verdict = expected(goals, case["db_isolation"], spec)
-        if serial != (name == "serial") or case["expected"] != ("accept" if serial else verdict):
+        if role != name or case["expected"] != (verdict if role == "directed" else "accept"):
             raise ValueError(f"Unexpected directed control or expectation: {name}")
         verdicts[name] = Counter(result[1] for key, result in checks.items() if key[0] == name)
-    changes = differences(load_trace(root, "serial"), load_trace(root, "directed"))
+    width = len(plan["sessions"])
+    cuts = cases.keys() - {"directed", "serial"}
+    if cuts and cuts != {f"cut-{i}" for i in range(1, width + 1)}:
+        raise ValueError("Incomplete ring controls")
+    target = load_trace(root, "directed")
+    changes = differences(load_trace(root, "serial"), target)
     if not changes:
         raise ValueError("No changed read in directed pair")
-    return dict(plan=trial["plan_sha256"], goals=goals, isolation=trial["db_isolation"], specification=spec,
-                database=trial["database_version"], driver=trial["driver_version"],
-                baseline="serial", trial="directed", verdicts=verdicts, read_changes=changes)
+    result = dict(plan=trial["plan_sha256"], goals=goals, sessions=width,
+                  isolation=trial["db_isolation"], specification=spec,
+                  database=trial["database_version"], driver=trial["driver_version"],
+                  baseline="serial", trial="directed", verdicts=verdicts, read_changes=changes)
+    if cuts:
+        result["ring_controls"] = ring_changes(plan, target, {name: load_trace(root, name) for name in cuts})
+    return result
 
 
 if __name__ == "__main__":

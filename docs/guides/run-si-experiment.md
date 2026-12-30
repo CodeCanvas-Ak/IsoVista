@@ -283,6 +283,26 @@ Pass multiple goals before the flags to combine them. Independent patterns use s
 
 The generated experiment fixes input hashes and defaults to three runs each of PolySI, SMT_SI and Viper, 240 seconds per run, 2 GiB and one CPU. Archive verification regenerates the plan and gates from the recipe and checks committed operations, wait signals, read values and history projection. A rollback invalidates a scheduled run. Neither retry nor final abort is a synthesis goal.
 
+#### Break a write-skew ring
+
+Use `--sessions N` for any goal combination. The default is 2 and the generator accepts 2 through 64. Each session needs a JDBC connection. Choose a size within the database connection budget and the collector's wait timeout. The serial schedule chains whole sessions in ID order. For lost updates all N reads finish before the first overwrite. For changed rereads the other N−1 sessions commit in sequence between the two reads. In a write-skew ring each transaction reads the previous session's key before its owner writes it, wrapping from session 1 to session N.
+
+```sh
+python scripts/experiments/directed.py write_skew --sessions 3 --break-ring --target TRANSACTION_REPEATABLE_READ --checkers PolySER SMT_SER --image isovista:local --output result/ring-input
+python scripts/experiments/run.py result/ring-input/experiment.yaml --output result/ring
+python scripts/experiments/read_changes.py result/ring --directed-pair
+```
+
+`--break-ring` requires write skew alone. It creates N+2 captures including the full ring, serial control and one control per writer. In `cut-i`, the successor waits for writer i to commit before reading. All other gates stay in place. The report checks each cut against the full ring and requires exactly one changed read, from zero to the named writer's version. For two sessions a cut can yield the serial read values. The three-session example runs 30 checker jobs with the default repeat count.
+
+To evaluate the other specification on the exact same histories, use any complete paired archive. The new YAML pins the image, budget, repeats and history hashes. It selects all register checkers for the other specification and computes expectations separately. Replay needs Docker but no database.
+
+```sh
+python scripts/experiments/cross_spec.py result/ring --prepare result/ring-si.yaml
+python scripts/experiments/run.py result/ring-si.yaml --output result/ring-si
+python scripts/experiments/cross_spec.py result/ring --verify result/ring-si
+```
+
 ### Run an adaptive coverage campaign
 
 Use one complete version 2 archive that already contains the target isolation. The example below allows at most five additional PostgreSQL captures. Run the first command with the disposable instance and environment variables described above. It uses the baseline image ID, connection reference, checker list, limits and repeat count. Each round runs one plan, so five rounds with three checkers and three repeats can start up to 45 checker jobs. The round limit does not change transaction retry limits.
@@ -292,7 +312,7 @@ python scripts/experiments/coverage_campaign.py result/si-captured --target TRAN
 python scripts/experiments/coverage_campaign.py result/si-captured --target TRANSACTION_READ_COMMITTED --rounds 5 --probe-retry --verify result/campaign
 ```
 
-With a baseline collected using a `directed/v1` capable image, add `--directed` to both commands to synthesize the remaining supported read and write goals in one capture before sampling. Outside READ COMMITTED the controller leaves changed rereads open. Each directed round saves the plan and schedule in its synthesis directory and requires all requested behaviours to be observed. Retry exploration still requires `--probe-retry` and a free-running plan. Existing campaigns retain their previous behaviour without the flag.
+With a baseline collected using a `directed/v1` capable image, add `--directed` to both commands to synthesize the remaining supported read and write goals in one capture before sampling. Use the same `--directed-sessions N` on collection and offline verification to change the directed width. Free-running probes keep their own session counts. Outside READ COMMITTED the controller leaves changed rereads open. Each directed round saves the plan and schedule in its synthesis directory and requires all requested behaviours to be observed. Retry exploration still requires `--probe-retry` and a free-running plan. Existing campaigns retain their previous behaviour without the flag.
 
 Each decision uses the baseline and all verified observations so far at the target isolation. The first applicable rule wins.
 

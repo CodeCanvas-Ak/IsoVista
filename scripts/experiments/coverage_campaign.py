@@ -42,9 +42,9 @@ def strategy(missing, target, retry, synthesize=False):
     return None, []
 
 
-def choose(directory, mode, adds, missing, seen, image, seed, audit):
+def choose(directory, mode, adds, missing, seen, image, seed, audit, width=2):
     if mode == "directed":
-        files = directed.materialize(directory / "synthesis", adds, seed, audit)
+        files = directed.materialize(directory / "synthesis", adds, seed, audit, width)
         return dict(plan=files["plan_sha256"], candidate=files["plan"], adds=adds,
                     schedule=files["schedule"], schedule_sha256=files["schedule_sha256"])
     if mode in ("repeat-read", "serial-update"):
@@ -93,7 +93,11 @@ def record(path, value, audit):
         write_json(path, value)
 
 
-def campaign(baseline, target, output, rounds, seed=43, retry=False, *, audit=False, synthesize=False):
+def campaign(baseline, target, output, rounds, seed=43, retry=False, *, audit=False, synthesize=False,
+             width=2):
+    directed.validate_width(width)
+    if width != 2 and not synthesize:
+        raise ValueError("Custom session count requires --directed")
     if not positive(rounds) or type(seed) is not int or not -2**63 <= seed <= seed + rounds - 1 < 2**63:
         raise ValueError("Expected positive rounds and signed 64-bit seeds")
     baseline, output = baseline.resolve(), output.resolve()
@@ -113,6 +117,8 @@ def campaign(baseline, target, output, rounds, seed=43, retry=False, *, audit=Fa
                     target=target, rounds=rounds, seed=seed, retry=retry)
     if synthesize:
         settings["directed"] = True
+        if width != 2:
+            settings["directed_sessions"] = width
     record(output / "campaign.json", settings, audit)
     steps = []
     stop = "round_limit"
@@ -128,7 +134,7 @@ def campaign(baseline, target, output, rounds, seed=43, retry=False, *, audit=Fa
         if not audit:
             directory.mkdir()
         seen = {row["plan"] for row in rows if not row["scheduled"]}
-        pick = choose(directory, mode, adds, missing, seen, image, seed + number - 1, audit)
+        pick = choose(directory, mode, adds, missing, seen, image, seed + number - 1, audit, width)
         decision = dict(mode=mode, missing=missing, pick=pick)
         record(directory / "selection.json", decision, audit)
         if not pick:
@@ -175,13 +181,15 @@ def main():
     parser.add_argument("--rounds", required=True, type=int, help="maximum new database captures")
     parser.add_argument("--seed", type=int, default=43)
     parser.add_argument("--probe-retry", action="store_true")
+    parser.add_argument("--directed-sessions", type=int, default=2)
     parser.add_argument("--directed", action="store_true", help="synthesize deterministic goals in one round")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--output", type=Path)
     action.add_argument("--verify", type=Path, help="recompute selections and gains without Docker or JDBC")
     args = parser.parse_args()
     result = campaign(args.baseline, args.target, args.output or args.verify, args.rounds,
-                      args.seed, args.probe_retry, audit=bool(args.verify), synthesize=args.directed)
+                      args.seed, args.probe_retry, audit=bool(args.verify),
+                      synthesize=args.directed, width=args.directed_sessions)
     print(json.dumps(result, indent=2))
 
 
