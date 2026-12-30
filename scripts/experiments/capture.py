@@ -9,6 +9,7 @@ import uuid
 from collections import defaultdict, deque
 
 import directed
+import dependency_graph as graph
 from analyze import load, sha256, verify_evidence, verify_inputs
 from protocol import CAPABILITIES
 
@@ -96,10 +97,15 @@ def validate(config, root):
         if plan.get("generator") == directed.GENERATOR:
             if "schedule" not in case:
                 raise ValueError("Directed plan requires its schedule")
-            goals, _, control = directed.decode(plan, load(root / case["schedule"]))
-            expected = directed.expected(goals, case["db_isolation"], spec)
-            if control:
-                expected = "accept"
+            gates = load(root / case["schedule"])
+            if graph.is_graph(plan):
+                proof, _ = graph.identify(plan, gates, case["db_isolation"], case["id"])
+                expected = proof[spec]["expected"]
+            else:
+                goals, _, control = directed.decode(plan, gates)
+                expected = directed.expected(goals, case["db_isolation"], spec)
+                if control:
+                    expected = "accept"
         elif "schedule" in case:
             kind = witness_kind(plan["sessions"], load(root / case["schedule"]))
             expected = controlled_expectation(kind, case["db_isolation"], spec)
@@ -324,7 +330,10 @@ def validate_attempts(sessions, events, summary):
         raise ValueError("Unexpected session in capture")
 
 
-def verify_control(events, history, isolation, document, schedule):
+def verify_control(events, history, isolation, document, schedule, name=None):
+    if graph.is_graph(document):
+        _, reads = graph.identify(document, schedule, isolation, name)
+        return directed.verify_events(document, schedule, events, reads)
     if document.get("generator") == directed.GENERATOR:
         return directed.verify_trace(document, schedule, events, isolation)
     return controlled_reads(events, history, isolation, document["sessions"], schedule)
@@ -358,7 +367,7 @@ def inspect_capture(source, plan, evidence):
         if (not summary["schedule_complete"] or summary["schedule_sha256"] != sha256(plan / "schedule.json")
                 or summary["schedule_sha256"] != sha256(evidence / "schedule.json")):
             raise ValueError("Schedule not confirmed")
-        result["reads"] = verify_control(events, history, isolation, document, load(plan / "schedule.json"))
+        result["reads"] = verify_control(events, history, isolation, document, load(plan / "schedule.json"), source.get("id"))
     return result
 
 

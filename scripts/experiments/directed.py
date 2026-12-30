@@ -99,11 +99,15 @@ def synthesize(goals, seed=0, width=2):
         sessions.append(dict(id=side + 1, transactions=txns))
     params = dict(sessions=width, transactions=len(frames), operations=2, readRatio=len(reads) / (2 * width * len(frames)),
                   keys=keys, distribution="uniform", seed=seed)
+    return make_plan(params, recipe, sessions), schedule, reads
+
+
+def make_plan(params, recipe, sessions):
     identity = hashlib.sha256(compact([GENERATOR, params, recipe, sessions])).hexdigest()
     plan = dict(version=1, template="rw-register/v1", generator=GENERATOR, parameters=params,
                 distributionParameters="", historyIndex=recipe, instanceId=identity,
                 planSeed=int.from_bytes(bytes.fromhex(identity[:16]), "big", signed=True), waits=[], sessions=sessions)
-    return plan, schedule, reads
+    return plan
 
 
 def expected(goals, level, spec):
@@ -187,6 +191,10 @@ def decode(plan, schedule):
 def verify_trace(plan, schedule, events, isolation):
     goals, reads, _ = decode(plan, schedule)
     expected(goals, isolation, "SNAPSHOT_ISOLATION")
+    return verify_events(plan, schedule, events, reads)
+
+
+def verify_events(plan, schedule, events, reads):
     ops, waits, commits = {}, {}, {}
     for event in events:
         if event.get("attempt", 0) != 0:

@@ -15,11 +15,16 @@ from verify_delivery import inspect
 def replay_config(root, report, manifest, config, cases):
     target = ("SNAPSHOT_ISOLATION" if report["specification"] == "SERIALIZABLE" else "SERIALIZABLE")
     checkers = [name for name, entry in CAPABILITIES.items() if entry["resolved_isolation"] == target]
-    verdict = expected(report["goals"], report["isolation"], target)
+
+    def verdict(name):
+        if "cases" in report:
+            return report["cases"][name]["predictions"][target]["expected"]
+        return expected(report["goals"], report["isolation"], target) if name == "directed" else "accept"
+
     return dict(schema_version=1, image=manifest["image_id"], budget=manifest["budget"],
                 repeats=config["repeats"], checkers=checkers,
                 input_sha256={name: {"history": case["sha256"]} for name, case in cases.items()},
-                cases=[dict(id=name, expected=verdict if name == "directed" else "accept",
+                cases=[dict(id=name, expected=verdict(name),
                             history=(root / case["history"]).as_posix()) for name, case in cases.items()])
 
 
@@ -54,8 +59,12 @@ def main():
     action.add_argument("--verify", type=Path, metavar="REPLAY")
     args = parser.parse_args()
     root = args.archive.resolve()
-    report = directed_pair(root)
-    manifest, config, cases, _ = inspect(root, 2)
+    from dependency_graph import is_graph
+    from graph_report import report as graph_report
+    inspected = inspect(root, 2)
+    manifest, config, cases, _ = inspected
+    plan = json.loads((root / "plans/directed/plan.json").read_bytes())
+    report = graph_report(root, inspected) if is_graph(plan) else directed_pair(root)
     spec = replay_config(root, report, manifest, config, cases)
     if args.prepare:
         with args.prepare.open("x", encoding="utf-8") as stream:

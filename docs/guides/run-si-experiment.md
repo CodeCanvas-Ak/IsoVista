@@ -303,6 +303,35 @@ python scripts/experiments/run.py result/ring-si.yaml --output result/ring-si
 python scripts/experiments/cross_spec.py result/ring --verify result/ring-si
 ```
 
+### Compile a dependency graph
+
+Use [the diamond](../../examples/plans/graph-diamond.json) or [two intersecting cycles](../../examples/plans/graph-split.json) with the disposable PostgreSQL connection above. Each session has one transaction. A row `["RW", 1, 2]` means T1 reads zero before T2 replaces it. A row `["WR", 2, 1]` means T1 reads T2's committed version. Use 2–16 sessions numbered from 1, and 1–128 distinct rows without self edges. The compiler sorts rows by type and endpoints and assigns one register per row in that order. The extra constant register anchors snapshots, provides a wait slot before writes and pads transactions to equal lengths.
+
+```sh
+python scripts/experiments/dependency_graph.py examples/plans/graph-diamond.json --target TRANSACTION_REPEATABLE_READ --flips --image isovista:local --repeats 1 --output result/diamond-input
+python scripts/experiments/run.py result/diamond-input/experiment.yaml --output result/diamond
+python scripts/experiments/cross_spec.py result/diamond --prepare result/diamond-si.yaml
+python scripts/experiments/run.py result/diamond-si.yaml --output result/diamond-si
+python scripts/experiments/graph_report.py result/diamond --cross result/diamond-si --html result/diamond.html
+```
+
+The last command verifies both archives and prints JSON. Omit `--cross` to use only the original archive. Omit `--html` to avoid the Graphviz `dot` dependency. The standalone desktop page highlights all edges on cycles, shows a witness or feasible order and lists read and write line numbers in each case's trace. It labels unchecked specifications as predictions. The split example requires READ COMMITTED and can use `--checkers PolySI SMT_SI Viper`. The default checker set is PolySER and SMT_SER. Default repeats are three.
+
+The planner orders read events and commit blocks at READ COMMITTED. For REPEATABLE READ, each snapshot S precedes its commit C. RW requires the reader's S before the writer's C, and WR requires the writer's C before the reader's S. The single-writer restriction removes write-order choices. A cycle in those constraints rules out SI. A cycle on transaction nodes rules out serializability. Infeasible target schedules stop before any database work. The optional `--flips` attempts one change per key with the same operations, skipping and listing infeasible schedules for that fixed operation order. Changing a single edge can leave other cycles intact.
+
+The serial control uses subset dynamic programming. Choosing the first transaction of a subset costs one changed read per incoming edge from another member, plus the optimum for the remaining subset. This minimizes changed edge reads across all serial orders of these transactions. It does not minimize history size or changes to SQL statements. The verifier rebuilds the recipe from the frozen plan, validates waits and committed observations, and compares the actual read differences to that optimum.
+
+#### Rebuild from a committed history
+
+```sh
+python scripts/experiments/graph_source.py result/diamond/inputs/directed.txt result/source
+python scripts/experiments/dependency_graph.py result/source/graph.json --image isovista:local --output result/rebuilt-input
+python scripts/experiments/run.py result/rebuilt-input/experiment.yaml --output result/rebuilt
+python scripts/experiments/graph_source.py result/diamond/inputs/directed.txt result/source --verify result/rebuilt
+```
+
+The extractor requires zero initialization, one transaction per nonzero session and at most one business write per key. It rejects repeated identical dependency rows. It records the source digest, original transaction and session IDs and read, source and write line numbers. Read-only constants and local reads add no cross-transaction dependencies. Verification checks the normalized typed graph after fresh collection. Original key identities, operation order and history bytes can differ.
+
 ### Run an adaptive coverage campaign
 
 Use one complete version 2 archive that already contains the target isolation. The example below allows at most five additional PostgreSQL captures. Run the first command with the disposable instance and environment variables described above. It uses the baseline image ID, connection reference, checker list, limits and repeat count. Each round runs one plan, so five rounds with three checkers and three repeats can start up to 45 checker jobs. The round limit does not change transaction retry limits.
