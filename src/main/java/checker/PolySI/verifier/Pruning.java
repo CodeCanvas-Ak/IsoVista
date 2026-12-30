@@ -1,6 +1,5 @@
 package checker.PolySI.verifier;
 
-
 import checker.PolySI.graph.Edge;
 import checker.PolySI.graph.EdgeType;
 import checker.PolySI.graph.KnownGraph;
@@ -9,13 +8,15 @@ import history.History;
 import history.Transaction;
 import lombok.Getter;
 import lombok.Setter;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.tuple.Pair;
 import util.Profiler;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
-import java.util.Optional;
 
+@Slf4j
 public class Pruning {
     @Getter
     @Setter
@@ -30,7 +31,7 @@ public class Pruning {
         int rounds = 1, solvedConstraints = 0, totalConstraints = constraints.size();
         boolean hasCycle = false;
         while (!hasCycle) {
-            System.err.printf("Pruning round %d\n", rounds);
+            log.debug("Pruning round {}", rounds);
             var result = pruneConstraintsWithPostChecking(knownGraph, constraints, history);
 
             hasCycle = result.getRight();
@@ -44,7 +45,7 @@ public class Pruning {
         }
 
         profiler.endTick("SI_PRUNE");
-        System.err.printf("Pruned %d rounds, solved %d constraints\n" + "After prune: graphA: %d, graphB: %d\n", rounds,
+        log.info("Pruned {} rounds, solved {} constraints; graphA edges: {}, graphB edges: {}", rounds,
                 solvedConstraints, knownGraph.getKnownGraphA().edges().size(),
                 knownGraph.getKnownGraphB().edges().size());
         return hasCycle;
@@ -71,82 +72,72 @@ public class Pruning {
 
         profiler.startTick("SI_PRUNE_POST_REACHABILITY");
         var reachability = Utils.reduceEdges(graphA.union(graphC), orderInSession).reachability();
-        System.err.printf("reachability matrix sparsity: %.2f\n",
+        log.debug("Reachability matrix sparsity: {}",
                 1 - reachability.nonZeroElements() / Math.pow(reachability.nodes().size(), 2));
         profiler.endTick("SI_PRUNE_POST_REACHABILITY");
 
         var solvedConstraints = new ArrayList<SIConstraint<KeyType, ValueType>>();
-
         profiler.startTick("SI_PRUNE_POST_CHECK");
+        var knownA = knownGraph.getKnownGraphA();
+        BitSet[] predA = new BitSet[reachability.size()];
+        for (int i = 0; i < predA.length; i++) predA[i] = new BitSet(predA.length);
+        for (var u : knownA.nodes()) for (var v : knownA.successors(u)) predA[reachability.idOf(v)].set(reachability.idOf(u));
         for (var c : constraints) {
-            var conflict = checkConflict(c.getEdges1(), reachability, knownGraph);
-            if (conflict.isPresent()) {
-                addToKnownGraph(knownGraph, c.getEdges2());
+            if (checkConflict(c.getEdges1(), reachability, predA) != null) {
+                addToKnownGraph(knownGraph, c.getEdges2(), reachability, predA);
                 solvedConstraints.add(c);
-                // System.err.printf("%s -> %s because of conflict in %s\n",
-                // c.writeTransaction2, c.writeTransaction1,
-                // conflict.get());
                 continue;
             }
-
-            conflict = checkConflict(c.getEdges2(), reachability, knownGraph);
-            if (conflict.isPresent()) {
-                addToKnownGraph(knownGraph, c.getEdges1());
-                // System.err.printf("%s -> %s because of conflict in %s\n",
-                // c.writeTransaction1, c.writeTransaction2,
-                // conflict.get());
+            if (checkConflict(c.getEdges2(), reachability, predA) != null) {
+                addToKnownGraph(knownGraph, c.getEdges1(), reachability, predA);
                 solvedConstraints.add(c);
             }
         }
         profiler.endTick("SI_PRUNE_POST_CHECK");
 
-        System.err.printf("solved %d constraints\n", solvedConstraints.size());
-        // constraints.removeAll(solvedConstraints);
-        // java removeAll has performance bugs; do it manually
+        log.debug("Solved {} constraints in current round", solvedConstraints.size());
+        // Remove individually rather than Collection.removeAll, which has poor performance here.
         solvedConstraints.forEach(constraints::remove);
         return Pair.of(solvedConstraints.size(), false);
     }
 
     private static <KeyType, ValueType> void addToKnownGraph(KnownGraph<KeyType, ValueType> knownGraph,
-            Collection<SIEdge<KeyType, ValueType>> edges) {
+            Collection<SIEdge<KeyType, ValueType>> edges, MatrixGraph<Transaction<KeyType, ValueType>> reachability,
+            BitSet[] predA) {
         for (var e : edges) {
             switch (e.getType()) {
             case WW:
                 knownGraph.putEdge(e.getFrom(), e.getTo(), new Edge<KeyType>(EdgeType.WW, e.getKey()));
+                predA[reachability.idOf(e.getTo())].set(reachability.idOf(e.getFrom()));
                 break;
             case RW:
                 knownGraph.putEdge(e.getFrom(), e.getTo(), new Edge<KeyType>(EdgeType.RW, e.getKey()));
                 break;
             default:
-                throw new Error("only WW and RW edges should appear in constraints");
+                throw constraintEdgeError(e);
             }
         }
     }
 
-    private static <KeyType, ValueType> Optional<SIEdge<KeyType, ValueType>> checkConflict(
+    private static <KeyType, ValueType> SIEdge<KeyType, ValueType> checkConflict(
             Collection<SIEdge<KeyType, ValueType>> edges, MatrixGraph<Transaction<KeyType, ValueType>> reachability,
-            KnownGraph<KeyType, ValueType> knownGraph) {
+            BitSet[] predA) {
         for (var e : edges) {
             switch (e.getType()) {
             case WW:
-                if (reachability.hasEdgeConnecting(e.getTo(), e.getFrom())) {
-                    return Optional.of(e);
-                    // System.err.printf("conflict edge: %s\n", e);
-                }
+                if (reachability.hasEdgeIds(reachability.idOf(e.getTo()), reachability.idOf(e.getFrom()))) return e;
                 break;
             case RW:
-                for (var n : knownGraph.getKnownGraphA().predecessors(e.getFrom())) {
-                    if (reachability.hasEdgeConnecting(e.getTo(), n)) {
-                        return Optional.of(e);
-                        // System.err.printf("conflict edge: %s\n", e);
-                    }
-                }
+                if (reachability.rowIntersects(reachability.idOf(e.getTo()), predA[reachability.idOf(e.getFrom())])) return e;
                 break;
             default:
-                throw new Error("only WW and RW edges should appear in constraints");
+                throw constraintEdgeError(e);
             }
         }
+        return null;
+    }
 
-        return Optional.empty();
+    private static IllegalStateException constraintEdgeError(SIEdge<?, ?> edge) {
+        return new IllegalStateException("Constraint edges must be WW or RW, got " + edge.getType());
     }
 }

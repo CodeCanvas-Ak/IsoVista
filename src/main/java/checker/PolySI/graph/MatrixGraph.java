@@ -2,439 +2,169 @@ package checker.PolySI.graph;
 
 import checker.PolySI.util.UnimplementedError;
 import com.google.common.collect.ImmutableBiMap;
-import com.google.common.collect.Streams;
 import com.google.common.graph.*;
-import lombok.Getter;
-import org.apache.commons.lang3.tuple.Pair;
-import org.roaringbitmap.RoaringBitmap;
 
 import java.util.*;
-import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
+/** Directed bit-matrix graph backed by JDK {@link BitSet} rows. */
 public class MatrixGraph<T> implements MutableGraph<T> {
-    @Getter
     private final ImmutableBiMap<T, Integer> nodeMap;
-    private final RoaringBitmap adjacency[];
-    // private final long adjacency[][];
-    // private static final int LONG_BITS = 64;
+    private final List<T> byId;
+    private final BitSet[] adj;
 
-    public MatrixGraph(Graph<T> graph) {
-        var topoOrder = topoLogicalSort(graph);
-        var toNodeMap = ((Function<Collection<T>, ImmutableBiMap<T, Integer>>) nodes ->
-            Streams.mapWithIndex(nodes.stream(), (n, idx) -> Pair.of(n, (int) idx))
-                .collect(ImmutableBiMap.toImmutableBiMap(Pair::getKey, Pair::getValue)));
+    public MatrixGraph(Graph<T> graph) { this(buildNodeMap(graph)); load(graph); }
 
-        if (topoOrder.isEmpty()) {
-            nodeMap = toNodeMap.apply(graph.nodes());
-        } else {
-            nodeMap = toNodeMap.apply(topoOrder.get());
-        }
+    public MatrixGraph(Graph<T> graph, ImmutableBiMap<T, Integer> nodeMap) { this(nodeMap); load(graph); }
 
-        adjacency = newMatrix(nodeMap.size());
-        // adjacency = new long[i][(i + LONG_BITS - 1) / LONG_BITS];
-        for (var e : graph.edges()) {
-            putEdge(e.source(), e.target());
-        }
-    }
-
-    public MatrixGraph(Graph<T> graph, ImmutableBiMap<T, Integer> nodeMap) {
+    private MatrixGraph(ImmutableBiMap<T, Integer> nodeMap) {
         this.nodeMap = nodeMap;
+        this.byId = new ArrayList<>(nodeMap.keySet());
+        this.adj = new BitSet[nodeMap.size()];
+        for (int i = 0; i < adj.length; i++) adj[i] = new BitSet(adj.length);
+    }
 
-        adjacency = newMatrix(nodeMap.size());
-        for (var e : graph.edges()) {
-            putEdge(e.source(), e.target());
+    private void load(Graph<T> graph) {
+        for (T u : graph.nodes()) {
+            int i = nodeMap.get(u);
+            for (T v : graph.successors(u)) adj[i].set(nodeMap.get(v));
         }
     }
 
-    public static <T> MatrixGraph<T> ofNodes(MatrixGraph<T> graph) {
-        return new MatrixGraph<>(graph.nodeMap);
+    private static <T> ImmutableBiMap<T, Integer> buildNodeMap(Graph<T> graph) {
+        List<T> nodes = new ArrayList<>(graph.nodes());
+        Map<T, Integer> id = new HashMap<>();
+        int[] indeg = new int[nodes.size()], queue = new int[nodes.size()];
+        for (int i = 0; i < nodes.size(); i++) id.put(nodes.get(i), i);
+        for (T u : nodes) for (T v : graph.successors(u)) indeg[id.get(v)]++;
+        int head = 0, tail = 0;
+        for (int i = 0; i < indeg.length; i++) if (indeg[i] == 0) queue[tail++] = i;
+        while (head < tail) for (T v : graph.successors(nodes.get(queue[head++]))) { int vi = id.get(v); if (--indeg[vi] == 0) queue[tail++] = vi; }
+        ImmutableBiMap.Builder<T, Integer> builder = ImmutableBiMap.builder();
+        for (int i = 0; i < nodes.size(); i++) builder.put(nodes.get(tail == nodes.size() ? queue[i] : i), i);
+        return builder.build();
     }
 
-    private static RoaringBitmap[] newMatrix(int size) {
-        var m = new RoaringBitmap[size];
-        for (int i = 0; i < size; i++) {
-            m[i] = new RoaringBitmap();
-        }
-        return m;
-    }
+    public static <T> MatrixGraph<T> ofNodes(MatrixGraph<T> graph) { return new MatrixGraph<>(graph.nodeMap); }
 
-    private MatrixGraph(ImmutableBiMap<T, Integer> nodes) {
-        nodeMap = nodes;
-        adjacency = newMatrix(nodes.size());
-        // adjacency = new long[nodes.size()][(nodes.size() + LONG_BITS - 1) /
-        // LONG_BITS];
-    }
-
-    // private MatrixGraph(MatrixGraph<T> graph) {
-    // nodeMap.putAll(graph.nodeMap);
-    // adjacency = newMatrix(graph.adjacency.length);
-    // // adjacency = new long[graph.adjacency.length][];
-    // for (var i = 0; i < adjacency.length; i++) {
-    // adjacency[i] = graph.adjacency[i].clone();
-    // }
-    // }
-
-    private MatrixGraph<T> bfsWithNoCycle(List<Integer> topoOrder) {
-        var result = new MatrixGraph<T>(nodeMap);
-
-        for (var i = topoOrder.size() - 1; i >= 0; i--) {
-            var n = topoOrder.get(i);
-
-            for (var j : successorIds(n).toArray()) {
-                assert topoOrder.indexOf(j) > i;
-                result.set(n, j);
-                result.adjacency[n].or(result.adjacency[j]);
-                // for (var k = 0; k < adjacency[0].length; k++) {
-                // result.adjacency[n][k] |= result.adjacency[j][k];
-                // }
-            }
-        }
-
-        return result;
-    }
-
-    private MatrixGraph<T> allNodesBfs() {
-        var topoOrder = topoSortId().orElse(null);
-        if (topoOrder != null) {
-            return bfsWithNoCycle(topoOrder);
-        }
-
-        var result = new MatrixGraph<>(this.nodeMap);
-        var graph = toSparseGraph();
-        for (var i = 0; i < adjacency.length; i++) {
-            var q = new ArrayDeque<Integer>();
-
-            q.add(i);
-            while (!q.isEmpty()) {
-                var j = q.pop();
-
-                for (var k : graph.successors(j)) {
-                    if (result.get(i, k)) {
-                        continue;
-                    }
-
-                    result.set(i, k);
-                    q.push(k);
-                }
-            }
-        }
-
-        return result;
-    }
-
+    /** Reflexive transitive closure via Kosaraju SCC condensation and DAG bitset DP. */
     public MatrixGraph<T> reachability() {
-        var result = allNodesBfs();
-        for (int i = 0; i < result.nodeMap.size(); i++) {
-            result.set(i, i);
-        }
-
-        return result;
-    }
-
-    private MatrixGraph<T> matrixProduct(MatrixGraph<T> other) {
-        assert nodeMap.entrySet().equals(other.nodeMap.entrySet());
-
-        var result = new MatrixGraph<>(nodeMap);
-        for (var i = 0; i < adjacency.length; i++) {
-            for (var j : adjacency[i]) {
-                result.adjacency[i].or(other.adjacency[j]);
+        int n = adj.length;
+        BitSet[] rev = new BitSet[n];
+        for (int i = 0; i < n; i++) rev[i] = new BitSet(n);
+        for (int i = 0; i < n; i++) for (int j = adj[i].nextSetBit(0); j >= 0; j = adj[i].nextSetBit(j + 1)) rev[j].set(i);
+        int[] next = new int[n], finish = new int[n], stack = new int[n], comp = new int[n];
+        boolean[] seen = new boolean[n];
+        int nf = 0;
+        for (int s = 0; s < n; s++) {
+            if (seen[s]) continue;
+            seen[s] = true; next[s] = adj[s].nextSetBit(0); stack[0] = s;
+            for (int sp = 1; sp > 0; ) {
+                int u = stack[sp - 1], v = next[u];
+                if (v < 0) { finish[nf++] = u; sp--; continue; }
+                next[u] = adj[u].nextSetBit(v + 1);
+                if (!seen[v]) { seen[v] = true; next[v] = adj[v].nextSetBit(0); stack[sp++] = v; }
             }
         }
-
+        Arrays.fill(comp, -1);
+        int nc = 0;
+        for (int i = n - 1; i >= 0; i--) {
+            int r = finish[i];
+            if (comp[r] >= 0) continue;
+            int top = 0; comp[r] = nc; stack[top++] = r;
+            while (top > 0) {
+                int u = stack[--top];
+                for (int v = rev[u].nextSetBit(0); v >= 0; v = rev[u].nextSetBit(v + 1))
+                    if (comp[v] < 0) { comp[v] = nc; stack[top++] = v; }
+            }
+            nc++;
+        }
+        BitSet[] compAdj = new BitSet[nc], compReach = new BitSet[nc];
+        for (int c = 0; c < nc; c++) { compAdj[c] = new BitSet(nc); compReach[c] = new BitSet(n); }
+        for (int u = 0; u < n; u++) {
+            compReach[comp[u]].set(u);
+            for (int v = adj[u].nextSetBit(0); v >= 0; v = adj[u].nextSetBit(v + 1))
+                if (comp[v] != comp[u]) compAdj[comp[u]].set(comp[v]);
+        }
+        List<Integer> order = Objects.requireNonNull(topoIds(compAdj));
+        for (int k = order.size() - 1; k >= 0; k--) { int c = order.get(k); for (int d = compAdj[c].nextSetBit(0); d >= 0; d = compAdj[c].nextSetBit(d + 1)) compReach[c].or(compReach[d]); }
+        MatrixGraph<T> result = new MatrixGraph<>(nodeMap);
+        for (int u = 0; u < n; u++) result.adj[u].or(compReach[comp[u]]);
         return result;
     }
 
     public MatrixGraph<T> composition(MatrixGraph<T> other) {
-        return matrixProduct(other);
+        assert nodeMap.entrySet().equals(other.nodeMap.entrySet());
+        MatrixGraph<T> result = new MatrixGraph<>(nodeMap);
+        for (int i = 0; i < adj.length; i++) for (int j = adj[i].nextSetBit(0); j >= 0; j = adj[i].nextSetBit(j + 1)) result.adj[i].or(other.adj[j]);
+        return result;
     }
 
     public MatrixGraph<T> union(MatrixGraph<T> other) {
         assert nodeMap.entrySet().equals(other.nodeMap.entrySet());
-
-        var result = new MatrixGraph<>(nodeMap);
-        for (var i = 0; i < adjacency.length; i++) {
-            result.adjacency[i] = RoaringBitmap.or(adjacency[i], other.adjacency[i]);
-            // for (var j = 0; j < adjacency[0].length; j++)
-            // result.adjacency[i][j] = adjacency[i][j] | other.adjacency[i][j];
-            // }
-        }
-
+        MatrixGraph<T> result = new MatrixGraph<>(nodeMap);
+        for (int i = 0; i < adj.length; i++) { result.adj[i].or(adj[i]); result.adj[i].or(other.adj[i]); }
         return result;
     }
 
-    private Optional<List<Integer>> topoSortId() {
-        var nodes = new ArrayList<Integer>();
-        var inDegrees = new int[adjacency.length];
-
-        for (var i = 0; i < adjacency.length; i++) {
-            for (var j : adjacency[i]) {
-                inDegrees[j]++;
-            }
+    private static List<Integer> topoIds(BitSet[] graph) {
+        int n = graph.length, head = 0, tail = 0;
+        int[] indeg = new int[n], queue = new int[n];
+        for (int i = 0; i < n; i++) for (int j = graph[i].nextSetBit(0); j >= 0; j = graph[i].nextSetBit(j + 1)) indeg[j]++;
+        for (int i = 0; i < n; i++) if (indeg[i] == 0) queue[tail++] = i;
+        List<Integer> order = new ArrayList<>(n);
+        while (head < tail) {
+            int u = queue[head++]; order.add(u);
+            for (int v = graph[u].nextSetBit(0); v >= 0; v = graph[u].nextSetBit(v + 1)) if (--indeg[v] == 0) queue[tail++] = v;
         }
-
-        for (var i = 0; i < adjacency.length; i++) {
-            if (inDegrees[i] == 0) {
-                nodes.add(i);
-            }
-        }
-
-        for (var i = 0; i < nodes.size(); i++) {
-            successorIds(nodes.get(i)).forEach(n -> {
-                if (--inDegrees[n] == 0) {
-                    nodes.add(n);
-                }
-            });
-        }
-
-        return nodes.size() == adjacency.length ? Optional.of(nodes) : Optional.empty();
+        return order.size() == n ? order : null;
     }
 
-    public Optional<List<T>> topologicalSort() {
-        return topoSortId().map(o -> o.stream().map(n -> nodeMap.inverse().get(n)).collect(Collectors.toList()));
-    }
+    public Optional<List<T>> topologicalSort() { List<Integer> ids = topoIds(adj); return ids == null ? Optional.empty() : Optional.of(ids.stream().map(byId::get).collect(Collectors.toList())); }
 
-    public boolean hasLoops() {
-        return topoSortId().isEmpty();
-    }
+    public boolean hasLoops() { return topoIds(adj) == null; }
 
-    private Graph<Integer> toSparseGraph() {
-        MutableGraph<Integer> graph = GraphBuilder.directed().allowsSelfLoops(true).build();
-        for (int i = 0; i < adjacency.length; i++) {
-            graph.addNode(i);
-        }
+    @Override public Set<T> nodes() { return nodeMap.keySet(); }
 
-        for (int i = 0; i < adjacency.length; i++) {
-            for (var j : adjacency[i]) {
-                graph.putEdge(i, j);
-            }
-        }
-
-        return graph;
-    }
-
-    @Override
-    public String toString() {
-        var builder = new StringBuilder();
-
-        builder.append('\n');
-        for (int i = 0; i < adjacency.length; i++) {
-            for (int j = 0; j < adjacency.length; j++) {
-                builder.append(get(i, j) ? 1 : 0);
-                builder.append(' ');
-            }
-            builder.append('\n');
-        }
-
-        return builder.toString();
-    }
-
-    @Override
-    public boolean equals(Object obj) {
-        if (!(obj instanceof MatrixGraph)) {
-            return false;
-        }
-
-        var g = (MatrixGraph<T>) obj;
-        if (!nodeMap.equals(g.nodeMap)) {
-            return false;
-        }
-
-        return Arrays.deepEquals(adjacency, g.adjacency);
-    }
-
-    @Override
-    public Set<T> nodes() {
-        return nodeMap.keySet();
-    }
-
-    @Override
-    public Set<EndpointPair<T>> edges() {
-        var result = new HashSet<EndpointPair<T>>();
-        var map = nodeMap.inverse();
-
-        for (int i = 0; i < adjacency.length; i++) {
-            for (var j : adjacency[i]) {
-                result.add(EndpointPair.ordered(map.get(i), map.get(j)));
-            }
-        }
-
+    @Override public Set<EndpointPair<T>> edges() {
+        Set<EndpointPair<T>> result = new HashSet<>();
+        for (int i = 0; i < adj.length; i++) for (int j = adj[i].nextSetBit(0); j >= 0; j = adj[i].nextSetBit(j + 1)) result.add(EndpointPair.ordered(byId.get(i), byId.get(j)));
         return result;
     }
 
-    @Override
-    public boolean isDirected() {
-        return true;
-    }
+    @Override public Set<T> successors(T node) { Set<T> result = new HashSet<>(); BitSet row = adj[nodeMap.get(node)]; for (int j = row.nextSetBit(0); j >= 0; j = row.nextSetBit(j + 1)) result.add(byId.get(j)); return result; }
+    @Override public boolean isDirected() { return true; }
+    @Override public boolean allowsSelfLoops() { return true; }
+    @Override public ElementOrder<T> nodeOrder() { return ElementOrder.unordered(); }
+    @Override public ElementOrder<T> incidentEdgeOrder() { return ElementOrder.unordered(); }
+    @Override public Set<T> adjacentNodes(T node) { throw new UnimplementedError(); }
+    @Override public Set<T> predecessors(T node) { throw new UnimplementedError(); }
+    @Override public Set<EndpointPair<T>> incidentEdges(T node) { throw new UnimplementedError(); }
+    @Override public int degree(T node) { throw new UnimplementedError(); }
+    @Override public int inDegree(T node) { int j = nodeMap.get(node), d = 0; for (BitSet row : adj) if (row.get(j)) d++; return d; }
+    @Override public int outDegree(T node) { return adj[idOf(node)].cardinality(); }
+    @Override public boolean hasEdgeConnecting(T u, T v) { return hasEdgeIds(idOf(u), idOf(v)); }
+    @Override public boolean hasEdgeConnecting(EndpointPair<T> e) { return hasEdgeConnecting(e.source(), e.target()); }
+    public long nonZeroElements() { long n = 0; for (BitSet row : adj) n += row.cardinality(); return n; }
+    @Override public boolean addNode(T node) { throw new UnsupportedOperationException(); }
+    @Override public boolean putEdge(T u, T v) { return putEdgeIds(idOf(u), idOf(v)); }
+    @Override public boolean putEdge(EndpointPair<T> e) { return putEdge(e.source(), e.target()); }
+    @Override public boolean removeNode(T node) { throw new UnsupportedOperationException(); }
+    @Override public boolean removeEdge(T u, T v) { BitSet row = adj[idOf(u)]; int j = idOf(v); boolean had = row.get(j); row.clear(j); return had; }
+    @Override public boolean removeEdge(EndpointPair<T> e) { return removeEdge(e.source(), e.target()); }
+
+    public ImmutableBiMap<T, Integer> getNodeMap() { return nodeMap; }
+    public int size() { return adj.length; }
+    public T node(int id) { return byId.get(id); }
+    public int idOf(T node) { return nodeMap.get(node); }
+    public boolean hasEdgeIds(int u, int v) { return adj[u].get(v); }
+    public boolean putEdgeIds(int u, int v) { BitSet row = adj[u]; boolean had = row.get(v); row.set(v); return !had; }
+    public BitSet successorBits(int id) { return (BitSet) adj[id].clone(); }
+    public boolean rowIntersects(int row, BitSet bits) { return adj[row].intersects(bits); }
 
     @Override
-    public boolean allowsSelfLoops() {
-        return true;
-    }
+    public boolean equals(Object obj) { return obj instanceof MatrixGraph && nodeMap.equals(((MatrixGraph<?>) obj).nodeMap) && Arrays.equals(adj, ((MatrixGraph<?>) obj).adj); }
 
     @Override
-    public ElementOrder<T> nodeOrder() {
-        return ElementOrder.unordered();
-    }
-
-    @Override
-    public ElementOrder<T> incidentEdgeOrder() {
-        return ElementOrder.unordered();
-    }
-
-    @Override
-    public Set<T> adjacentNodes(T node) {
-        throw new UnimplementedError();
-    }
-
-    @Override
-    public Set<T> predecessors(T node) {
-        throw new UnimplementedError();
-    }
-
-    @Override
-    public Set<T> successors(T node) {
-        var inv = nodeMap.inverse();
-        return successorIds(nodeMap.get(node)).mapToObj(inv::get).collect(Collectors.toSet());
-    }
-
-    @Override
-    public Set<EndpointPair<T>> incidentEdges(T node) {
-        throw new UnimplementedError();
-    }
-
-    @Override
-    public int degree(T node) {
-        throw new UnimplementedError();
-    }
-
-    @Override
-    public int inDegree(T node) {
-        return inDegree(nodeMap.get(node));
-    }
-
-    @Override
-    public int outDegree(T node) {
-        return outDegree(nodeMap.get(node));
-    }
-
-    @Override
-    public boolean hasEdgeConnecting(T nodeU, T nodeV) {
-        return get(nodeMap.get(nodeU), nodeMap.get(nodeV));
-    }
-
-    @Override
-    public boolean hasEdgeConnecting(EndpointPair<T> endpoints) {
-        return hasEdgeConnecting(endpoints.source(), endpoints.target());
-    }
-
-    public long nonZeroElements() {
-        long n = 0;
-        for (int i = 0; i < adjacency.length; i++) {
-            n += outDegree(i);
-        }
-
-        return n;
-    }
-
-    private boolean get(int i, int j) {
-        return adjacency[i].contains(j);
-        // return (adjacency[i][j / LONG_BITS] & (1L << (j % LONG_BITS))) != 0;
-    }
-
-    private void set(int i, int j) {
-        adjacency[i].add(j);
-        // adjacency[i][j / LONG_BITS] |= (1L << (j % LONG_BITS));
-    }
-
-    private void clear(int i, int j) {
-        adjacency[i].remove(j);
-        // adjacency[i][j / LONG_BITS] &= ~(1L << (j % LONG_BITS));
-    }
-
-    private int inDegree(int n) {
-        var inDegree = 0;
-        for (var i = 0; i < adjacency.length; i++) {
-            inDegree += get(i, n) ? 1 : 0;
-        }
-
-        return inDegree;
-    }
-
-    private int outDegree(int n) {
-        return adjacency[n].getCardinality();
-        // return
-        // Arrays.stream(adjacency[n]).mapToInt(Long::bitCount).reduce(Integer::sum).orElse(0);
-    }
-
-    private IntStream successorIds(int n) {
-        return adjacency[n].stream();
-//        return IntStream.range(0, adjacency.length).filter(i -> get(n, i));
-    }
-
-    @Override
-    public boolean addNode(T node) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public boolean putEdge(T nodeU, T nodeV) {
-        var i = nodeMap.get(nodeU);
-        var j = nodeMap.get(nodeV);
-        boolean hasEdge = get(i, j);
-        set(i, j);
-        return !hasEdge;
-    }
-
-    @Override
-    public boolean putEdge(EndpointPair<T> endpoints) {
-        return putEdge(endpoints.source(), endpoints.target());
-    }
-
-    @Override
-    public boolean removeNode(T node) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public boolean removeEdge(T nodeU, T nodeV) {
-        var i = nodeMap.get(nodeU);
-        var j = nodeMap.get(nodeV);
-        boolean hasEdge = get(i, j);
-        clear(i, j);
-        return hasEdge;
-    }
-
-    @Override
-    public boolean removeEdge(EndpointPair<T> endpoints) {
-        return removeEdge(endpoints.source(), endpoints.target());
-    }
-
-    private static <T> Optional<List<T>> topoLogicalSort(Graph<T> graph) {
-        var list = new ArrayList<T>();
-        var nodes = graph.nodes();
-        var inDegrees = new HashMap<T, Integer>();
-
-        for (var n : nodes) {
-            var in = graph.inDegree(n);
-            inDegrees.put(n, in);
-            if (in == 0) {
-                list.add(n);
-            }
-        }
-
-        for (int i = 0; i < list.size(); i++) {
-            for (var n : graph.successors(list.get(i))) {
-                if (inDegrees.compute(n, (k, v) -> v - 1) == 0) {
-                    list.add(n);
-                }
-            }
-        }
-
-        if (list.size() < nodes.size()) {
-            return Optional.empty();
-        }
-        return Optional.of(list);
-    }
+    public String toString() { StringBuilder b = new StringBuilder("\n"); for (BitSet row : adj) { for (int j = 0; j < adj.length; j++) b.append(row.get(j) ? '1' : '0').append(' '); b.append('\n'); } return b.toString(); }
 }

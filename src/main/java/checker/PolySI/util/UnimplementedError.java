@@ -1,4 +1,4 @@
 package checker.PolySI.util;
 
-public class UnimplementedError extends Error {
+public class UnimplementedError extends UnsupportedOperationException {
 }

@@ -11,7 +11,9 @@ import com.google.common.graph.MutableValueGraph;
 import com.google.common.graph.ValueGraphBuilder;
 import history.History;
 import history.Operation;
+import history.Session;
 import history.Transaction;
+import lombok.extern.slf4j.Slf4j;
 import monosat.Lit;
 import monosat.Logic;
 import org.apache.commons.lang3.tuple.Pair;
@@ -23,6 +25,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+@Slf4j
 public class Utils {
     static List<Lit> orderedAssumptions(Collection<Lit> known, Collection<Lit> constraints) {
         // Lit uses identity hashing. HashMap iteration order can change which conflict MonoSAT returns.
@@ -58,7 +61,7 @@ public class Utils {
             var writeEv = writes.get(Pair.of(ev.getKey(), ev.getValue()));
 
             if (writeEv == null) {
-                System.err.printf("%s has no corresponding write\n", ev);
+                log.info("{} has no corresponding write", ev);
                 return ev.getTransaction();
             }
 
@@ -68,14 +71,14 @@ public class Utils {
 
             if (writeEv.getLeft().getTransaction() == ev.getTransaction()) {
                 if (j != writeIndices.size() - 1 && writeIndices.get(j + 1) < i) {
-                    System.err.printf("%s not reading from latest write: %s\n", ev, writeEv.getLeft());
+                    log.info("{} not reading from latest write: {}", ev, writeEv.getLeft());
                     return ev.getTransaction();
                 } else if (writeEv.getRight() > i) {
-                    System.err.printf("%s reads from a write after it: %s\n", ev, writeEv.getLeft());
+                    log.info("{} reads from a write after it: {}", ev, writeEv.getLeft());
                     return ev.getTransaction();
                 }
             } else if (j != writeIndices.size() - 1 || (!myWriteIndices.isEmpty() && myWriteIndices.get(0) < i)) {
-                System.err.printf("%s not reading from latest write: %s\n", ev, writeEv.getLeft());
+                log.info("{} not reading from latest write: {}", ev, writeEv.getLeft());
                 return ev.getTransaction();
             }
         }
@@ -114,6 +117,10 @@ public class Utils {
      * @param graphB known graph B
      * @param AC     the graph containing the edges to collect
      */
+    private static Lit firstLit(Optional<Collection<Lit>> values) {
+        return values.get().iterator().next();
+    }
+
     static <KeyType, ValueType> List<Triple<Transaction<KeyType, ValueType>, Transaction<KeyType, ValueType>, Lit>> getKnownEdges(
             MutableValueGraph<Transaction<KeyType, ValueType>, Collection<Lit>> graphA,
             MutableValueGraph<Transaction<KeyType, ValueType>, Collection<Lit>> graphB,
@@ -121,15 +128,13 @@ public class Utils {
         return AC.edges().stream().map(e -> {
             var n = e.source();
             var m = e.target();
-            var firstEdge = ((Function<Optional<Collection<Lit>>, Lit>) c -> c.get().iterator().next());
-
-            if (graphA.hasEdgeConnecting(n, m)) {
-                return Triple.of(n, m, firstEdge.apply(graphA.edgeValue(n, m)));
+            var direct = graphA.edgeValue(n, m);
+            if (direct.isPresent()) {
+                return Triple.of(n, m, firstLit(direct));
             }
 
             var middle = Sets.intersection(graphA.successors(n), graphB.predecessors(m)).iterator().next();
-            return Triple.of(n, m, Logic.and(firstEdge.apply(graphA.edgeValue(n, middle)),
-                    firstEdge.apply(graphB.edgeValue(middle, m))));
+            return Triple.of(n, m, Logic.and(firstLit(graphA.edgeValue(n, middle)), firstLit(graphB.edgeValue(middle, m))));
         }).collect(Collectors.toList());
     }
 
@@ -145,10 +150,9 @@ public class Utils {
         return AC.edges().stream().map(e -> {
             var n = e.source();
             var m = e.target();
-            var firstEdge = ((Function<Optional<Collection<Lit>>, Lit>) c -> c.get().iterator().next());
-
-            if (graph.hasEdgeConnecting(n, m)) {
-                return Triple.of(n, m, firstEdge.apply(graph.edgeValue(n, m)));
+            var direct = graph.edgeValue(n, m);
+            if (direct.isPresent()) {
+                return Triple.of(n, m, firstLit(direct));
             } else {
                 throw new RuntimeException("Can not reach here");
             }
@@ -211,29 +215,40 @@ public class Utils {
     static <KeyType, ValueType> MatrixGraph<Transaction<KeyType, ValueType>> reduceEdges(
             MatrixGraph<Transaction<KeyType, ValueType>> graph,
             Map<Transaction<KeyType, ValueType>, Integer> orderInSession) {
-        System.err.printf("Before: %d edges\n", graph.edges().size());
+        long beforeEdges = graph.nonZeroElements();
         var newGraph = MatrixGraph.ofNodes(graph);
-
-        for (var n : graph.nodes()) {
-            var succ = graph.successors(n);
-            // @formatter:off
-            var firstInSession = succ.stream()
-                .collect(Collectors.toMap(
-                    m -> m.getSession(),
-                    Function.identity(),
-                    (p, q) -> orderInSession.get(p)
-                        < orderInSession.get(q) ? p : q));
-
-            firstInSession.values().forEach(m -> newGraph.putEdge(n, m));
-
-            succ.stream()
-                .filter(m -> m.getSession() == n.getSession() && m != n
-                        && orderInSession.get(m) == orderInSession.get(n) + 1)
-                .forEach(m -> newGraph.putEdge(n, m));
-            // @formatter:on
+        int n = graph.size();
+        List<Transaction<KeyType, ValueType>> nodes = new ArrayList<>(n);
+        List<Session<KeyType, ValueType>> sessions = new ArrayList<>(n);
+        int[] ord = new int[n], sess = new int[n];
+        Map<Session<KeyType, ValueType>, Integer> sessionIndex = new HashMap<>();
+        for (int i = 0; i < n; i++) {
+            var t = graph.node(i);
+            var s = t.getSession();
+            nodes.add(t);
+            sessions.add(s);
+            ord[i] = orderInSession.get(t);
+            Integer si = sessionIndex.get(s);
+            if (si == null) { si = sessionIndex.size(); sessionIndex.put(s, si); }
+            sess[i] = si;
+        }
+        int[] bestTarget = new int[sessionIndex.size()], stamp = new int[sessionIndex.size()];
+        for (int i = 0; i < n; i++) {
+            BitSet row = graph.successorBits(i);
+            int stampNow = i + 1, imm = -1, myOrd = ord[i];
+            var mySession = sessions.get(i);
+            var myNode = nodes.get(i);
+            for (int j = row.nextSetBit(0); j >= 0; j = row.nextSetBit(j + 1)) {
+                int s = sess[j];
+                if (stamp[s] != stampNow || ord[j] < ord[bestTarget[s]]) { stamp[s] = stampNow; bestTarget[s] = j; }
+                // Same-session immediate successor in program order (orderInSession is contiguous per session).
+                if (sessions.get(j) == mySession && nodes.get(j) != myNode && ord[j] == myOrd + 1) imm = j;
+            }
+            for (int s = 0; s < stamp.length; s++) if (stamp[s] == stampNow) newGraph.putEdgeIds(i, bestTarget[s]);
+            if (imm >= 0) newGraph.putEdgeIds(i, imm);
         }
 
-        System.err.printf("After: %d edges\n", newGraph.edges().size());
+        log.info("Reduced graph edges: {} -> {}", beforeEdges, newGraph.nonZeroElements());
         return newGraph;
     }
     public static <KeyType, ValueType> String intConflictToDot(Transaction<KeyType, ValueType> txn) {

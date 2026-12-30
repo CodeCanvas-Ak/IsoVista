@@ -9,6 +9,7 @@ import history.Operation;
 import history.Transaction;
 import lombok.Getter;
 import lombok.SneakyThrows;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.tuple.Pair;
 import util.AnomalyInterpreter;
 import util.Profiler;
@@ -18,6 +19,7 @@ import java.nio.file.Path;
 import java.util.*;
 
 @SuppressWarnings("UnstableApiUsage")
+@Slf4j
 abstract class PolyVerifier<K, V> {
     final History<K, V> history;
     final boolean elleHistory;
@@ -66,22 +68,21 @@ abstract class PolyVerifier<K, V> {
         profiler.startTick("SI_GEN_PREC_GRAPH");
         var graph = new KnownGraph<>(history, elleHistory);
         profiler.endTick("SI_GEN_PREC_GRAPH");
-        System.err.printf("Known edges: %d\n", graph.getKnownGraphA().edges().size());
+        log.info("Known edges: {}", graph.getKnownGraphA().edges().size());
 
         profiler.startTick("SI_GEN_CONSTRAINTS");
         var constraints = generateConstraints(history, graph);
         profiler.endTick("SI_GEN_CONSTRAINTS");
-        logConstraints(constraints);
+        logConstraints("Before pruning", constraints);
         var constructionTime = profiler.endTick("ONESHOT_CONS");
 
         profiler.startTick("PRUNING");
         var hasLoop = prune && Pruning.pruneConstraints(graph, constraints, history);
         var pruningTime = profiler.endTick("PRUNING");
         if (hasLoop) {
-            System.err.printf("Cycle found in pruning\n");
+            log.info("Cycle found in pruning");
         }
-        System.err.println("After Prune:");
-        logConstraints(constraints);
+        logConstraints("After pruning", constraints);
 
         profiler.startTick("ONESHOT_ENCODING");
         var solver = encode(graph, constraints);
@@ -104,9 +105,9 @@ abstract class PolyVerifier<K, V> {
         return accepted;
     }
 
-    private static void logConstraints(Collection<? extends SIConstraint<?, ?>> constraints) {
+    private static void logConstraints(String stage, Collection<? extends SIConstraint<?, ?>> constraints) {
         int edges = constraints.stream().mapToInt(c -> c.getEdges1().size() + c.getEdges2().size()).sum();
-        System.err.printf("Constraints count: %d\nTotal edges in constraints: %d\n", constraints.size(), edges);
+        log.info("{} constraints: count={}, edges={}", stage, constraints.size(), edges);
     }
 
     @SneakyThrows

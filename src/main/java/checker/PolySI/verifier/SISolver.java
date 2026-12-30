@@ -3,6 +3,7 @@ package checker.PolySI.verifier;
 import checker.PolySI.graph.KnownGraph;
 import checker.PolySI.graph.MatrixGraph;
 import history.History;
+import lombok.extern.slf4j.Slf4j;
 import monosat.Graph;
 import org.apache.commons.lang3.tuple.Pair;
 import util.Profiler;
@@ -14,6 +15,7 @@ import java.util.List;
 
 /** Check A union (A composed with B), factoring composition paths through auxiliary nodes. */
 @SuppressWarnings("UnstableApiUsage")
+@Slf4j
 final class SISolver<K, V> extends PolySolver<K, V> {
     SISolver(History<K, V> history,
               KnownGraph<K, V> precedenceGraph,
@@ -52,8 +54,7 @@ final class SISolver<K, V> extends PolySolver<K, V> {
             var edgesSize = g.edges().stream()
                     .map(e -> g.edgeValue(e).get().size()).reduce(Integer::sum)
                     .orElse(0);
-            System.err.printf("Graph %s edges count: %d\n", p.getLeft(),
-                    edgesSize);
+            log.info("Graph {} edges count: {}", p.getLeft(), edgesSize);
         });
 
         profiler.startTick("SI_SOLVER_GEN_MONO_GRAPH");
@@ -69,7 +70,7 @@ final class SISolver<K, V> extends PolySolver<K, V> {
                             p -> graphA.edgeValue(p, middle).orElseThrow(),
                             s -> graphB.edgeValue(middle, s).orElseThrow()));
         }
-        System.err.printf("Graph A union C edges count: %d\n", monoGraph.getEdgeVars().size());
+        log.info("Graph A union C edges count: {}", monoGraph.getEdgeVars().size());
         solver.assertTrue(monoGraph.acyclic());
 
         profiler.endTick("SI_SOLVER_GEN_MONO_GRAPH");
