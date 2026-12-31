@@ -173,6 +173,173 @@ public class HistoryLoaderSerializerTest {
     }
 
     @Test
+    void elleStandardSerializerOutputReadsBackCleanlyAndPreservesAllCommittedOperations(@TempDir Path tempDir)
+            throws IOException {
+        String edn = String.join("\n",
+            "{:index 0, :type :invoke, :process 0, :value [:append 1 10]}",
+            "{:index 1, :type :ok, :process 0, :value [ [:append 1 10] [:append 2 20] ]}",
+            "{:index 2, :type :invoke, :process 1, :value [:r 1 nil]}",
+            "{:index 3, :type :ok, :process 1, :value [ [:r 1 [ 10 20 ]] [:r 3 []] [:r 4 nil] ]}",
+            "{:index 4, :type :fail, :process 2, :value [ [:append 1 999] ]}",
+            "{:index 5, :type :ok, :process 0, :value [ [:append 5 50 ] ]}");
+        Path originalFile = tempDir.resolve("elle-rt-original.edn");
+        Files.writeString(originalFile, edn);
+        var original = new history.loader.ElleHistoryLoader().loadHistory(originalFile.toString());
+        assertEquals(3, original.getTransactions().size());
+        assertEquals(1, original.getAbortedWrites().size());
+        assertEquals(new java.util.HashSet<>(java.util.List.of(0L, 1L)), original.getSessions().keySet());
+
+        Path serFile = tempDir.resolve("elle-rt-serialized.edn");
+        new history.serializer.ElleHistorySerializer().serializeHistory(original, serFile.toString());
+        var reloaded = new history.loader.ElleHistoryLoader().loadHistory(serFile.toString());
+
+        assertEquals(original.getSessions().size(), reloaded.getSessions().size());
+        assertEquals(original.getSessions().keySet(), reloaded.getSessions().keySet());
+        assertEquals(original.getTransactions().size(), reloaded.getTransactions().size());
+        for (long i = 0; i < original.getTransactions().size(); i++) {
+            var origTxn = original.getTransactions().get(i);
+            var newTxn = reloaded.getTransactions().get(i);
+            org.junit.jupiter.api.Assertions.assertNotNull(newTxn, "missing reloaded txn " + i);
+            assertEquals(origTxn.getSession().getId(), newTxn.getSession().getId());
+            assertTrue(newTxn.isSuccess());
+            assertEquals(origTxn.getOps().size(), newTxn.getOps().size(), "op count mismatch in txn " + i);
+            for (int j = 0; j < origTxn.getOps().size(); j++) {
+                var o1 = origTxn.getOps().get(j);
+                var o2 = newTxn.getOps().get(j);
+                assertEquals(o1.getType(), o2.getType());
+                assertEquals(o1.getKey(), o2.getKey());
+                assertEquals(o1.getValue(), o2.getValue(), "ElleValue round-trip mismatch at txn " + i + " op " + j);
+                assertEquals(o1.getValue().getList() == null, o2.getValue().getList() == null);
+            }
+        }
+        var readOps = reloaded.getTransactions().get(1L).getOps();
+        assertEquals(java.util.List.of(10, 20), readOps.get(0).getValue().getList());
+        assertEquals(java.util.List.of(), readOps.get(1).getValue().getList());
+        org.junit.jupiter.api.Assertions.assertNull(readOps.get(1).getValue().getLastElement());
+        org.junit.jupiter.api.Assertions.assertNotNull(readOps.get(1).getValue().getList());
+    }
+
+    @Test
+    void elleLoaderAcceptsSpacesBeforeEventBracketsTabsAndCrLf(@TempDir Path tempDir) throws IOException {
+        String edn = "  {:index 1, :type :ok, :process 10, :value [ [ :r 1 [ 5 8 ] ] [ :append 2 42 ] [ :r 3 nil ] ] }\r\n"
+            + "\t{:type :fail, :process 11, :value [ [:append 2 99 ] ]}\r\n"
+            + "{:index 3, :type :ok, :process 10, :value [ [:r 1 [8 ] ] ]}\r\n";
+        Path p = tempDir.resolve("elle-ws.edn");
+        Files.writeString(p, edn);
+        var history = new history.loader.ElleHistoryLoader().loadHistory(p.toString());
+        assertEquals(2, history.getTransactions().size());
+        assertEquals(java.util.List.of(0L), new java.util.ArrayList<>(history.getSessions().keySet()));
+        assertEquals(1, history.getAbortedWrites().size());
+
+        var ops0 = history.getTransactions().get(0L).getOps();
+        assertEquals(new history.loader.ElleHistoryLoader.ElleValue(8, java.util.List.of(5, 8)), ops0.get(0).getValue());
+        assertEquals(new history.loader.ElleHistoryLoader.ElleValue(42, null), ops0.get(1).getValue());
+        assertEquals(new history.loader.ElleHistoryLoader.ElleValue(null, java.util.List.of()), ops0.get(2).getValue());
+    }
+
+    @Test
+    void elleLoaderRejectsMalformedAndTruncatedInputsExplicitly(@TempDir Path tempDir) {
+        String[] badInputs = {
+            "{:type :ok, :process 0, :value [ [:append 1 2]]",
+            "{:type :ok, :process 0, :value [ [:append 1 2]",
+            "{:type :ok, :process 0, :value [ [:r 1 [1, 2",
+            "{:type :ok, :process 0, :value [ [:r 1 [1 2] ] }",
+            "{:type :ok, :process",
+            "{:type :ok, :process 0, :value [ [:bogus 1 2] ]}",
+            "{:type :ok, :process 0, :value [ [ ] ]}",
+            "{:type :ok, :process 0}",
+            "not an edn map at all",
+        };
+        for (String bad : badInputs) {
+            boolean threw = false;
+            try {
+                Path p = tempDir.resolve("bad-" + java.util.UUID.randomUUID() + ".edn");
+                Files.writeString(p, bad);
+                new history.loader.ElleHistoryLoader().loadHistory(p.toString());
+            } catch (RuntimeException | AssertionError | java.io.IOException expected) {
+                threw = true;
+            }
+            assertTrue(threw, "Malformed/truncated EDN must be rejected rather than silently accepted: " + bad);
+        }
+    }
+
+    @Test
+    void elleMemoryTransportRoundTripsEveryFieldWithoutLoss(@TempDir Path tempDir) throws Exception {
+        var originalHistory = new history.History<Integer, history.loader.ElleHistoryLoader.ElleValue>();
+        var s42 = new history.Session<Integer, history.loader.ElleHistoryLoader.ElleValue>(42L);
+        originalHistory.getSessions().put(42L, s42);
+        var s7 = new history.Session<Integer, history.loader.ElleHistoryLoader.ElleValue>(7L);
+        originalHistory.getSessions().put(7L, s7);
+
+        var t55 = new history.Transaction<Integer, history.loader.ElleHistoryLoader.ElleValue>(55L, s42);
+        t55.setSuccess(false);
+        t55.getOps().add(new history.Operation<>(history.Operation.Type.WRITE, 10,
+                new history.loader.ElleHistoryLoader.ElleValue(1, null), t55, 99));
+        t55.getOps().add(new history.Operation<>(history.Operation.Type.READ, 10,
+                new history.loader.ElleHistoryLoader.ElleValue(2, java.util.List.of(1, 2)), t55, 7));
+        t55.getOps().add(new history.Operation<>(history.Operation.Type.READ, 11,
+                new history.loader.ElleHistoryLoader.ElleValue(null, new java.util.ArrayList<>()), t55, 3));
+        s42.getTransactions().add(t55);
+
+        var t100 = new history.Transaction<Integer, history.loader.ElleHistoryLoader.ElleValue>(100L, s7);
+        t100.setSuccess(true);
+        t100.getOps().add(new history.Operation<>(history.Operation.Type.READ, 10,
+                new history.loader.ElleHistoryLoader.ElleValue(2, java.util.List.of(9, 2)), t100, 0));
+        t100.getOps().add(new history.Operation<>(history.Operation.Type.WRITE, 12,
+                new history.loader.ElleHistoryLoader.ElleValue(null, null), t100, 1));
+        s7.getTransactions().add(t100);
+
+        originalHistory.getTransactions().put(100L, t100);
+        originalHistory.getTransactions().put(55L, t55);
+        originalHistory.addAbortedWrite(10, new history.loader.ElleHistoryLoader.ElleValue(3, null));
+        originalHistory.addAbortedWrite(20, new history.loader.ElleHistoryLoader.ElleValue(2, java.util.List.of(1, 2)));
+        originalHistory.getKeySet().add(10);
+        originalHistory.getKeySet().add(20);
+        originalHistory.getKeySet().add(777);
+
+        Path file = tempDir.resolve("transport-rt.elle.json");
+        history.serializer.ElleMemoryTransport.write(originalHistory, file);
+        var copy = history.serializer.ElleMemoryTransport.read(file);
+
+        assertEquals(new java.util.ArrayList<>(originalHistory.getSessions().keySet()),
+                new java.util.ArrayList<>(copy.getSessions().keySet()));
+        assertEquals(new java.util.ArrayList<>(originalHistory.getTransactions().keySet()),
+                new java.util.ArrayList<>(copy.getTransactions().keySet()));
+        assertEquals(55L, copy.getSessions().get(42L).getTransactions().get(0).getId());
+        org.junit.jupiter.api.Assertions.assertFalse(copy.getTransactions().get(55L).isSuccess());
+        assertTrue(copy.getTransactions().get(100L).isSuccess());
+        for (long k : java.util.List.of(55L, 100L)) {
+            var o = originalHistory.getTransactions().get(k).getOps();
+            var n = copy.getTransactions().get(k).getOps();
+            assertEquals(o.size(), n.size());
+            for (int i = 0; i < o.size(); i++) {
+                assertEquals(o.get(i).getId(), n.get(i).getId());
+                assertEquals(o.get(i).getType(), n.get(i).getType());
+                assertEquals(o.get(i).getKey(), n.get(i).getKey());
+                assertEquals(o.get(i).getValue(), n.get(i).getValue());
+                assertEquals(o.get(i).getValue().getList() == null, n.get(i).getValue().getList() == null);
+            }
+        }
+        assertEquals(originalHistory.getAbortedWrites(), copy.getAbortedWrites());
+        assertEquals(originalHistory.getKeySet(), copy.getKeySet());
+        assertEquals(new java.util.ArrayList<>(originalHistory.getKeySet()), new java.util.ArrayList<>(copy.getKeySet()));
+
+        assertEquals(probetest.PolySIProbeChecker.describeElle(originalHistory.withElleInitialization()),
+                probetest.PolySIProbeChecker.describeElle(copy.withElleInitialization()));
+    }
+
+    @Test
+    void elleMemoryTransportRejectsForeignOrCorruptFormat(@TempDir Path tempDir) throws Exception {
+        Path bad = tempDir.resolve("foreign.json");
+        Files.writeString(bad, "{\"format\": \"other\"}");
+        assertThrows(IllegalArgumentException.class,
+                () -> history.serializer.ElleMemoryTransport.read(bad));
+        Files.writeString(bad, "{not-json");
+        assertThrows(java.io.IOException.class,
+                () -> history.serializer.ElleMemoryTransport.read(bad));
+    }
+
+    @Test
     void elleLoaderReuseDoesNotLeakProcessMappingsAcrossFiles(@TempDir Path tempDir) throws IOException {
         Path firstFile = tempDir.resolve("first.edn");
         Path secondFile = tempDir.resolve("second.edn");

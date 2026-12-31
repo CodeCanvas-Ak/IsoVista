@@ -13,6 +13,7 @@ import history.History;
 import history.Operation;
 import history.Session;
 import history.Transaction;
+import history.loader.ElleHistoryLoader;
 import lombok.extern.slf4j.Slf4j;
 import monosat.Lit;
 import monosat.Logic;
@@ -49,7 +50,7 @@ public class Utils {
         getEvents.apply(Operation.Type.WRITE).forEach(p -> {
             var i = p.getLeft();
             var ev = p.getRight();
-            if (writes.putIfAbsent(Pair.of(ev.getKey(), ev.getValue()), Pair.of(ev, i)) != null) {
+            if (writes.putIfAbsent(Pair.of(ev.getKey(), scalarWriteValue(ev.getValue())), Pair.of(ev, i)) != null) {
                 throw new IllegalArgumentException("Cannot infer read sources: requires unique write values per key");
             }
             txnWrites.computeIfAbsent(Pair.of(ev.getTransaction(), ev.getKey()), k -> new ArrayList()).add(i);
@@ -58,7 +59,7 @@ public class Utils {
         for (var p : getEvents.apply(Operation.Type.READ).collect(Collectors.toList())) {
             var i = p.getLeft();
             var ev = p.getRight();
-            var writeEv = writes.get(Pair.of(ev.getKey(), ev.getValue()));
+            var writeEv = writes.get(Pair.of(ev.getKey(), scalarWriteValue(ev.getValue())));
 
             if (writeEv == null) {
                 log.info("{} has no corresponding write", ev);
@@ -83,6 +84,14 @@ public class Utils {
             }
         }
         return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <V> V scalarWriteValue(V value) {
+        if (value instanceof ElleHistoryLoader.ElleValue) {
+            return (V) new ElleHistoryLoader.ElleValue(((ElleHistoryLoader.ElleValue) value).getLastElement(), null);
+        }
+        return value;
     }
 
     /**

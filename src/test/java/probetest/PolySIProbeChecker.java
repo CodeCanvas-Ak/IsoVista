@@ -21,6 +21,7 @@ public class PolySIProbeChecker extends PolySI<Long, Long> {
     private long lastAbortedCount = -1L;
     private long lastKeyCount = -1L;
     private long lastWorkerPid = -1L;
+    private History<?, ?> observedHistory;
 
     public PolySIProbeChecker(Properties config) {
         super(config);
@@ -32,7 +33,71 @@ public class PolySIProbeChecker extends PolySI<Long, Long> {
         lastWorkerPid = ProcessHandle.current().pid();
         lastAbortedCount = history.getAbortedWrites().size();
         lastKeyCount = history.getKeySet().size();
+        observedHistory = history;
         return runProbeMode();
+    }
+
+    /** Canonical structural description of an Elle history for cross-JVM worker observation parity checks. */
+    public static String describeElle(History<?, ?> h) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("sessionsKeyOrder=").append(joinInts(h.getSessions().keySet())).append('\n');
+        for (var se : h.getSessions().entrySet()) {
+            sb.append("S|").append(se.getKey()).append('|').append(se.getValue().getId()).append('\n');
+            for (var t : se.getValue().getTransactions()) {
+                sb.append("T|").append(t.getId()).append('|').append(t.isSuccess()).append('|')
+                        .append(t.getSession() == se.getValue()).append('\n');
+                for (var op : t.getOps()) {
+                    sb.append("O|").append(op.getId()).append('|').append(op.getType()).append('|')
+                            .append(op.getKey()).append('|').append(op.getTransaction() == t).append('|')
+                            .append(valueDesc(op.getValue())).append('\n');
+                }
+            }
+        }
+        sb.append("transactionsMapEntryOrder=");
+        var entries = new java.util.ArrayList<String>();
+        for (var e : h.getTransactions().entrySet()) {
+            boolean inSessionList = false;
+            for (var t : e.getValue().getSession().getTransactions()) {
+                if (t == e.getValue()) {
+                    inSessionList = true;
+                    break;
+                }
+            }
+            entries.add(e.getKey() + "=" + e.getValue().getId() + "(linked=" + inSessionList + ")");
+        }
+        sb.append(String.join(",", entries)).append('\n');
+
+        var aborted = h.getAbortedWrites().stream().map(item -> {
+            var p = (javafx.util.Pair<?, ?>) item;
+            return p.getKey() + "=" + valueDesc(p.getValue());
+        }).sorted().collect(java.util.stream.Collectors.toList());
+        sb.append("aborted(").append(h.getAbortedWrites().size()).append(")=")
+                .append(String.join(",", aborted)).append('\n');
+        sb.append("keySetSize=").append(h.getKeySet().size()).append('\n');
+        sb.append("keySetOrder=").append(joinInts(h.getKeySet())).append('\n');
+        sb.append("keySetSorted=").append(h.getKeySet().stream()
+                .map(String::valueOf).sorted().collect(java.util.stream.Collectors.joining(",", "[", "]"))).append('\n');
+        return sb.toString();
+    }
+
+    private static String joinInts(Iterable<?> items) {
+        var sb = new StringBuilder("[");
+        boolean first = true;
+        for (Object item : items) {
+            if (!first) sb.append(',');
+            sb.append(item);
+            first = false;
+        }
+        return sb.append(']').toString();
+    }
+
+    private static String valueDesc(Object v) {
+        if (v instanceof history.loader.ElleHistoryLoader.ElleValue) {
+            var ev = (history.loader.ElleHistoryLoader.ElleValue) v;
+            return "last=" + ev.getLastElement() + ";list="
+                    + (ev.getList() == null ? "NULL" : ev.getList().toString());
+        }
+        return "other:" + v;
     }
 
     @Override
@@ -82,6 +147,23 @@ public class PolySIProbeChecker extends PolySI<Long, Long> {
                     } catch (IOException e) {
                         throw new IllegalStateException(e);
                     }
+                }
+                return true;
+            }
+            case "inspect_elle": {
+                String snapshot = probeConfig.getProperty("probe.snapshot", "");
+                if (snapshot.isEmpty() || observedHistory == null) {
+                    throw new IllegalArgumentException("inspect_elle requires probe.snapshot and non-null history");
+                }
+                try {
+                    String historyFile = probeConfig.getProperty(config.Config.HISTORY_PATH, "");
+                    String inputSha = historyFile.isEmpty() ? "none"
+                            : util.HistoryFingerprint.sha256(Path.of(historyFile));
+                    Files.writeString(Path.of(snapshot),
+                            ProcessHandle.current().pid() + "\n" + inputSha + "\n" + describeElle(observedHistory),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                } catch (IOException e) {
+                    throw new IllegalStateException("failed to write inspect_elle snapshot", e);
                 }
                 return true;
             }

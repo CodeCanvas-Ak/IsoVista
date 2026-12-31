@@ -65,7 +65,10 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
             var writesInTxn = new HashMap<VarType, Operation<VarType, ElleHistoryLoader.ElleValue>>();
 
             for (var op: txn.getOps()) {
-                var key = new Pair<>(op.getKey(), op.getValue());
+                // Index READs by their last observed element so scalar write/abort keys still match
+                // now that ElleValue.equals compares both lastElement and list.
+                var key = new Pair<>(op.getKey(), op.getType() == Operation.Type.READ
+                        ? new ElleHistoryLoader.ElleValue(op.getValue().getLastElement(), null) : op.getValue());
                 op2node.put(op, node);
 
                 // if op is a read
@@ -73,7 +76,8 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
 
                     // check NonRepeatableRead and NotMyOwnWrite
                     var prevRW = nearestRW.get(op.getKey());
-                    if (prevRW != null && !op.getValue().equals(prevRW.getValue())) {
+                    if (prevRW != null && !Objects.equals(op.getValue().getLastElement(),
+                            prevRW.getValue().getLastElement())) {
                         if (prevRW.getType() == Operation.Type.READ) {
                             findTAP(TAP.NonRepeatableRead, node);
                         } else {
@@ -82,7 +86,7 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
                                 if (prevOp.getId() < prevRW.getId() &&
                                         prevOp.getType() == Operation.Type.WRITE &&
                                         prevOp.getKey().equals(op.getKey()) &&
-                                        prevOp.getValue().equals(op.getValue())
+                                        Objects.equals(prevOp.getValue().getLastElement(), op.getValue().getLastElement())
                                 ) {
                                     findNotMyLastWrite = true;
                                     findTAP(TAP.NotMyLastWrite, node);
@@ -229,7 +233,7 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
                                                 writeY.getType().equals(Operation.Type.WRITE) &&
                                                 readY.getType().equals(Operation.Type.READ) &&
                                                 writeY.getKey().equals(readY.getKey()) &&
-                                                writeY.getValue().equals(readY.getValue())) {
+                                                Objects.equals(writeY.getValue().getLastElement(), readY.getValue().getLastElement())) {
                                             // find w(y, v_y) wr-> r(y, v_y)
                                             findSubTap = true;
                                             if (readY.getId() < read.getId()) {

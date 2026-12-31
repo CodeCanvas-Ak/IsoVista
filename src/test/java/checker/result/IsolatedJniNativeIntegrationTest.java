@@ -189,6 +189,30 @@ class IsolatedJniNativeIntegrationTest {
                 ""));
         assertElleParityAcrossTransports("smt-elle-with-fail", extraEdn, new SMTCheckerSI<>(elleProps()));
         assertElleParityAcrossTransports("polysi-elle-with-fail", extraEdn, new PolySI<>(elleProps()));
+
+        Path richEdn = dir.resolve("elle-rich-whitespace-aborts.edn");
+        Files.writeString(richEdn, String.join("\n",
+                "{:index 0, :type :ok, :process 42, :value [ [:append 1 10] [:append 2 20]]}",
+                "{:index 1, :type :fail, :process 7, :value [ [:append 1 99] [:append 3 77]]}",
+                "{:index 2, :type :fail, :process 99, :value [ [:append 2 98]]}",
+                "{:index 3, :type :ok, :process 7, :value [ [:r 1 [10 ]] [:r 2 []] ]}",
+                "{:index 4, :type :ok, :process 42, :value [ [:r 1 nil] [:r 3 [ ]]]}",
+                "{:index 5, :type :ok, :process 7, :value [ [:append 1 30] [:r 1 [10 30 ]] ]}",
+                ""));
+        assertElleParityAcrossTransports("smt-elle-rich-lists", richEdn, new SMTCheckerSI<>(elleProps()));
+        assertElleParityAcrossTransports("polysi-elle-rich-lists", richEdn, new PolySI<>(elleProps()));
+
+        Path internalReadWithAborts = dir.resolve("elle-internal-read-with-aborts.edn");
+        Files.writeString(internalReadWithAborts, String.join("\n",
+                "{:index 0, :type :ok, :process 42, :value [ [:append 1 10] ]}",
+                "{:index 1, :type :fail, :process 11, :value [ [:append 5 50] ]}",
+                "{:index 2, :type :fail, :process 12, :value [ [:append 6 60] ]}",
+                "{:index 3, :type :ok, :process 7, :value [ [:r 1 []] [:r 5 [50] ] ]}",
+                ""));
+        assertElleParityAcrossTransports("smt-elle-internal-read-aborts", internalReadWithAborts,
+                new SMTCheckerSI<>(elleProps()));
+        assertElleParityAcrossTransports("polysi-elle-internal-read-aborts", internalReadWithAborts,
+                new PolySI<>(elleProps()));
     }
 
     private static Properties elleProps() {

@@ -9,11 +9,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
 import history.History;
-import history.Operation;
 import history.PredicateHistory;
-import history.loader.ElleHistoryLoader;
+import history.serializer.ElleMemoryTransport;
 import history.serializer.HistorySerializer;
-import javafx.util.Pair;
 import lombok.extern.slf4j.Slf4j;
 import util.HistoryLoaderFactory;
 import util.HistorySerializerFactory;
@@ -54,8 +52,9 @@ import java.util.stream.Stream;
  * Cross-JVM contract:
  * <ul>
  *   <li>text: canonical TextHistorySerializer input (or verbatim source file bytes when supplied).</li>
- *   <li>elle: verbatim source snapshot bytes when supplied; otherwise ElleHistorySerializer plus
- *       explicit :fail lines for abortedWrites so no aborted-write evidence is lost.</li>
+ *   <li>elle: verbatim source snapshot bytes when supplied (reloaded by ElleHistoryLoader);
+ *       otherwise lossless internal ElleMemoryTransport (isovista-elle-memory/v1) preserving
+ *       session/transaction ids, success flags, full list values and abortedWrites.</li>
  *   <li>predicate: PredicateHistory.JSON serialization reloaded via PredicateHistory.load(type.id, path),
  *       keeping type.id, assumption, limitation and projection archive side files (*_versions.txt).</li>
  * </ul>
@@ -190,8 +189,11 @@ public final class IsolatedCheckerRunner {
             Path workerArchiveDir = Files.createDirectories(resultDir.resolve(ARCHIVE_DIR));
 
             boolean predicateMode = predicate != null;
+            boolean sourceSnapshot = historySource != null && Files.isRegularFile(historySource);
+            boolean elleMemoryTransport = !predicateMode && "elle".equalsIgnoreCase(historyType) && !sourceSnapshot;
             String inputFileName = predicateMode ? "history_input.json"
-                    : ("elle".equalsIgnoreCase(historyType) ? "history_input.edn" : "history_input.txt");
+                    : (elleMemoryTransport ? "history_input.elle.json"
+                        : ("elle".equalsIgnoreCase(historyType) ? "history_input.edn" : "history_input.txt"));
             Path workerInputFile = workDir.resolve(inputFileName);
             Properties workerConfig = IsolatedCheckerConfig.forWorker(config,
                     IsolatedCheckerConfig.instanceProperties(checkerInstance), isolation, historyType,
@@ -206,16 +208,19 @@ public final class IsolatedCheckerRunner {
                 meta.setProperty("input_file", inputFileName);
                 meta.setProperty("is_predicate", "true");
             } else {
-                if (historySource != null && Files.isRegularFile(historySource)) {
+                if (sourceSnapshot) {
                     Files.copy(historySource, workerInputFile, StandardCopyOption.REPLACE_EXISTING);
-                } else if ("elle".equalsIgnoreCase(historyType)) {
-                    writeElleInput(history, workerInputFile);
+                } else if (elleMemoryTransport) {
+                    ElleMemoryTransport.write(history, workerInputFile);
                 } else {
                     HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer("text");
                     serializer.serializeHistory(history, workerInputFile.toString());
                 }
                 meta.setProperty("input_file", inputFileName);
                 meta.setProperty("is_predicate", "false");
+                if (elleMemoryTransport) {
+                    meta.setProperty("input_encoding", ElleMemoryTransport.FORMAT);
+                }
             }
 
             meta.setProperty("checker_class", checkerClass.getName());
@@ -351,8 +356,13 @@ public final class IsolatedCheckerRunner {
                     result = CheckerRunner.runPredicate(checker, isolation, isolationConfig, history,
                             historySha256, 0L, workerArchive);
                 } else {
-                    History history = HistoryLoaderFactory.getHistoryLoader(historyType.toLowerCase(Locale.ROOT))
-                            .loadHistory(inputPath.toString());
+                    History history;
+                    if (ElleMemoryTransport.FORMAT.equals(meta.getProperty("input_encoding"))) {
+                        history = ElleMemoryTransport.read(inputPath);
+                    } else {
+                        history = HistoryLoaderFactory.getHistoryLoader(historyType.toLowerCase(Locale.ROOT))
+                                .loadHistory(inputPath.toString());
+                    }
                     result = CheckerRunner.run(checker, isolation, isolationConfig, history,
                             historyType, historySha256, 0L);
                 }
@@ -435,54 +445,6 @@ public final class IsolatedCheckerRunner {
     }
 
 
-    private static void writeElleInput(History<?, ?> history, Path target) throws IOException {
-        // ElleHistoryLoader.parseEvent requires the inner ']' immediately after the value/list
-        // (no trailing space); ElleHistorySerializer's "[ ... ]" cannot be parsed back by it.
-        List<String> lines = new ArrayList<>();
-        history.getTransactions().entrySet().stream()
-                .sorted(Map.Entry.comparingByKey())
-                .forEach(entry -> {
-                    List<String> events = new ArrayList<>();
-                    for (Operation<?, ?> op : entry.getValue().getOps()) {
-                        Object value = op.getValue();
-                        if (value instanceof ElleHistoryLoader.ElleValue) {
-                            String edn = ((ElleHistoryLoader.ElleValue) value).toEdn();
-                            if ("null".equals(edn)) {
-                                continue; // null sentinel init write, rebuilt by withElleInitialization
-                            }
-                            if (op.getType() == Operation.Type.READ) {
-                                String listEdn = (edn.startsWith("[") || "nil".equals(edn)) ? edn : "[" + edn + "]";
-                                events.add("[:r " + op.getKey() + " " + listEdn + "]");
-                            } else {
-                                events.add("[:append " + op.getKey() + " " + edn + "]");
-                            }
-                        } else {
-                            events.add("[:append " + op.getKey() + " " + value + "]");
-                        }
-                    }
-                    if (!events.isEmpty()) {
-                        StringBuilder line = new StringBuilder("{:type :ok, :process ")
-                                .append(entry.getValue().getSession().getId()).append(", :value [ ");
-                        line.append(String.join(" ", events)).append("]}");
-                        lines.add(line.toString());
-                    }
-                });
-        Set<?> aborted = history.getAbortedWrites();
-        if (aborted != null) {
-            for (Object item : aborted) {
-                if (!(item instanceof Pair)) {
-                    continue;
-                }
-                Pair<?, ?> pair = (Pair<?, ?>) item;
-                Object value = pair.getValue();
-                String valueEdn = value instanceof ElleHistoryLoader.ElleValue
-                        ? ((ElleHistoryLoader.ElleValue) value).toEdn() : String.valueOf(value);
-                lines.add("{:type :fail, :process 0, :value [ [:append "
-                        + pair.getKey() + " " + valueEdn + "]]}");
-            }
-        }
-        Files.write(target, lines, StandardCharsets.UTF_8);
-    }
 
     private static void copyArchiveFiles(Path workerArchive, Path callerArchive) throws IOException {
         if (callerArchive == null || !Files.isDirectory(workerArchive)) {

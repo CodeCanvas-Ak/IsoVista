@@ -55,6 +55,117 @@ class CheckerRunnerIsolationTest {
         return p;
     }
 
+    /** Returns [workerPid, workerInputFileSha256, canonicalBody]. */
+    private String[] runElleProbeInWorker(History<?, ?> history, Path historySource, Path snapshot)
+            throws Exception {
+        Properties p = probeInspectProps(snapshot);
+        var result = CheckerRunner.run(new PolySIProbeChecker(p), IsolationLevel.SNAPSHOT_ISOLATION,
+                "SNAPSHOT_ISOLATION", p, (History) history, "elle", "tag", 30_000L, historySource);
+        assertEquals(CheckerStatus.ACCEPT, result.getStatus(), () -> "probe failed: " + result.getError());
+        return parseSnapshot(Files.readString(snapshot));
+    }
+
+    private static String[] parseSnapshot(String content) {
+        int nl1 = content.indexOf('\n');
+        int nl2 = content.indexOf('\n', nl1 + 1);
+        assertTrue(nl1 > 0 && nl2 > nl1);
+        return new String[]{content.substring(0, nl1), content.substring(nl1 + 1, nl2), content.substring(nl2 + 1)};
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void elleInMemoryTransportDeliversIdenticalObservationToWorkerJvm() throws Exception {
+        var originalHistory = new History<Integer, ElleHistoryLoader.ElleValue>();
+        var s42 = new history.Session<Integer, ElleHistoryLoader.ElleValue>(42L);
+        var s10 = new history.Session<Integer, ElleHistoryLoader.ElleValue>(10L);
+        originalHistory.getSessions().put(42L, s42);
+        originalHistory.getSessions().put(10L, s10);
+
+        var t90 = new history.Transaction<Integer, ElleHistoryLoader.ElleValue>(90L, s42);
+        t90.getOps().add(new history.Operation<>(history.Operation.Type.WRITE, 1,
+                new ElleHistoryLoader.ElleValue(10, null), t90, 0));
+        t90.getOps().add(new history.Operation<>(history.Operation.Type.WRITE, 2,
+                new ElleHistoryLoader.ElleValue(20, null), t90, 1));
+        s42.getTransactions().add(t90);
+
+        var t55 = new history.Transaction<Integer, ElleHistoryLoader.ElleValue>(55L, s10);
+        t55.getOps().add(new history.Operation<>(history.Operation.Type.READ, 1,
+                new ElleHistoryLoader.ElleValue(10, java.util.List.of(10)), t55, 0));
+        t55.getOps().add(new history.Operation<>(history.Operation.Type.READ, 3,
+                new ElleHistoryLoader.ElleValue(null, java.util.List.of()), t55, 1));
+        s10.getTransactions().add(t55);
+
+        var t120 = new history.Transaction<Integer, ElleHistoryLoader.ElleValue>(120L, s42);
+        t120.setSuccess(false);
+        t120.getOps().add(new history.Operation<>(history.Operation.Type.READ, 1,
+                new ElleHistoryLoader.ElleValue(20, java.util.List.of(10, 20)), t120, 0));
+        s42.getTransactions().add(t120);
+
+        originalHistory.getTransactions().put(90L, t90);
+        originalHistory.getTransactions().put(120L, t120);
+        originalHistory.getTransactions().put(55L, t55);
+        originalHistory.addAbortedWrite(2, new ElleHistoryLoader.ElleValue(77, null));
+        originalHistory.addAbortedWrite(9, new ElleHistoryLoader.ElleValue(88, java.util.List.of(88)));
+        originalHistory.getKeySet().addAll(originalHistory.getTransactions().get(90L).getOps().stream()
+                .map(op -> op.getKey()).collect(java.util.stream.Collectors.toSet()));
+        originalHistory.getKeySet().add(3);
+
+        String expectedBody = PolySIProbeChecker.describeElle(originalHistory);
+
+        // In-process probe baseline: exact same observation, written by this JVM.
+        Path inProcessSnap = dir.resolve("elle-inprocess.snap");
+        var inProcProbe = new PolySIProbeChecker(probeInspectProps(inProcessSnap));
+        assertTrue(inProcProbe.verify((History) originalHistory));
+        String[] inProc = parseSnapshot(Files.readString(inProcessSnap));
+        assertEquals(Long.toString(currentPid()), inProc[0]);
+
+        // Cross-process worker without source snapshot -> internal lossless transport.
+        Path workerSnap = dir.resolve("elle-worker.snap");
+        String[] w = runElleProbeInWorker(originalHistory, null, workerSnap);
+        assertNotEquals(Long.parseLong(w[0]), currentPid(), "Elle JNI probe must execute in an isolated JVM");
+        assertNotEquals(inProc[1], w[1], "No-source path should use internal transport rather than an EDN copy");
+        assertEquals(inProc[2], w[2], "Worker observation of in-memory Elle history must be 100% lossless");
+        assertEquals(expectedBody, w[2]);
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void elleSourceSnapshotPathCopiesOriginalEdnBytesAndLoadsIdentically() throws Exception {
+        String edn = String.join("\n",
+            "{:index 0, :type :invoke, :process 42, :value [:append 1 10]}",
+            "{:index 1, :type :ok, :process 42, :value [ [:append 1 10] ]}",
+            "{:index 2, :type :fail, :process 7, :value [ [:append 2 99] ]}",
+            "{:index 3, :type :fail, :process 8, :value [ [:append 1 98] ]}",
+            "{:index 4, :type :ok, :process 42, :value [ [:r 1 [10 ]] ]}",
+            "{:index 5, :type :ok, :process 7, :value [ [:r 1 [10] ] ]}");
+        Path ednFile = dir.resolve("verbatim-source.edn");
+        byte[] bytes = edn.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(ednFile, bytes);
+        String expectedSha = util.HistoryFingerprint.sha256(bytes);
+
+        Path loaderLoadedHistorySnap = dir.resolve("loader-inproc.snap");
+        var loaderHistory = new ElleHistoryLoader().loadHistory(ednFile.toString());
+        assertTrue(new PolySIProbeChecker(probeInspectProps(loaderLoadedHistorySnap))
+                .verify((History) loaderHistory));
+        String[] inProc = parseSnapshot(Files.readString(loaderLoadedHistorySnap));
+
+        Path workerSnap = dir.resolve("elle-verbatim-worker.snap");
+        String[] w = runElleProbeInWorker(loaderHistory, ednFile, workerSnap);
+        assertNotEquals(Long.parseLong(w[0]), currentPid());
+        assertEquals(expectedSha, w[1], "Worker input file must be byte-identical to the source EDN snapshot");
+        assertEquals(inProc[2], w[2], "Worker EDN observation must match in-process ElleHistoryLoader view");
+        assertEquals(2, loaderHistory.getAbortedWrites().size(), "loader must keep both :fail writes");
+        assertTrue(w[2].contains("aborted(2)="), "worker must observe both :fail aborted writes, got: " + w[2]);
+    }
+
+    private static Properties probeInspectProps(Path snapshot) {
+        Properties p = new Properties();
+        p.setProperty(Config.CHECKER_ISOLATION, "SNAPSHOT_ISOLATION");
+        p.setProperty("probe.mode", "inspect_elle");
+        p.setProperty("probe.snapshot", snapshot.toString());
+        return p;
+    }
+
     private History<Long, Long> sampleHistory() throws Exception {
         Path file = dir.resolve("sample-" + System.nanoTime() + ".txt");
         Files.writeString(file, "w(1,1,1,0)\nr(1,1,1,0)\nw(1,2,2,1)\n");

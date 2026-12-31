@@ -44,7 +44,8 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
 
     private void parseLine(History<Integer, ElleHistoryLoader.ElleValue> history, CharBuffer line) {
         // todo: Handle timeout
-        if (line.toString().trim().isEmpty()) {
+        skipWhitespace(line);
+        if (!line.hasRemaining()) {
             return;
         }
         assertEq(line.charAt(0), '{');
@@ -100,6 +101,10 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
             }
 
             skipCommaAndSpace(line);
+        }
+
+        if (!line.hasRemaining() || line.charAt(0) != '}') {
+            throw new IllegalArgumentException("Unterminated Elle event map: missing closing '}'");
         }
 
         if (txnProcess == null || txnValue == null) {
@@ -158,6 +163,9 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
         var events = new ArrayList<Triple<Operation.Type, Integer, ElleValue>>();
         while (true) {
             skipCommaAndSpace(s);
+            if (!s.hasRemaining()) {
+                throw new IllegalArgumentException("Unterminated :value vector");
+            }
             if (s.charAt(0) == ']') {
                 advance(s, 1);
                 break;
@@ -169,6 +177,9 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
     }
 
     private Triple<Operation.Type, Integer, ElleValue> parseEvent(CharBuffer s) {
+        if (!s.hasRemaining()) {
+            throw new IllegalArgumentException("Expected '[' for event");
+        }
         assertEq(s.charAt(0), '[');
         advance(s, 1);
 
@@ -192,6 +203,10 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
             throw new RuntimeException(String.format("Unknown event in \"%s\"", s));
         }
 
+        skipCommaAndSpace(s);
+        if (!s.hasRemaining()) {
+            throw new IllegalArgumentException("Unterminated event vector");
+        }
         assertEq(s.charAt(0), ']');
         advance(s, 1);
         return result;
@@ -199,7 +214,7 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
 
     private <T> T parseIntegerType(CharBuffer s, BiFunction<CharSequence, Integer, T> parser) {
         int i = 0;
-        while (Character.isDigit(s.charAt(i))) {
+        while (i < s.remaining() && Character.isDigit(s.charAt(i))) {
             i++;
         }
 
@@ -222,12 +237,18 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
             return List.of();
         }
 
+        if (!s.hasRemaining()) {
+            throw new IllegalArgumentException("Expected list vector or nil");
+        }
         assertEq(s.charAt(0), '[');
         advance(s, 1);
 
         var list = new ArrayList<Integer>();
         while (true) {
             skipCommaAndSpace(s);
+            if (!s.hasRemaining()) {
+                throw new IllegalArgumentException("Unterminated list vector");
+            }
             if (s.charAt(0) == ']') {
                 advance(s, 1);
                 break;
@@ -301,6 +322,15 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
         }
     }
 
+    private CharBuffer skipWhitespace(CharBuffer s) {
+        int i = 0;
+        while (i < s.remaining() && Character.isWhitespace(s.charAt(i))) {
+            i++;
+        }
+
+        return advance(s, i);
+    }
+
     private CharBuffer skipCommaAndSpace(CharBuffer s) {
         int i = 0;
         while (i < s.remaining() && (s.charAt(i) == ',' || Character.isWhitespace(s.charAt(i)))) {
@@ -315,6 +345,9 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
     }
 
     private boolean startsWith(CharSequence a, CharSequence b) {
+        if (a.length() < b.length()) {
+            return false;
+        }
         for (int i = 0; i < b.length(); i++) {
             if (a.charAt(i) != b.charAt(i)) {
                 return false;
@@ -335,6 +368,7 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
         @EqualsAndHashCode.Include
         Integer lastElement;
 
+        @EqualsAndHashCode.Include
         List<Integer> list;
 
         @Override

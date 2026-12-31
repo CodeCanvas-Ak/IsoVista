@@ -59,10 +59,10 @@ public class KnownGraph<KeyType, ValueType> {
         var events = history.getOperations();
 
         events.stream().filter(e -> e.getType() == WRITE).forEach(ev -> writes
-                .put(Pair.of(ev.getKey(), ev.getValue()), ev.getTransaction()));
+                .put(Pair.of(ev.getKey(), scalarWriteValue(ev.getValue())), ev.getTransaction()));
 
         events.stream().filter(e -> e.getType() == READ).forEach(ev -> {
-            var writeTxn = writes.get(Pair.of(ev.getKey(), ev.getValue()));
+            var writeTxn = writes.get(Pair.of(ev.getKey(), scalarWriteValue(ev.getValue())));
             var txn = ev.getTransaction();
 
             if (writeTxn == txn) {
@@ -87,6 +87,14 @@ public class KnownGraph<KeyType, ValueType> {
                 }
             });
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <V> V scalarWriteValue(V value) {
+        if (value instanceof ElleHistoryLoader.ElleValue) {
+            return (V) new ElleHistoryLoader.ElleValue(((ElleHistoryLoader.ElleValue) value).getLastElement(), null);
+        }
+        return value;
     }
 
     public void putEdge(Transaction<KeyType, ValueType> u,
