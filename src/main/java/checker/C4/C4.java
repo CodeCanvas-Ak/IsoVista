@@ -1,5 +1,7 @@
 package checker.C4;
 
+
+import history.ElleValue;
 import checker.C4.graph.Edge;
 import checker.C4.graph.Graph;
 import checker.C4.graph.Node;
@@ -12,7 +14,6 @@ import config.Config;
 import history.History;
 import history.Operation;
 import history.Transaction;
-import history.loader.ElleHistoryLoader;
 import javafx.util.Pair;
 import lombok.Data;
 import lombok.SneakyThrows;
@@ -120,7 +121,7 @@ public class C4<VarType, ValType> implements Checker<VarType, ValType> {
         this.history = history;
         if ("elle".equalsIgnoreCase(config.getProperty(Config.HISTORY_TYPE))) {
             var delegate = new C4List<Object>(config);
-            boolean accepted = delegate.verify((History<Object, ElleHistoryLoader.ElleValue>) history);
+            boolean accepted = delegate.verify((History<Object, ElleValue>) history);
             bugGraphs.addAll(delegate.bugGraphs);
             taps.addAll(delegate.taps);
             tapCount.putAll(delegate.tapCount);

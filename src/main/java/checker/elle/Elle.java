@@ -1,10 +1,11 @@
 package checker.elle;
 
+
+import history.ElleValue;
 import checker.Checker;
 import config.Config;
 import exceptions.NotImplementedException;
 import history.History;
-import history.loader.ElleHistoryLoader;
 import history.serializer.ElleHistorySerializer;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
@@ -172,7 +173,7 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
                 Path tempHistory = Files.createTempFile("isovista-", ".edn");
                 try {
                     new ElleHistorySerializer().serializeHistory(
-                            (History<Integer, ElleHistoryLoader.ElleValue>) history, tempHistory.toString());
+                            (History<Integer, ElleValue>) history, tempHistory.toString());
                     accepted = runJar(tempHistory.toString());
                 } finally {
                     Files.deleteIfExists(tempHistory);

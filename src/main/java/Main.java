@@ -1,46 +1,41 @@
 import checker.CheckerCatalog;
-import checker.result.CheckOutcome;
-import checker.result.CheckRequest;
-import checker.result.CheckerResult;
-import checker.result.CheckerRunner;
-import checker.result.IsolatedCheckerConfig;
 import collector.Collector;
 import collector.CollectorRegistry;
-import collector.Capture;
 import collector.DutyCollector;
 import config.Config;
 import generator.ExecutionPlan;
 import generator.PredicatePlan;
-import generator.general.GeneralGenerator;
 import generator.general.PlanBatch;
 import generator.literature.DutyPlan;
 import generator.smallbank.SmallBankPlan;
 import history.History;
-import history.PredicateHistory;
-import workload.PredicateType;
-import history.serializer.HistorySerializer;
-import lombok.SneakyThrows;
 import org.apache.commons.io.FileUtils;
 import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
-import util.*;
+import run.RunArtifacts;
+import run.RunConfig;
+import run.RunOrchestrator;
+import util.BuildInfo;
+import util.RuntimeInfoRecorder;
+import util.RuntimeStageRecorder;
+import checker.result.CheckerResult;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
-import java.io.InputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
-import java.util.*;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.Callable;
-import java.util.function.BiConsumer;
-import java.util.stream.Collectors;
 
 @Command(name = "DBTest", mixinStandardHelpOptions = true, versionProvider = Main.VersionProvider.class, description = "Test database isolation level.")
 public class Main implements Callable<Integer> {
@@ -92,7 +87,7 @@ public class Main implements Callable<Integer> {
     private boolean noTrace;
 
     @Override
-    @SneakyThrows
+    @lombok.SneakyThrows
     public Integer call() {
         if (listCheckers) {
             if (configFile != null || savePlans != null || loadPlan != null || executePlan != null
@@ -165,7 +160,7 @@ public class Main implements Callable<Integer> {
         run(config, null);
     }
 
-    @SneakyThrows
+    @lombok.SneakyThrows
     private void run(Properties config, ExecutionPlan replay) {
         var log = LoggerFactory.getLogger(Main.class);
         log.info("DBTest start");
@@ -184,359 +179,37 @@ public class Main implements Callable<Integer> {
         }
 
         var currentDirectory = Files.createDirectories(Paths.get(Config.DEFAULT_CURRENT_PATH));
-        preservePreviousArtifacts(currentDirectory);
+        RunArtifacts.preservePreviousArtifacts(currentDirectory);
         try {
             RuntimeInfoRecorder.start();
             RuntimeStageRecorder.createCSV();
-            runPrepared(config, startedAt, collector, currentDirectory, replay);
+            RunConfig experiment = RunConfig.from(config, collectOnly, schedule, noTrace);
+            new RunOrchestrator().run(experiment, replay, collector, currentDirectory, startedAt, configFile != null);
         } finally {
-            stopRecording();
+            RunArtifacts.stopRecording();
         }
     }
 
-    @SneakyThrows
-    private void runPrepared(Properties config, java.time.Instant startedAt,
-                             Class<? extends Collector> collector,
-                             Path currentDirectory,
-                             ExecutionPlan replay) {
-        var log = LoggerFactory.getLogger(Main.class);
-        var isolationStr = config.getProperty(Config.CHECKER_ISOLATION);
-        List<CheckerCatalog.Entry> checkerIsoList = new ArrayList<>();
-        if (!collectOnly) {
-            if (isolationStr == null) throw new IllegalArgumentException("Missing checker.isolation");
-            var names = isolationStr.startsWith("[") ? ConfigParser.parseListString(isolationStr) : new String[]{isolationStr};
-            for (var isolation : names) {
-                checkerIsoList.add(CheckerCatalog.require(isolation));
-            }
-            CheckerCatalog.validateStartupBindings();
-        }
-
-        // TODO: remove ENABLE_PROFILER
-        var enableProfile = Boolean.parseBoolean(config.getProperty(Config.PROFILER_ENABLE));
-        var profiler = Profiler.getInstance();
-        var skipGeneration = Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION));
-        if (!skipGeneration && replay == null && PredicateHistory.handles(readHistoryType(config))) {
-            throw new IllegalArgumentException("Use --execute-plan with a predicate plan");
-        }
-        var batch = skipGeneration || replay != null ? null : new PlanBatch(config);
-        if (!skipGeneration && "ycsb".equalsIgnoreCase(config.getProperty(Config.WORKLOAD_TYPE))
-                && "POSTGRES".equalsIgnoreCase(config.getProperty(Config.DB_TYPE))) {
-            throw new IllegalArgumentException("YCSB requires preloaded keys. Use POSTGRES-SAVE instead of POSTGRES");
-        }
-        int historyNum = batch == null ? 1 : batch.getHistories();
-        if (skipGeneration) {
-            log.info("Skip workload generation");
-            // disable some config
-            config.setProperty(Config.DB_TYPE, "NONE");
-            config.setProperty(Config.DB_ISOLATION, "NONE");
-            config.setProperty(Config.WORKLOAD_HISTORY, "1");
-            config.setProperty(Config.WORKLOAD_VARIABLE, "");
-        }
-        var historyType = readHistoryType(config);
-        if (!skipGeneration && !(replay instanceof PredicatePlan) && !"text".equals(historyType)) {
-            throw new IllegalArgumentException("Register plans require history.type=text");
-        }
-        var historySource = skipGeneration ? snapshotHistory(config, currentDirectory) : null;
-        var historySourceSha256 = historySource == null ? null : HistoryFingerprint.sha256(historySource);
-        var checkerTimeoutMs = collectOnly ? 0L : Long.parseLong(config.getProperty(Config.CHECKER_TIMEOUT_MS, "0"));
-        int nBatch = batch == null ? 1 : batch.size();
-        int bugCount = 0;
-        RunRecord runRecord = new RunRecord();
-        List<CheckerResult> checkerResults = new ArrayList<>();
-        if (enableProfile) {
-            profiler.startTick("run_total_time");
-        }
-        Map<String, Map<String, Long>> profileInfo = new HashMap<>();
-        BiConsumer<String, String> outputProfileInfo = (String var, String val) -> {
-            var stages = profileInfo.values().stream()
-                    .map(Map::keySet)
-                    .flatMap(Set::stream)
-                    .distinct()
-                    .collect(Collectors.toList());
-            Profiler.createCSV(var, checkerIsoList.stream().map(CheckerCatalog.Entry::getConfig).collect(Collectors.toList()), stages);
-            for (var entry : checkerIsoList) {
-                var checkerIsolation = entry.getChecker() + "-" + entry.getIsolation();
-                var avgTime = profiler.getAvgTime(checkerIsolation);
-                var maxMemory = profiler.getMemory(checkerIsolation);
-                var profileMap = profileInfo.getOrDefault(checkerIsolation, new HashMap<String, Long>());
-                var stageTimeList = new ArrayList<Long>();
-                stages.forEach(stage -> stageTimeList.add(profileMap.getOrDefault(stage, 0L)));
-                Profiler.appendToCSV(val, avgTime, maxMemory, entry.getConfig(), stageTimeList);
-                profiler.removeTag(checkerIsolation);
-            }
-        };
-        for (int point = 0; point < nBatch; point++) {
-            var pointConfig = (Properties) config.clone();
-            if (batch != null) batch.spec(point).applyTo(pointConfig);
-            for (int i = 0; i < historyNum; i++) {
-                var verificationConfig = (Properties) pointConfig.clone();
-                verificationConfig.setProperty(Config.HISTORY_TYPE, historyType);
-                if (historySource != null) {
-                    verificationConfig.setProperty(Config.HISTORY_PATH, historySource.toString());
-                }
-                History history = null;
-                PredicateHistory<?> predicate = null;
-                Path predicateSource = null;
-                String historySha256;
-                if (PredicateHistory.handles(historyType)) {
-                    predicateSource = historySource;
-                    if (!skipGeneration) {
-                        RuntimeStageRecorder.updateStage("Predicate Collection");
-                        PlanBatch.save(currentDirectory.resolve("plans"), point, replay);
-                        String file = "plans/" + PlanBatch.filename(point, replay);
-                        var record = PredicateType.collect(currentDirectory, pointConfig, (PredicatePlan) replay, file);
-                        runRecord.getCaptures().add(record);
-                        predicateSource = currentDirectory.resolve((String) record.get("history_path"));
-                    }
-                    predicate = PredicateHistory.load(historyType, predicateSource);
-                    historySha256 = HistoryFingerprint.sha256(predicateSource);
-                    if (predicate.incompleteReason() == null) {
-                        PredicateHistory.JSON.writerWithDefaultPrettyPrinter()
-                                .writeValue(currentDirectory.resolve(predicate.diffFile()).toFile(), predicate.difference());
-                    }
-                } else if (!skipGeneration) {
-                    log.info("Prepare transaction plan {} of {}", i + 1 + historyNum * point, historyNum * nBatch);
-                    RuntimeStageRecorder.updateStage("History Collection");
-                    var plan = replay != null ? replay : new GeneralGenerator(batch.spec(point)).plan(i + 1);
-                    PlanBatch.save(currentDirectory.resolve("plans"), point, plan);
-                    var pending = ((ExecutionPlan.Registers) plan).newHistory();
-                    String id = "capture-" + (1 + i + historyNum * point);
-                    String file = "plans/" + PlanBatch.filename(point, plan);
-                    String hash = HistoryFingerprint.sha256(currentDirectory.resolve(file));
-                    try (var capture = new Capture(currentDirectory, id, file, hash, pointConfig, pending, schedule, !noTrace)) {
-                        var instance = collector.getDeclaredConstructor(Properties.class).newInstance(pointConfig);
-                        try {
-                            instance.setCapture(capture);
-                            if (plan instanceof SmallBankPlan) instance.setBank((SmallBankPlan) plan);
-                            history = instance.collect(pending);
-                        } finally {
-                            instance.close();
-                        }
-                        var record = capture.publish(history);
-                        runRecord.getCaptures().add(record);
-                        historySha256 = (String) record.get("history_sha256");
-                    }
-                } else {
-                    history = loadHistory(verificationConfig);
-                    // EDN includes events the in-memory model cannot reconstruct.
-                    historySha256 = "elle".equals(historyType) ? historySourceSha256
-                            : HistoryFingerprint.ofHistory(history, historyType);
-                }
-                log.info("History sha256: {}", historySha256);
-
-                // verify history
-                for (var entry : checkerIsoList) {
-                    var isolation = entry.getIsolation();
-                    Properties checkerConfig = IsolatedCheckerConfig.forChecker(verificationConfig, isolation, historyType);
-                    String tag = entry.getChecker() + "-" + isolation;
-                    log.info("Start history verification using checker {}", tag);
-                    if (enableProfile) {
-                        profiler.startTick(tag);
-                    }
-                    RuntimeStageRecorder.updateStage(ConfigParser.getCheckerIsolationAbbreviation(entry.getConfig()) + " Verification");
-                    try (CheckOutcome outcome = CheckerRunner.runSelected(CheckRequest.builder()
-                            .selectionKey(entry.getConfig())
-                            .format(historyType)
-                            .input(predicate != null ? predicate : history)
-                            .config(checkerConfig)
-                            .historySha256(historySha256)
-                            .timeoutMs(checkerTimeoutMs)
-                            .historySource(predicate != null ? null : historySource)
-                            .archive(currentDirectory)
-                            .build())) {
-                        CheckerResult result = outcome.getResult();
-                        checkerResults.add(result);
-                        if (enableProfile) {
-                            profiler.endTick(tag);
-                            profileInfo.put(tag, result.getStagesMs());
-                            System.gc();
-                        }
-                        switch (result.getStatus()) {
-                            case REJECT:
-                                log.info("FIND BUG!");
-                                // serialize history and output the counterexample
-                                var bugDir = currentDirectory.resolve("bug_" + bugCount++);
-                                try {
-                                    Files.createDirectories(bugDir);
-                                } catch (IOException e) {
-                                    throw new RuntimeException("Failed to create bug directory " + bugDir, e);
-                                }
-                                String counterexample;
-                                if (predicate != null) {
-                                    Files.copy(predicateSource, bugDir.resolve("bug_hist.json"));
-                                    Files.copy(currentDirectory.resolve(predicate.diffFile()), bugDir.resolve(predicate.diffFile()));
-                                    if ("none".equals(result.getCounterexampleFormat())) {
-                                        counterexample = null;
-                                        result.setCounterexampleNote("See " + predicate.diffFile() + " for complete row-set differences");
-                                    } else {
-                                        counterexample = outcome.archiveCounterexample(bugDir);
-                                    }
-                                } else {
-                                    outputBugHistory(history, checkerConfig, bugDir);
-                                    counterexample = outcome.archiveCounterexample(bugDir);
-                                }
-                                writeBugMetadata(bugDir, result, counterexample, historySha256);
-                                break;
-                            case ACCEPT:
-                                log.info("NO BUG");
-                                break;
-                            case SKIPPED:
-                                log.warn("SKIP checker {}: {}", tag, result.getSkippedReason());
-                                break;
-                            default:
-                                log.warn("Checker {} ended with status {}: {}", tag, result.getStatus(), result.getError());
-                        }
-                    }
-                }
-            }
-            boolean scanning = batch != null && !batch.getVariable().isEmpty();
-            if (!collectOnly) outputProfileInfo.accept(scanning ? batch.getVariable() : null, scanning ? batch.value(point) : "0");
-        }
-
-        if (enableProfile) {
-            profiler.endTick("run_total_time");
-        }
-
-        // collect runtime data
-        if (enableProfile) {
-            for (var tag : profiler.getTags()) {
-                log.info("Tag {} run {} times", tag, profiler.getCounter(tag));
-                log.info("Total time: {}ms", profiler.getTotalTime(tag));
-                log.info("Avg time: {}ms", profiler.getAvgTime(tag));
-                log.info("Max memory: {}B", profiler.getMemory(tag));
-            }
-        }
-
-        stopRecording();
-
-        // output to the specific dir
-        var outputPath = config.getProperty(Config.OUTPUT_PATH, Config.DEFAULT_OUTPUT_PATH);
-
-        runRecord.setStartedAt(startedAt.toString());
-        runRecord.setEndedAt(java.time.Instant.now().toString());
-        runRecord.setCodeRevision(BuildInfo.revision());
-        runRecord.setCodeVersion(BuildInfo.version());
-        var archivedConfig = (Properties) config.clone();
-        if (historySource != null) {
-            archivedConfig.setProperty(Config.HISTORY_PATH, historySource.getFileName().toString());
-        } else {
-            archivedConfig.remove(Config.HISTORY_PATH);
-        }
-        runRecord.setConfigSha256(HistoryFingerprint.ofProperties(archivedConfig));
-        runRecord.setHistoryType(historyType);
-        runRecord.setHistoryPath(archivedConfig.getProperty(Config.HISTORY_PATH));
-        List<String> hashes = runRecord.getCaptures().isEmpty()
-                ? checkerResults.stream().map(CheckerResult::getHistorySha256).distinct().collect(Collectors.toList())
-                : runRecord.getCaptures().stream().map(row -> (String) row.get("history_sha256")).distinct().collect(Collectors.toList());
-        runRecord.setHistorySha256(hashes.isEmpty() ? null : hashes.get(0));
-        runRecord.setHistoryHashes(hashes);
-        runRecord.setHistorySourceSha256(historySourceSha256);
-        runRecord.setEnvironment(RunRecord.environment());
-        runRecord.setCheckerResults(checkerResults);
-        runRecord.setStatus(collectOnly ? "collected" : "completed");
-        if (configFile != null) closeCliLog();
-        RuntimeDataSerializer.getInstance(outputPath, config.getProperty(Config.OUTPUT_RUN_ID))
-                .outputToPath(historyNum * nBatch, bugCount, archivedConfig, enableProfile,
-                        currentDirectory, checkerResults, runRecord);
-    }
-
-    // On Windows-backed mounts a renamed open log may be invisible until its handle closes.
-    // Leave the console attached for the final metadata and any archive errors.
-    private static void closeCliLog() {
-        var root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
-        if (root instanceof ch.qos.logback.classic.Logger) {
-            var logger = (ch.qos.logback.classic.Logger) root;
-            var file = logger.getAppender("FILE");
-            if (file != null && logger.detachAppender(file)) file.stop();
-        }
-    }
-
-    private static void stopRecording() {
-        try {
-            RuntimeInfoRecorder.stop();
-        } finally {
-            RuntimeStageRecorder.close();
-        }
-    }
-
-    private static void preservePreviousArtifacts(Path currentDirectory) throws IOException {
-        // Logback owns the active output.log. Move completed files from an earlier failed CLI run.
-        List<Path> previous;
-        try (var items = Files.list(currentDirectory)) {
-            previous = items.filter(path -> !path.getFileName().toString().startsWith("output.log"))
-                    .collect(Collectors.toList());
-        }
-        if (!previous.isEmpty()) {
-            Path archive = Files.createDirectories(Path.of("workspaces", "cli_previous_" + UUID.randomUUID()));
-            for (Path item : previous) {
-                Files.move(item, archive.resolve(item.getFileName()));
-            }
-        }
-    }
-
-    @SneakyThrows
+    @lombok.SneakyThrows
     static void writeBugMetadata(Path bugDir, CheckerResult result, String counterexample, String historySha256) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("checker", result.getChecker());
-        metadata.put("isolation", result.getIsolation());
-        metadata.put("status", result.getStatus().value());
-        metadata.put("counterexample", counterexample);
-        metadata.put("counterexample_format", result.getCounterexampleFormat());
-        metadata.put("history_sha256", historySha256);
-        if (result.getCounterexampleNote() != null) {
-            metadata.put("counterexample_note", result.getCounterexampleNote());
-        }
-        Files.writeString(bugDir.resolve("bug.json"), new com.fasterxml.jackson.databind.ObjectMapper()
-                .writerWithDefaultPrettyPrinter().writeValueAsString(metadata));
+        RunArtifacts.writeBugMetadata(bugDir, result, counterexample, historySha256);
     }
 
     static History loadHistory(Properties config) {
-        return HistoryLoaderFactory.getHistoryLoader(readHistoryType(config))
-                .loadHistory(config.getProperty(Config.HISTORY_PATH));
+        return RunArtifacts.loadHistory(config);
     }
 
-    @SneakyThrows
+    @lombok.SneakyThrows
     static Path snapshotHistory(Properties config, Path directory) {
-        String source = config.getProperty(Config.HISTORY_PATH);
-        if (source == null || source.isBlank()) {
-            throw new IllegalArgumentException("Missing required configuration: " + Config.HISTORY_PATH);
-        }
-        if (PredicateHistory.handles(readHistoryType(config)) && Files.exists(Path.of(source).resolveSibling("incomplete"))) {
-            throw new IOException("Cannot import an incomplete predicate capture");
-        }
-        Path snapshot = directory.resolve("history_source." + historyExtension(readHistoryType(config)));
-        return Files.copy(Paths.get(source), snapshot, StandardCopyOption.REPLACE_EXISTING);
+        return RunArtifacts.snapshotHistory(config, directory);
     }
 
-    @SneakyThrows
+    @lombok.SneakyThrows
     static void outputBugHistory(History history, Properties config, Path bugDir) {
-        var historyType = readHistoryType(config);
-        Path destination = bugDir.resolve("bug_hist." + historyExtension(historyType));
-        if ("elle".equals(historyType) && Boolean.parseBoolean(config.getProperty(Config.WORKLOAD_SKIP_GENERATION))) {
-            Files.copy(Paths.get(config.getProperty(Config.HISTORY_PATH)), destination);
-        } else {
-            HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer(historyType);
-            serializer.serializeHistory(history, destination.toString());
-        }
+        RunArtifacts.outputBugHistory(history, config, bugDir);
     }
 
-    private static String readHistoryType(Properties config) {
-        return config.getProperty(Config.HISTORY_TYPE, Config.DEFAULT_HISTORY_TYPE).toLowerCase(Locale.ROOT);
-    }
-
-    private static String historyExtension(String historyType) {
-        switch (historyType) {
-            case "text":
-                return "txt";
-            case "elle":
-                return "edn";
-            default:
-                if (PredicateHistory.handles(historyType)) return "json";
-                throw new IllegalArgumentException("Unsupported history type: " + historyType);
-        }
-    }
-
-    @SneakyThrows
+    @lombok.SneakyThrows
     public static void main(String... args) {
         var main = new Main();
         if (args.length == 1 && "--web-config".equals(args[0])) {

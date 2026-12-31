@@ -1,5 +1,7 @@
 package checker.result;
 
+
+import java.util.concurrent.Executors;
 import checker.CheckContext;
 import checker.Checker;
 import checker.CheckerBinding;
@@ -123,6 +125,8 @@ public final class CheckerRunner {
             if (checker == null) {
                 throw new IllegalStateException("Factory returned null checker instance");
             }
+        } catch (OutOfMemoryError e) {
+            return new CheckOutcome(constructionFailure(checkerLabel, isolation, selectionKey, sha, e), null, null);
         } catch (RuntimeException | LinkageError e) {
             return new CheckOutcome(constructionFailure(checkerLabel, isolation, selectionKey, sha, e), null, null);
         }
@@ -281,7 +285,7 @@ public final class CheckerRunner {
         String normalized = format.trim().toLowerCase(Locale.ROOT);
         CheckerModule module = CheckerCatalog.findModuleForClass(checker.getClass());
         String limitation = null;
-        if (PredicateHistory.handles(format)) {
+        if (workload.PredicateType.handles(format)) {
             limitation = "Use a typed predicate history";
         } else if (module != null && !module.getFormats().containsKey(normalized)) {
             limitation = "checker does not support history type " + historyType;
@@ -457,13 +461,26 @@ public final class CheckerRunner {
             checker.outputCounterexample(bugDirectory.toString());
             return archivedReference(result, bugDirectory);
         } catch (NotImplementedException e) {
+            cleanupPartialDot(bugDirectory);
             result.setCounterexampleFormat("none");
             result.setCounterexampleNote("checker does not implement counterexample output");
             return null;
         } catch (Throwable e) {
+            cleanupPartialDot(bugDirectory);
             log.warn("Failed to archive counterexample for {}: {}", result.getTag(), e.toString());
             result.setCounterexampleNote("counterexample output failed: " + e);
             return null;
+        }
+    }
+
+    private static void cleanupPartialDot(Path bugDirectory) {
+        if (bugDirectory == null) {
+            return;
+        }
+        try {
+            java.nio.file.Files.deleteIfExists(bugDirectory.resolve("conflict.dot"));
+        } catch (Exception ignored) {
+            // Best-effort removal of partial DOT artifacts on archive failure.
         }
     }
 
@@ -535,25 +552,70 @@ public final class CheckerRunner {
         }
     }
 
+    private static final String RETAINED_TTL_MS_PROPERTY = "isovista.checker.retainedTtlMs";
+    private static final long DEFAULT_RETAINED_TTL_MS = 60_000L;
+    private static final int MAX_RETAINED_ISOLATED = 64;
     private static final List<RetainedIsolatedRun> RETAINED_ISOLATED = new ArrayList<>();
+
+    /** Lazy daemon sweeper so skipped counterexample archives never depend on GC to free worker dirs. */
+    private static final class RetainedSweeper {
+        static final java.util.concurrent.ScheduledExecutorService EXECUTOR = start();
+
+        private static java.util.concurrent.ScheduledExecutorService start() {
+            java.util.concurrent.ScheduledExecutorService svc = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "isolated-retained-sweeper");
+                thread.setDaemon(true);
+                return thread;
+            });
+            svc.scheduleWithFixedDelay(() -> {
+                try {
+                    sweepRetainedIsolated(System.nanoTime(), retainedTtlNanos());
+                } catch (Throwable ignored) {
+                    // Sweeper must keep running even if one cleanup fails.
+                }
+            }, 1L, 1L, TimeUnit.SECONDS);
+            return svc;
+        }
+    }
 
     private static final class RetainedIsolatedRun {
         final WeakReference<CheckerResult> resultRef;
         final IsolatedCheckerRunner.IsolatedRun isolated;
+        final long retainedAtNanos;
 
         RetainedIsolatedRun(CheckerResult result, IsolatedCheckerRunner.IsolatedRun isolated) {
             this.resultRef = new WeakReference<>(result);
             this.isolated = isolated;
+            this.retainedAtNanos = System.nanoTime();
         }
     }
 
-    private static CheckerResult finishIsolated(IsolatedCheckerRunner.IsolatedRun isolated) {
+    static long retainedTtlNanos() {
+        long millis = DEFAULT_RETAINED_TTL_MS;
+        try {
+            String raw = System.getProperty(RETAINED_TTL_MS_PROPERTY);
+            if (raw != null) {
+                long parsed = Long.parseLong(raw.trim());
+                if (parsed > 0L) millis = parsed;
+            }
+        } catch (NumberFormatException ignored) {
+            // Use default TTL for malformed override.
+        }
+        return TimeUnit.MILLISECONDS.toNanos(millis);
+    }
+
+    static CheckerResult finishIsolated(IsolatedCheckerRunner.IsolatedRun isolated) {
         CheckerResult result = isolated.getResult();
         if (result != null && result.getStatus() == CheckerStatus.REJECT) {
+            List<IsolatedCheckerRunner.IsolatedRun> evicted = new ArrayList<>();
             synchronized (RETAINED_ISOLATED) {
-                pruneRetainedLocked();
+                RetainedSweeper.EXECUTOR.toString();
                 RETAINED_ISOLATED.add(new RetainedIsolatedRun(result, isolated));
+                while (RETAINED_ISOLATED.size() > MAX_RETAINED_ISOLATED) {
+                    evicted.add(RETAINED_ISOLATED.remove(0).isolated);
+                }
             }
+            for (var old : evicted) old.close();
         } else {
             isolated.close();
         }
@@ -561,8 +623,11 @@ public final class CheckerRunner {
     }
 
     private static IsolatedCheckerRunner.IsolatedRun takeRetainedIsolatedRun(CheckerResult result) {
+        if (result == null) {
+            return null;
+        }
+        sweepRetainedIsolated(System.nanoTime(), retainedTtlNanos());
         synchronized (RETAINED_ISOLATED) {
-            pruneRetainedLocked();
             for (Iterator<RetainedIsolatedRun> it = RETAINED_ISOLATED.iterator(); it.hasNext(); ) {
                 RetainedIsolatedRun entry = it.next();
                 if (entry.resultRef.get() == result) {
@@ -574,14 +639,33 @@ public final class CheckerRunner {
         }
     }
 
-    private static void pruneRetainedLocked() {
-        for (Iterator<RetainedIsolatedRun> it = RETAINED_ISOLATED.iterator(); it.hasNext(); ) {
-            RetainedIsolatedRun entry = it.next();
-            if (entry.resultRef.get() == null) {
-                entry.isolated.close();
-                it.remove();
+    /** Explicitly releases a retained isolated counterexample handle without archiving it. */
+    public static void releaseIsolatedResources(CheckerResult result) {
+        IsolatedCheckerRunner.IsolatedRun retained = takeRetainedIsolatedRun(result);
+        if (retained != null) {
+            retained.close();
+        }
+    }
+
+    static int sweepRetainedIsolated() {
+        return sweepRetainedIsolated(System.nanoTime(), retainedTtlNanos());
+    }
+
+    static int sweepRetainedIsolated(long nowNanos, long ttlNanos) {
+        List<IsolatedCheckerRunner.IsolatedRun> toClose = new ArrayList<>();
+        synchronized (RETAINED_ISOLATED) {
+            for (Iterator<RetainedIsolatedRun> it = RETAINED_ISOLATED.iterator(); it.hasNext(); ) {
+                RetainedIsolatedRun entry = it.next();
+                if (entry.resultRef.get() == null || nowNanos - entry.retainedAtNanos >= ttlNanos) {
+                    toClose.add(entry.isolated);
+                    it.remove();
+                }
             }
         }
+        for (var run : toClose) {
+            run.close();
+        }
+        return toClose.size();
     }
 
     private static boolean hasGraphStatements(String content) {
@@ -608,10 +692,32 @@ public final class CheckerRunner {
     }
 
     private static CheckerResult fail(CheckerResult result, Throwable cause, String message) {
+        OutOfMemoryError oom = findOutOfMemoryError(cause);
+        if (oom != null) {
+            result.setStatus(CheckerStatus.OOM);
+            result.setError("out of memory: " + (oom.getMessage() != null ? oom.getMessage() : oom.getClass().getSimpleName()));
+            log.warn("Checker {} ran out of memory: {}", result.getTag(), oom.getMessage());
+            return result;
+        }
         result.setStatus(CheckerStatus.ERROR);
         result.setError(message + ": " + cause);
         log.warn("Checker {} failed: {}", result.getTag(), cause.toString());
         return result;
+    }
+
+    static OutOfMemoryError findOutOfMemoryError(Throwable cause) {
+        Throwable current = cause;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            if (current instanceof OutOfMemoryError) {
+                return (OutOfMemoryError) current;
+            }
+            Throwable next = current.getCause();
+            if (next == current) {
+                break;
+            }
+            current = next;
+        }
+        return null;
     }
 
     private static Map<String, Long> profileOf(Checker checker) {

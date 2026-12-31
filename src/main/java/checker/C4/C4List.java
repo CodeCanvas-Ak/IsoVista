@@ -1,26 +1,27 @@
 package checker.C4;
 
+
+import history.ElleValue;
 import checker.C4.graph.Edge;
 import checker.C4.graph.Node;
 import checker.C4.taps.TAP;
 import checker.IsolationLevel;
 import history.History;
 import history.Operation;
-import history.loader.ElleHistoryLoader;
 import javafx.util.Pair;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
+public class C4List<VarType> extends C4<VarType, ElleValue> {
     public static final String NAME = "C4-list";
-    Object ZERO = new ElleHistoryLoader.ElleValue(null, new ArrayList<>());
+    Object ZERO = new ElleValue(null, new ArrayList<>());
     public C4List(Properties config) {
         super(config);
     }
 
     @Override
-    public boolean verify(History<VarType, ElleHistoryLoader.ElleValue> history) {
+    public boolean verify(History<VarType, ElleValue> history) {
         resetRun();
         this.history = history;
         profiler.startTick(constructionTag);
@@ -48,7 +49,7 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
     @Override
     protected void buildCO() {
         var hist = history.getFlatTransactions();
-        Map<Long, Node<VarType, ElleHistoryLoader.ElleValue>> prevNodes = new HashMap<>();
+        Map<Long, Node<VarType, ElleValue>> prevNodes = new HashMap<>();
 
         for (var txn: hist) {
 
@@ -61,14 +62,14 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
                 graph.addEdge(prev, node, new Edge<>(Edge.Type.SO, null));
             }
 
-            var nearestRW = new HashMap<VarType, Operation<VarType, ElleHistoryLoader.ElleValue>>();
-            var writesInTxn = new HashMap<VarType, Operation<VarType, ElleHistoryLoader.ElleValue>>();
+            var nearestRW = new HashMap<VarType, Operation<VarType, ElleValue>>();
+            var writesInTxn = new HashMap<VarType, Operation<VarType, ElleValue>>();
 
             for (var op: txn.getOps()) {
                 // Index READs by their last observed element so scalar write/abort keys still match
                 // now that ElleValue.equals compares both lastElement and list.
                 var key = new Pair<>(op.getKey(), op.getType() == Operation.Type.READ
-                        ? new ElleHistoryLoader.ElleValue(op.getValue().getLastElement(), null) : op.getValue());
+                        ? new ElleValue(op.getValue().getLastElement(), null) : op.getValue());
                 op2node.put(op, node);
 
                 // if op is a read
@@ -158,14 +159,14 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
     }
 
     private void buildWW() {
-        Set<Node<VarType, ElleHistoryLoader.ElleValue>> pendingNodes = new HashSet<>();
+        Set<Node<VarType, ElleValue>> pendingNodes = new HashSet<>();
         reads.values().forEach((readList) -> {
             readList.forEach((read) -> {
                 var ref = new Object() {
-                    Node<VarType, ElleHistoryLoader.ElleValue> prev = null;
+                    Node<VarType, ElleValue> prev = null;
                 };
                 read.getValue().getList().forEach((val) -> {
-                    var key = new Pair<>(read.getKey(), new ElleHistoryLoader.ElleValue(val, null));
+                    var key = new Pair<>(read.getKey(), new ElleValue(val, null));
                     var write = writes.get(key);
                     if (write == null) {
                         return;
@@ -207,7 +208,7 @@ public class C4List<VarType> extends C4<VarType, ElleHistoryLoader.ElleValue> {
         reads.values().forEach((readList) -> {
             readList.forEach((read) -> {
                 read.getValue().getList().forEach((v) -> {
-                    var key = new Pair<>(read.getKey(),  new ElleHistoryLoader.ElleValue(v, null));
+                    var key = new Pair<>(read.getKey(),  new ElleValue(v, null));
                     var node = op2node.get(read);
 
                     // read(x, 0)

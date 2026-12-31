@@ -2,7 +2,6 @@ package checker.PolySI.verifier;
 
 import checker.PolySI.graph.KnownGraph;
 import history.History;
-import util.AnomalyInterpreter;
 
 import java.util.Collection;
 

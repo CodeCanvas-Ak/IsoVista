@@ -207,6 +207,9 @@ def parse_unittest_summary(text):
     return (int(ran[-1]) if ran else 0, int(skipped[-1]) if skipped else 0)
 
 
+ARCHITECTURE_TEST_STEM = "LayeredDependencyArchitectureTest"
+
+
 def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
     """Pure mapping from changed files to L1 checks.
 
@@ -220,6 +223,7 @@ def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
     java_classes = set()
     java_native = set()
     java_full_nonnative = False
+    touches_java_contract = False
     java_jdbc_drivers = False
     java_scan_conflict_h2 = False
     java_unmapped = []
@@ -237,8 +241,10 @@ def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
             continue
         if p == "pom.xml" or p.startswith("src/main/resources/"):
             java_full_nonnative = True
+            touches_java_contract = True
             continue
         if p.startswith("src/main/java/") and p.endswith(".java"):
+            touches_java_contract = True
             stem = Path(p).stem
             matched = {t for t in java_tests if stem.lower() in t.lower()} if java_tests else set()
             nonnative_hits = {t for t in matched if t not in native_tests}
@@ -249,6 +255,7 @@ def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
                 java_full_nonnative = True
             continue
         if p.startswith("src/test/java/") and p.endswith(".java"):
+            touches_java_contract = True
             stem = Path(p).stem
             if stem in native_tests:
                 java_native.add(stem)
@@ -287,6 +294,12 @@ def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
                     "frontend/vite.config.js", "frontend/playwright.dev.config.js", "frontend/playwright.config.js")):
                 fe_browser = True
             continue
+
+    # Directed architecture contract (non-slow, non-native) explicitly joins targeted Java L1 runs.
+    # Full non-native L1 runs already execute it via default `mvn test` (excludedGroups=native,slow).
+    if (ARCHITECTURE_TEST_STEM in java_tests and touches_java_contract
+            and not java_full_nonnative and java_classes):
+        java_classes.add(ARCHITECTURE_TEST_STEM)
 
     return {
         "java_classes": sorted(java_classes),

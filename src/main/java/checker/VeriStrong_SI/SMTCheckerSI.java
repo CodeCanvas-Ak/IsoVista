@@ -2,7 +2,7 @@ package checker.VeriStrong_SI;
 
 import checker.NativeSMTChecker;
 import history.History;
-import util.AnomalyInterpreter;
+import checker.PolySI.verifier.AnomalyInterpreter;
 
 import java.util.Properties;
 

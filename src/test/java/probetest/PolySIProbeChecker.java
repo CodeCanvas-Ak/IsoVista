@@ -92,8 +92,8 @@ public class PolySIProbeChecker extends PolySI<Long, Long> {
     }
 
     private static String valueDesc(Object v) {
-        if (v instanceof history.loader.ElleHistoryLoader.ElleValue) {
-            var ev = (history.loader.ElleHistoryLoader.ElleValue) v;
+        if (v instanceof history.ElleValue) {
+            var ev = (history.ElleValue) v;
             return "last=" + ev.getLastElement() + ";list="
                     + (ev.getList() == null ? "NULL" : ev.getList().toString());
         }

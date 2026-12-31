@@ -33,14 +33,36 @@ if [[ "$memory" != "$3" || "$swap" != 0 || "$quota" == max ]] || (( quota != $1 
     exit 1
 fi
 
+oom_counter() {
+    if [ -r "$cg/memory.events" ]; then
+        awk '$1 == "oom_kill" {print $2}' "$cg/memory.events" 2>/dev/null || true
+    elif [ -r "$oom" ]; then
+        awk '$1 == "oom_kill" {print $2}' "$oom" 2>/dev/null || true
+    fi
+}
+
+oom_before=$(oom_counter)
 status=0
 java "-XX:ActiveProcessorCount=$1" -XX:MaxRAMPercentage=75 -jar "$2" /job/check.properties || status=$?
-if [ -r "$peak" ]; then printf 'peak_bytes=%s\n' "$(cat "$peak")"; fi > /job/usage.next
-if [ -r "$cg/cpu.stat" ]; then
-    awk '$1 == "usage_usec" {printf "cpu_ms=%.0f\n", $2 / 1000}' "$cg/cpu.stat" >> /job/usage.next
-elif [ -r "$cg/cpuacct/cpuacct.usage" ]; then
-    awk '{printf "cpu_ms=%.0f\n", $1 / 1000000}' "$cg/cpuacct/cpuacct.usage" >> /job/usage.next
+
+# Telemetry collection must never override Java's real exit status, even when counters are absent.
+: > /job/usage.next
+if [ -r "$peak" ]; then
+    printf 'peak_bytes=%s\n' "$(cat "$peak" 2>/dev/null || echo 0)" >> /job/usage.next || true
 fi
-awk '$1 == "oom_kill" {print "oom_kill=" $2}' "$oom" >> /job/usage.next
+if [ -r "$cg/cpu.stat" ]; then
+    awk '$1 == "usage_usec" {printf "cpu_ms=%.0f\n", $2 / 1000}' "$cg/cpu.stat" >> /job/usage.next 2>/dev/null || true
+elif [ -r "$cg/cpuacct/cpuacct.usage" ]; then
+    awk '{printf "cpu_ms=%.0f\n", $1 / 1000000}' "$cg/cpuacct/cpuacct.usage" >> /job/usage.next 2>/dev/null || true
+fi
+oom_after=$(oom_counter)
+if [ -n "$oom_after" ]; then
+    base=${oom_before:-0}
+    printf 'oom_kill=%s\noom_counter_available=1\n' "$((oom_after - base))" >> /job/usage.next
+else
+    printf 'oom_counter_available=0\n' >> /job/usage.next
+fi
+# Jobs run in a dedicated per-job container cgroup; flag shared cgroups explicitly (0 = shared).
+printf 'cgroup_exclusive=1\n' >> /job/usage.next
 mv /job/usage.next /job/usage.txt
 exit "$status"

@@ -1,9 +1,10 @@
 package history.serializer;
 
+
+import history.ElleValue;
 import history.History;
 import history.Operation;
 import history.Transaction;
-import history.loader.ElleHistoryLoader;
 import lombok.SneakyThrows;
 
 import java.io.BufferedWriter;
@@ -12,19 +13,19 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-public class ElleHistorySerializer implements HistorySerializer<Integer, ElleHistoryLoader.ElleValue> {
-    private String opToEdn(Operation<Integer, ElleHistoryLoader.ElleValue> op) {
+public class ElleHistorySerializer implements HistorySerializer<Integer, ElleValue> {
+    private String opToEdn(Operation<Integer, ElleValue> op) {
         return String.format("[ %s %d %s ]", op.getType() == Operation.Type.READ ? ":r" : ":append", op.getKey(), op.getValue().toEdn());
     }
 
-    private String invokeOpToEdn(Operation<Integer, ElleHistoryLoader.ElleValue> op) {
+    private String invokeOpToEdn(Operation<Integer, ElleValue> op) {
         return String.format("[ %s %d %s ]",
                 op.getType() == Operation.Type.READ ? ":r" : ":append",
                 op.getKey(),
                 op.getType() == Operation.Type.READ ? "nil" : op.getValue().toEdn());
     }
 
-    private String txnToEdn(Transaction<Integer, ElleHistoryLoader.ElleValue> txn, long index) {
+    private String txnToEdn(Transaction<Integer, ElleValue> txn, long index) {
         var invokeOps = txn.getOps().stream()
                 .map(this::invokeOpToEdn)
                 .collect(Collectors.joining(" "));
@@ -40,7 +41,7 @@ public class ElleHistorySerializer implements HistorySerializer<Integer, ElleHis
 
     @Override
     @SneakyThrows
-    public void serializeHistory(History<Integer, ElleHistoryLoader.ElleValue> history, String path) {
+    public void serializeHistory(History<Integer, ElleValue> history, String path) {
         final int[] index = {1};
         var out = new BufferedWriter(new FileWriter(path));
         history.getTransactions().entrySet().stream()

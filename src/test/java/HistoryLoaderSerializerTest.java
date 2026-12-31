@@ -1,6 +1,6 @@
 import history.History;
 import history.Operation;
-import history.loader.ElleHistoryLoader.ElleValue;
+import history.ElleValue;
 import history.Transaction;
 import history.loader.TextHistoryLoader;
 import history.serializer.TextHistorySerializer;
@@ -232,9 +232,9 @@ public class HistoryLoaderSerializerTest {
         assertEquals(1, history.getAbortedWrites().size());
 
         var ops0 = history.getTransactions().get(0L).getOps();
-        assertEquals(new history.loader.ElleHistoryLoader.ElleValue(8, java.util.List.of(5, 8)), ops0.get(0).getValue());
-        assertEquals(new history.loader.ElleHistoryLoader.ElleValue(42, null), ops0.get(1).getValue());
-        assertEquals(new history.loader.ElleHistoryLoader.ElleValue(null, java.util.List.of()), ops0.get(2).getValue());
+        assertEquals(new history.ElleValue(8, java.util.List.of(5, 8)), ops0.get(0).getValue());
+        assertEquals(new history.ElleValue(42, null), ops0.get(1).getValue());
+        assertEquals(new history.ElleValue(null, java.util.List.of()), ops0.get(2).getValue());
     }
 
     @Test
@@ -265,34 +265,34 @@ public class HistoryLoaderSerializerTest {
 
     @Test
     void elleMemoryTransportRoundTripsEveryFieldWithoutLoss(@TempDir Path tempDir) throws Exception {
-        var originalHistory = new history.History<Integer, history.loader.ElleHistoryLoader.ElleValue>();
-        var s42 = new history.Session<Integer, history.loader.ElleHistoryLoader.ElleValue>(42L);
+        var originalHistory = new history.History<Integer, history.ElleValue>();
+        var s42 = new history.Session<Integer, history.ElleValue>(42L);
         originalHistory.getSessions().put(42L, s42);
-        var s7 = new history.Session<Integer, history.loader.ElleHistoryLoader.ElleValue>(7L);
+        var s7 = new history.Session<Integer, history.ElleValue>(7L);
         originalHistory.getSessions().put(7L, s7);
 
-        var t55 = new history.Transaction<Integer, history.loader.ElleHistoryLoader.ElleValue>(55L, s42);
+        var t55 = new history.Transaction<Integer, history.ElleValue>(55L, s42);
         t55.setSuccess(false);
         t55.getOps().add(new history.Operation<>(history.Operation.Type.WRITE, 10,
-                new history.loader.ElleHistoryLoader.ElleValue(1, null), t55, 99));
+                new history.ElleValue(1, null), t55, 99));
         t55.getOps().add(new history.Operation<>(history.Operation.Type.READ, 10,
-                new history.loader.ElleHistoryLoader.ElleValue(2, java.util.List.of(1, 2)), t55, 7));
+                new history.ElleValue(2, java.util.List.of(1, 2)), t55, 7));
         t55.getOps().add(new history.Operation<>(history.Operation.Type.READ, 11,
-                new history.loader.ElleHistoryLoader.ElleValue(null, new java.util.ArrayList<>()), t55, 3));
+                new history.ElleValue(null, new java.util.ArrayList<>()), t55, 3));
         s42.getTransactions().add(t55);
 
-        var t100 = new history.Transaction<Integer, history.loader.ElleHistoryLoader.ElleValue>(100L, s7);
+        var t100 = new history.Transaction<Integer, history.ElleValue>(100L, s7);
         t100.setSuccess(true);
         t100.getOps().add(new history.Operation<>(history.Operation.Type.READ, 10,
-                new history.loader.ElleHistoryLoader.ElleValue(2, java.util.List.of(9, 2)), t100, 0));
+                new history.ElleValue(2, java.util.List.of(9, 2)), t100, 0));
         t100.getOps().add(new history.Operation<>(history.Operation.Type.WRITE, 12,
-                new history.loader.ElleHistoryLoader.ElleValue(null, null), t100, 1));
+                new history.ElleValue(null, null), t100, 1));
         s7.getTransactions().add(t100);
 
         originalHistory.getTransactions().put(100L, t100);
         originalHistory.getTransactions().put(55L, t55);
-        originalHistory.addAbortedWrite(10, new history.loader.ElleHistoryLoader.ElleValue(3, null));
-        originalHistory.addAbortedWrite(20, new history.loader.ElleHistoryLoader.ElleValue(2, java.util.List.of(1, 2)));
+        originalHistory.addAbortedWrite(10, new history.ElleValue(3, null));
+        originalHistory.addAbortedWrite(20, new history.ElleValue(2, java.util.List.of(1, 2)));
         originalHistory.getKeySet().add(10);
         originalHistory.getKeySet().add(20);
         originalHistory.getKeySet().add(777);

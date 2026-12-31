@@ -36,7 +36,14 @@ class CheckerArchitectureContractTest {
             "src/main/java/workload/PredicateType.java",
             "src/main/java/checker/CheckerCatalog.java",
             "src/main/java/checker/CheckerModule.java",
-            "src/main/java/checker/HistoryAdapter.java"
+            "src/main/java/checker/HistoryAdapter.java",
+            "src/main/java/run/RunConfig.java",
+            "src/main/java/run/RunArtifacts.java",
+            "src/main/java/run/RunPreparer.java",
+            "src/main/java/run/RunCollector.java",
+            "src/main/java/run/CheckOrchestrator.java",
+            "src/main/java/run/RunArchiver.java",
+            "src/main/java/run/RunOrchestrator.java"
     );
 
     private static final List<String> CONCRETE_NAMES = List.of(

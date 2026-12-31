@@ -1,11 +1,11 @@
 package checker.PolySI.graph;
 
 
+import history.ElleValue;
 import com.google.common.graph.MutableValueGraph;
 import com.google.common.graph.ValueGraphBuilder;
 import history.History;
 import history.Transaction;
-import history.loader.ElleHistoryLoader;
 import lombok.Getter;
 import org.apache.commons.lang3.tuple.Pair;
 
@@ -75,11 +75,11 @@ public class KnownGraph<KeyType, ValueType> {
         // add WW edges
         if (isElleHistory) {
             events.stream().filter(e -> e.getType() == READ).forEach(ev -> {
-                var elleValue = (ElleHistoryLoader.ElleValue) ev.getValue();
+                var elleValue = (ElleValue) ev.getValue();
                 Integer preVal = null;
                 for(int i = 0; i < elleValue.getList().size(); i++) {
-                    var prevWrite = writes.get(Pair.of(ev.getKey(), new ElleHistoryLoader.ElleValue(preVal, null)));
-                    var nextWrite = writes.get(Pair.of(ev.getKey(), new ElleHistoryLoader.ElleValue(elleValue.getList().get(i), null)));
+                    var prevWrite = writes.get(Pair.of(ev.getKey(), new ElleValue(preVal, null)));
+                    var nextWrite = writes.get(Pair.of(ev.getKey(), new ElleValue(elleValue.getList().get(i), null)));
                     if (prevWrite != null && nextWrite != null && prevWrite != nextWrite) {
                         putEdge(prevWrite, nextWrite, new Edge<KeyType>(EdgeType.WW, ev.getKey()));
                     }
@@ -91,8 +91,8 @@ public class KnownGraph<KeyType, ValueType> {
 
     @SuppressWarnings("unchecked")
     private static <V> V scalarWriteValue(V value) {
-        if (value instanceof ElleHistoryLoader.ElleValue) {
-            return (V) new ElleHistoryLoader.ElleValue(((ElleHistoryLoader.ElleValue) value).getLastElement(), null);
+        if (value instanceof ElleValue) {
+            return (V) new ElleValue(((ElleValue) value).getLastElement(), null);
         }
         return value;
     }

@@ -1,4 +1,4 @@
-package util;
+package run;
 
 import checker.result.CheckerResult;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;

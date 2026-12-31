@@ -1,5 +1,7 @@
 package checker.PolySI.verifier;
 
+
+import history.ElleValue;
 import checker.PolySI.graph.Edge;
 import checker.PolySI.graph.EdgeType;
 import checker.PolySI.graph.KnownGraph;
@@ -13,7 +15,6 @@ import history.History;
 import history.Operation;
 import history.Session;
 import history.Transaction;
-import history.loader.ElleHistoryLoader;
 import lombok.extern.slf4j.Slf4j;
 import monosat.Lit;
 import monosat.Logic;
@@ -88,8 +89,8 @@ public class Utils {
 
     @SuppressWarnings("unchecked")
     private static <V> V scalarWriteValue(V value) {
-        if (value instanceof ElleHistoryLoader.ElleValue) {
-            return (V) new ElleHistoryLoader.ElleValue(((ElleHistoryLoader.ElleValue) value).getLastElement(), null);
+        if (value instanceof ElleValue) {
+            return (V) new ElleValue(((ElleValue) value).getLastElement(), null);
         }
         return value;
     }

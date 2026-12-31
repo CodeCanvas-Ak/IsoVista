@@ -1,4 +1,4 @@
-package util;
+package run;
 
 import config.Config;
 import org.junit.jupiter.api.Test;

@@ -44,14 +44,14 @@ class CheckerIntegrityTest {
     @Test void elleKeepsTheRejectingGraphEvenWithoutSkipFlag() throws Exception {
         var options = config("REPEATABLE_READ");
         options.setProperty(Config.HISTORY_TYPE, "elle");
-        var checker = new C4<Integer, history.loader.ElleHistoryLoader.ElleValue>(options);
-        var input = new History<Integer, history.loader.ElleHistoryLoader.ElleValue>();
+        var checker = new C4<Integer, history.ElleValue>(options);
+        var input = new History<Integer, history.ElleValue>();
         var txn = input.addTransaction(input.addSession(1), 1);
         txn.setSuccess(true);
         input.addOperation(txn, history.Operation.Type.READ, 1,
-                new history.loader.ElleHistoryLoader.ElleValue(null, java.util.List.of()));
+                new history.ElleValue(null, java.util.List.of()));
         input.addOperation(txn, history.Operation.Type.READ, 1,
-                new history.loader.ElleHistoryLoader.ElleValue(7, java.util.List.of(7)));
+                new history.ElleValue(7, java.util.List.of(7)));
         assertFalse(checker.verify(input));
         var dot = dir.resolve("elle.dot");
         checker.outputDotFile(dot.toString());

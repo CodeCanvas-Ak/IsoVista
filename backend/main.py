@@ -234,7 +234,89 @@ def apply_run_paths(config, result_path_root, work_dir, run_uid, history_input=N
     return "\n".join(lines) + "\n"
 
 
-def record_failed_run(run, error, status="Failed"):
+def _web_raw_json(path):
+    try:
+        if Path(path).is_file():
+            loaded = json.loads(Path(path).read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                return loaded
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not read JSON %s: %s", path, exc)
+    return None
+
+
+def web_checker_results(run):
+    """Collect this run's checker_results from metadata.json or run.json without losing valid verdicts."""
+    run_dir = Path(run.result_dir)
+    for source in (_web_raw_json(run_dir / "metadata.json"), _web_raw_json(run_dir / "run.json")):
+        if not source:
+            continue
+        declared_run_id = source.get("run_id")
+        if declared_run_id is not None and declared_run_id != run.run_uid:
+            # Never attribute another run's checker results to this failed run.
+            continue
+        checks = source.get("checker_results")
+        if isinstance(checks, list) and checks and all(isinstance(c, dict) for c in checks):
+            return checks
+    return []
+
+
+def _web_oom_evidence(run, checker_results):
+    """Only run-attributable OOM evidence: checker OOM report, private workDir OOM hs_err, private output.log OOM.
+
+    Never reads shared cgroup counters; never classifies bare exit 137 or SIGSEGV as OOM.
+    """
+    for check in checker_results:
+        if check.get("status") == "oom":
+            return "checker reported out of memory"
+    work_dir = Path(run.work_dir)
+    if work_dir.is_dir():
+        try:
+            for hs_err in sorted(work_dir.glob("hs_err_pid*.log")):
+                if not hs_err.is_file():
+                    continue
+                with hs_err.open("rb") as stream:
+                    head = stream.read(8192).decode("utf-8", errors="replace").lower()
+                if "outofmemoryerror" in head or "insufficient memory" in head:
+                    return "run workspace JVM fatal error log recorded OutOfMemoryError"
+        except OSError as exc:
+            logger.warning("Could not inspect private hs_err logs for %s: %s", run.run_uid, exc)
+        log_file = work_dir / current_path / "output.log"
+        if log_file.is_file():
+            try:
+                with log_file.open("rb") as stream:
+                    stream.seek(0, 2)
+                    size = stream.tell()
+                    stream.seek(max(0, size - 65536))
+                    tail = stream.read().decode("utf-8", errors="replace")
+                if "java.lang.OutOfMemoryError" in tail:
+                    return "Java process output.log recorded OutOfMemoryError"
+            except OSError as exc:
+                logger.warning("Could not inspect output.log tail for %s: %s", run.run_uid, exc)
+    return None
+
+
+def classify_web_failure(run, error, checker_results=None):
+    """Unified Web failure_kind with priority oom > timeout > error.
+
+    Returns (failure_kind, evidence_label); for user-requested Stopped runs returns (None, None).
+    Bare exit 137 / -9 without OOM or timeout evidence maps to ('error', None).
+    """
+    if getattr(run, "stop_requested", False):
+        return None, None
+    if checker_results is None:
+        checker_results = web_checker_results(run)
+    oom_evidence = _web_oom_evidence(run, checker_results)
+    if oom_evidence:
+        return "oom", oom_evidence
+    # Priority 2: explicit timeout evidence (checker-reported timeout or Web wall deadline flag).
+    if getattr(run, "web_timed_out", False) or any(c.get("status") == "timeout" for c in checker_results):
+        return "timeout", "verification deadline exceeded"
+    # Priority 3: error (bare 137, exit 9, missing/invalid archive, launch/pipe errors).
+    return "error", None
+
+
+def record_failed_run(run, error, status="Failed", failure_kind=None, failure_evidence=None):
     run_dir = Path(run.result_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     metadata_path = run_dir / "metadata.json"
@@ -249,7 +331,20 @@ def record_failed_run(run, error, status="Failed"):
             "history_count": 0,
             "bug_count": 0,
         }
+    checker_results = web_checker_results(run)
+    if failure_kind is None and status == "Failed":
+        failure_kind, failure_evidence = classify_web_failure(run, error, checker_results)
+    if "checker_results" not in metadata or not metadata.get("checker_results"):
+        if checker_results:
+            metadata["checker_results"] = checker_results
     metadata.update(status=status, error=str(error), run_id=run.run_uid)
+    if failure_kind in ("oom", "timeout", "error"):
+        metadata["failure_kind"] = failure_kind
+        if failure_evidence:
+            metadata["failure_evidence"] = failure_evidence
+    else:
+        metadata.pop("failure_kind", None)
+        metadata.pop("failure_evidence", None)
     if run.history_input is not None and run.history_input.is_file():
         source_hash = file_sha256(run.history_input)
         archived = run_dir / f"history_source{run.history_input.suffix}"
@@ -271,6 +366,13 @@ def record_failed_run(run, error, status="Failed"):
     if manifest is None:
         manifest = {"schema_version": 1, "run_id": run.run_uid}
     manifest.update(status=status.lower(), error=str(error))
+    if isinstance(manifest.get("checker_results"), list) and manifest["checker_results"]:
+        if "checker_results" not in metadata or not metadata["checker_results"]:
+            metadata["checker_results"] = manifest["checker_results"]
+    if failure_kind in ("oom", "timeout", "error"):
+        manifest["failure_kind"] = failure_kind
+    else:
+        manifest.pop("failure_kind", None)
     try:
         write_json(manifest_path, manifest)
     except OSError as manifest_error:

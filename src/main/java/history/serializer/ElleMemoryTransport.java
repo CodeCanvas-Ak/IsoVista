@@ -1,5 +1,7 @@
 package history.serializer;
 
+
+import history.ElleValue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -8,7 +10,6 @@ import history.History;
 import history.Operation;
 import history.Session;
 import history.Transaction;
-import history.loader.ElleHistoryLoader;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -90,7 +91,7 @@ public final class ElleMemoryTransport {
         JSON.writerWithDefaultPrettyPrinter().writeValue(target.toFile(), root);
     }
 
-    public static History<Integer, ElleHistoryLoader.ElleValue> read(Path source) throws IOException {
+    public static History<Integer, ElleValue> read(Path source) throws IOException {
         JsonNode root;
         try {
             root = JSON.readTree(source.toFile());
@@ -107,10 +108,10 @@ public final class ElleMemoryTransport {
         }
     }
 
-    private static History<Integer, ElleHistoryLoader.ElleValue> decode(JsonNode root) {
-        var copy = new History<Integer, ElleHistoryLoader.ElleValue>();
+    private static History<Integer, ElleValue> decode(JsonNode root) {
+        var copy = new History<Integer, ElleValue>();
         JsonNode sessionsNode = requiredArray(root, "sessions");
-        Map<Long, Transaction<Integer, ElleHistoryLoader.ElleValue>> byTxnMapKey = new HashMap<>();
+        Map<Long, Transaction<Integer, ElleValue>> byTxnMapKey = new HashMap<>();
         Set<Long> seenTxnMapKeys = new HashSet<>();
         Set<Long> seenSessionMapKeys = new HashSet<>();
 
@@ -120,7 +121,7 @@ public final class ElleMemoryTransport {
             if (!seenSessionMapKeys.add(sessionMapKey)) {
                 throw new IllegalArgumentException("Duplicate session map key " + sessionMapKey);
             }
-            var session = new Session<Integer, ElleHistoryLoader.ElleValue>(sessionId);
+            var session = new Session<Integer, ElleValue>(sessionId);
             copy.getSessions().put(sessionMapKey, session);
             for (JsonNode tNode : requiredArray(sNode, "transactions")) {
                 long txnMapKey = requiredLong(tNode, "mapKey");
@@ -128,7 +129,7 @@ public final class ElleMemoryTransport {
                 if (!seenTxnMapKeys.add(txnMapKey)) {
                     throw new IllegalArgumentException("Duplicate transaction map key " + txnMapKey);
                 }
-                var txn = new Transaction<Integer, ElleHistoryLoader.ElleValue>(txnId, session);
+                var txn = new Transaction<Integer, ElleValue>(txnId, session);
                 txn.setSuccess(requiredBoolean(tNode, "success"));
                 for (JsonNode oNode : requiredArray(tNode, "ops")) {
                     Integer opId = requiredIntBoxed(oNode, "id");
@@ -139,7 +140,7 @@ public final class ElleMemoryTransport {
                         throw new IllegalArgumentException("Unknown operation type in transport", e);
                     }
                     Integer key = requiredIntBoxed(oNode, "key");
-                    ElleHistoryLoader.ElleValue value = readValue(oNode);
+                    ElleValue value = readValue(oNode);
                     txn.getOps().add(new Operation<>(type, key, value, txn, opId));
                 }
                 session.getTransactions().add(txn);
@@ -153,7 +154,7 @@ public final class ElleMemoryTransport {
                 throw new IllegalArgumentException("transactionOrder entries must be integers");
             }
             long mapKey = keyNode.asLong();
-            Transaction<Integer, ElleHistoryLoader.ElleValue> txn = byTxnMapKey.get(mapKey);
+            Transaction<Integer, ElleValue> txn = byTxnMapKey.get(mapKey);
             if (txn == null || !placed.add(mapKey)) {
                 throw new IllegalArgumentException("transactionOrder has unknown or duplicate key " + mapKey);
             }
@@ -175,7 +176,7 @@ public final class ElleMemoryTransport {
         return copy;
     }
 
-    private static void putValue(ObjectNode node, ElleHistoryLoader.ElleValue value) {
+    private static void putValue(ObjectNode node, ElleValue value) {
         if (value.getLastElement() == null) {
             node.putNull("last");
         } else {
@@ -195,7 +196,7 @@ public final class ElleMemoryTransport {
         }
     }
 
-    private static ElleHistoryLoader.ElleValue readValue(JsonNode node) {
+    private static ElleValue readValue(JsonNode node) {
         JsonNode lastNode = node.get("last");
         Integer last = lastNode == null || lastNode.isNull() ? null : requiredIntValue(lastNode, "last");
         JsonNode listNode = node.get("list");
@@ -209,7 +210,7 @@ public final class ElleMemoryTransport {
                 list.add(item == null || item.isNull() ? null : requiredIntValue(item, "list item"));
             }
         }
-        return new ElleHistoryLoader.ElleValue(last, list);
+        return new ElleValue(last, list);
     }
 
     private static long findTransactionMapKey(History<?, ?> history, Transaction<?, ?> txn) {
@@ -230,9 +231,9 @@ public final class ElleMemoryTransport {
                 + (value == null ? "null" : value.getClass().getName()));
     }
 
-    private static ElleHistoryLoader.ElleValue requireElleValue(Object value) {
-        if (value instanceof ElleHistoryLoader.ElleValue) {
-            return (ElleHistoryLoader.ElleValue) value;
+    private static ElleValue requireElleValue(Object value) {
+        if (value instanceof ElleValue) {
+            return (ElleValue) value;
         }
         throw new IllegalArgumentException("Elle op/aborted value must be ElleValue, got "
                 + (value == null ? "null" : value.getClass().getName()));

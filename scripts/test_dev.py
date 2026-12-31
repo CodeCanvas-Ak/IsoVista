@@ -155,6 +155,39 @@ class PlanningAndParsingTests(unittest.TestCase):
         self.assertEqual(["TransactionPlanTest"], main_src["java_classes"])
         self.assertEqual([], main_src["java_unmapped"])
 
+    def test_plan_l1_explicitly_includes_layered_architecture_test_for_java_changes(self):
+        arch = dev.ARCHITECTURE_TEST_STEM
+        present = {"TransactionPlanTest", arch, "MainTest"}
+        native = set()
+
+        targeted = dev.plan_l1(["src/main/java/util/TransactionPlan.java"], present, native)
+        self.assertEqual(["LayeredDependencyArchitectureTest", "TransactionPlanTest"], targeted["java_classes"])
+        self.assertFalse(targeted["java_full_nonnative"])
+
+        test_only = dev.plan_l1(["src/test/java/util/TransactionPlanTest.java"], present, native)
+        self.assertIn(arch, test_only["java_classes"])
+
+        # Full non-native fallback runs default mvn test, which includes the non-tagged architecture test.
+        full = dev.plan_l1(["src/main/java/Main.java"], present, native)
+        self.assertTrue(full["java_full_nonnative"])
+
+        # Non-Java-only changes do not trigger architecture Java tests.
+        for paths in (["backend/main.py"], [".local/tmp.log"],
+                      ["scripts/standalone/CheckJdbcDrivers.java"]):
+            non_java = dev.plan_l1(paths, present, native)
+            self.assertEqual([], non_java["java_classes"], f"unexpected Java classes for {paths}")
+
+        # Absent architecture test stem (older checkout) never invents a nonexistent test class.
+        missing = dev.plan_l1(["src/main/java/util/TransactionPlan.java"], {"TransactionPlanTest"}, native)
+        self.assertEqual(["TransactionPlanTest"], missing["java_classes"])
+
+    def test_layered_architecture_test_source_has_no_slow_or_native_tags(self):
+        src = Path(dev.ROOT) / "src/test/java/checker/LayeredDependencyArchitectureTest.java"
+        self.assertTrue(src.is_file(), f"Missing architecture test source: {src}")
+        text = src.read_text(encoding="utf-8")
+        self.assertNotIn("@Tag(", text, "Architecture test must be non-slow and non-native (both L1 and L2)")
+        self.assertIn("class LayeredDependencyArchitectureTest", text)
+
     def test_surefire_xml_and_thin_classpath(self):
         xml = ('<testsuite tests="12" failures="0" errors="0" skipped="1">'
                '<properties><property name="java.class.path" value="/a:/b/target/classes"/></properties>'

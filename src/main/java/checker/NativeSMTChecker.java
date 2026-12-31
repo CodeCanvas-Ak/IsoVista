@@ -1,11 +1,12 @@
 package checker;
+
+import history.ElleValue;
 import checker.PolySI.verifier.Utils;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
 import history.History;
 import history.Transaction;
-import history.loader.ElleHistoryLoader;
 import history.serializer.ElleTextHistorySerializer;
 import history.serializer.TextHistorySerializer;
 import lombok.SneakyThrows;
@@ -66,7 +67,7 @@ public abstract class NativeSMTChecker<VarType, ValType> implements Checker<VarT
         try {
             if (elle) {
                 new ElleTextHistorySerializer().serializeHistory(
-                        (History<Integer, ElleHistoryLoader.ElleValue>) this.history, input.toString());
+                        (History<Integer, ElleValue>) this.history, input.toString());
             } else {
                 new TextHistorySerializer().serializeForNative((History<Long, Long>) history, input.toString());
             }

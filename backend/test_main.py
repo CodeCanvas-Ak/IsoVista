@@ -1116,6 +1116,140 @@ child.wait()
                              record.bugs)
 
 
+    def _run_with_fake_java(self, root, exit_code, side_effect=None, config="db.type=MYSQL\n"):
+        result_path = root / "result"
+        process = mock.Mock()
+        def fake_wait(*args, **kwargs):
+            if side_effect is not None:
+                side_effect(Path(process._work_dir))
+            return exit_code
+        with mock.patch.object(self.main, "result_path", str(result_path)), \
+                mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                mock.patch.object(self.main, "run_store", self.main.RunStore(str(result_path))), \
+                mock.patch.object(self.main.subprocess, "Popen", return_value=process):
+            run = self.main.new_run(config)
+            process._work_dir = run.work_dir
+            process.wait.side_effect = fake_wait
+            self.main.execute_run(run)
+        metadata_path = Path(run.result_dir) / "metadata.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        manifest = json.loads(Path(run.result_dir, "run.json").read_text(encoding="utf-8"))
+        return run, metadata, manifest, result_path
+
+    def test_web_bare_137_and_segv_137_are_error_not_oom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, metadata, manifest, _ = self._run_with_fake_java(Path(tmp), 137)
+            self.assertEqual("Failed", metadata["status"])
+            self.assertEqual("error", metadata["failure_kind"])
+            self.assertEqual("error", manifest["failure_kind"])
+            self.assertIn("code 137", metadata["error"])
+            self.assertFalse(Path(run.work_dir).exists(), "private workspace cleaned after failure")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def segv(work_dir):
+                (work_dir / "hs_err_pid1.log").write_text("# SIGSEGV (0xb) in native solver\n", encoding="utf-8")
+            _, metadata, _, _ = self._run_with_fake_java(Path(tmp), 137, side_effect=segv)
+            self.assertEqual("error", metadata["failure_kind"], "SIGSEGV hs_err must not be treated as OOM")
+
+    def test_web_oom_evidence_overrides_exit_code_and_timeout(self):
+        # Private workspace hs_err with OOM header + exit 137 -> oom.
+        with tempfile.TemporaryDirectory() as tmp:
+            def oom_hs(work_dir):
+                (work_dir / "hs_err_pid9.log").write_text(
+                    "# A fatal error has been detected\njava.lang.OutOfMemoryError: Java heap space\n",
+                    encoding="utf-8")
+            _, metadata, manifest, _ = self._run_with_fake_java(Path(tmp), 137, side_effect=oom_hs)
+            self.assertEqual("oom", metadata["failure_kind"])
+            self.assertEqual("oom", manifest["failure_kind"])
+            self.assertIn("OutOfMemoryError", metadata["failure_evidence"])
+
+        # Private output.log OOM stack trace + exit 1 -> oom.
+        with tempfile.TemporaryDirectory() as tmp:
+            def oom_log(work_dir):
+                log_dir = work_dir / self.main.current_path
+                log_dir.mkdir(parents=True, exist_ok=True)
+                (log_dir / "output.log").write_text(
+                    "INFO solver start\njava.lang.OutOfMemoryError: Java heap space\n", encoding="utf-8")
+            _, metadata, _, _ = self._run_with_fake_java(Path(tmp), 1, side_effect=oom_log)
+            self.assertEqual("oom", metadata["failure_kind"])
+
+        # OOM and timeout checker results together -> priority oom, and checker_results preserved.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result_path = root / "result"
+            result_path.mkdir(parents=True)
+            holder = {}
+            process = mock.Mock()
+            def write_and_exit():
+                run = holder["run"]
+                run_dir = Path(run.result_dir)
+                run_dir.mkdir(parents=True, exist_ok=True)
+                checks = [{"checker": "PolySI", "status": "timeout", "duration_ms": 5000},
+                          {"checker": "PolySER", "status": "oom", "duration_ms": 1200}]
+                (run_dir / "run.json").write_text(json.dumps(
+                    {"run_id": run.run_uid, "checker_results": checks}), encoding="utf-8")
+                return 137
+            process.wait.side_effect = write_and_exit
+            with mock.patch.object(self.main, "result_path", str(result_path)), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(result_path))), \
+                    mock.patch.object(self.main, "run_store", self.main.RunStore(str(result_path))), \
+                    mock.patch.object(self.main.subprocess, "Popen", return_value=process):
+                run = self.main.new_run("db.type=MYSQL\n")
+                holder["run"] = run
+                self.main.execute_run(run)
+            metadata = json.loads((Path(run.result_dir) / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual("oom", metadata["failure_kind"])
+            self.assertEqual(2, len(metadata["checker_results"]))
+            self.assertEqual("oom", metadata["checker_results"][1]["status"])
+
+    def test_web_timeout_evidence_and_preserving_accept_when_run_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            holder = {}
+            process = mock.Mock()
+            def write_checks_and_exit():
+                run = holder["run"]
+                run_dir = Path(run.result_dir)
+                run_dir.mkdir(parents=True, exist_ok=True)
+                checks = [{"checker": "PolySI", "status": "accept", "duration_ms": 30},
+                          {"checker": "PolySER", "status": "timeout", "duration_ms": 10000}]
+                (run_dir / "run.json").write_text(json.dumps(
+                    {"run_id": run.run_uid, "checker_results": checks}), encoding="utf-8")
+                return 9
+            process.wait.side_effect = write_checks_and_exit
+            with mock.patch.object(self.main, "result_path", str(root / "result")), \
+                    mock.patch.object(self.main, "workspace_path", str(root / "workspaces")), \
+                    mock.patch.object(self.main, "bug_store", self.main.BugStore(str(root / "result"))), \
+                    mock.patch.object(self.main, "run_store", self.main.RunStore(str(root / "result"))), \
+                    mock.patch.object(self.main.subprocess, "Popen", return_value=process):
+                run = self.main.new_run("db.type=MYSQL\n")
+                holder["run"] = run
+                self.main.execute_run(run)
+            metadata = json.loads((Path(run.result_dir) / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual("Failed", metadata["status"])
+            self.assertEqual("timeout", metadata["failure_kind"])
+            self.assertIn("code 9", metadata["error"])
+            self.assertEqual(2, len(metadata["checker_results"]), "completed accept must be preserved on failure")
+
+        # Direct unit matrix: missing counters/shared cgroup never consulted; user stop is Stopped without failure_kind.
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.main.new_run("db.type=MYSQL\n")
+            run.work_dir = str(Path(tmp) / "private-work")
+            run.result_dir = str(Path(tmp) / "res")
+            Path(run.work_dir).mkdir()
+            run.stop_requested = True
+            kind, _ = self.main.classify_web_failure(run, RuntimeError("Java process exited with code -15"))
+            self.assertIsNone(kind)
+            run.stop_requested = False
+            kind, _ = self.main.classify_web_failure(run, RuntimeError("Java process exited with code 137"), [])
+            self.assertEqual("error", kind)
+            kind, _ = self.main.classify_web_failure(
+                run, RuntimeError("exit"), [{"status": "timeout"}])
+            self.assertEqual("timeout", kind)
+
+
 class DiagnosticsAndErrorCodeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1211,6 +1345,8 @@ class DiagnosticsAndErrorCodeTest(unittest.TestCase):
                 self.assertEqual(200, env_status)
                 with zipfile.ZipFile(io.BytesIO(env_body)) as contents:
                     self.assertIsNone(json.loads(contents.read("diagnostic.json"))["scope_run"])
+
+
 
 
 if __name__ == "__main__":

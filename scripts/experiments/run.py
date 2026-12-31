@@ -253,39 +253,136 @@ def run_job(plan, case, job, archive, folder):
         }
         status, detail = classify(result, timed_out, state, usage)
         result.update(status=status, detail=detail)
-        if status == "completed":
-            attach_checker_result(folder, case, job, result)
+        attach_checker_result(folder, case, job, result)
         return result
     finally:
         remove_container(name)
 
 
 def classify(result, timed_out, state, usage):
-    if state["OOMKilled"] or usage.get("oom_kill", 0):
-        return "oom", "Docker or the memory cgroup recorded an OOM kill"
-    if timed_out or state["ExitCode"] == 124:
+    """Classify container outcome with unified priority: oom > timeout > error/completed.
+
+    - Priority 1 oom: checker-reported OOM, container State.OOMKilled, or exclusive job cgroup
+      oom_kill increment. Shared-cgroup oom_kill increments are clues only (never flip verdict).
+    - Priority 2 timeout: explicit deadline exceeded / exit 124 / checker-reported timeout
+      (when no OOM evidence), even if limits could not be verified.
+    - Priority 3 error: unverified limits without OOM/timeout, abnormal non-137-explained exit
+      (bare 137 is error, never auto-OOM), missing reliable attribution.
+    """
+    state = state or {}
+    usage = usage or {}
+    exit_code = state.get("ExitCode")
+    shared_cgroup = (
+        bool(result.get("cgroup_shared") or usage.get("cgroup_shared"))
+        or result.get("cgroup_exclusive") is False or usage.get("cgroup_exclusive") is False
+        or result.get("cgroup_exclusive") == 0 or usage.get("cgroup_exclusive") == 0
+    )
+    raw_oom_kill = usage.get("oom_kill")
+    oom_counter_available = usage.get("oom_counter_available")
+    oom_counter_missing = oom_counter_available == 0 or (
+        oom_counter_available is None and ("oom_kill" not in usage or raw_oom_kill is None)
+    )
+    if oom_counter_missing:
+        result["oom_counter_missing"] = True
+
+    checker_status = result.get("checker_status")
+    checker_detail = result.get("checker_detail")
+
+    # Priority 1: OOM evidence (overrides simultaneous timeout).
+    if checker_status == "oom":
+        return "oom", checker_detail or "Checker reported out of memory"
+    if state.get("OOMKilled"):
+        return "oom", "Container was OOM-killed by its own cgroup (Docker State.OOMKilled)"
+    if not shared_cgroup and (raw_oom_kill or 0):
+        return "oom", "Job cgroup recorded an OOM kill"
+
+    # Shared cgroup oom_kill increment is diagnostic clue only; never overrides verdict.
+    if shared_cgroup and (raw_oom_kill or 0):
+        result["shared_cgroup_oom_kill_clue"] = raw_oom_kill
+
+    # Priority 2: timeout (explicit deadline / exit 124 / checker timeout without OOM evidence).
+    if timed_out or exit_code == 124:
         return "timeout", "Container exceeded the wall-time limit"
-    if not result["limits_verified"]:
+    if checker_status == "timeout":
+        return "timeout", checker_detail or "Checker exceeded its verification timeout"
+
+    # Priority 3: error vs normal completion.
+    if not result.get("limits_verified", False):
         return "error", "Container limits could not be verified"
-    if state["Running"] or state["ExitCode"] != 0 or result["attach_exit"] != 0:
-        return "error", f"Container did not complete successfully (exit {state['ExitCode']})"
+    if state.get("Running") or (exit_code or 0) != 0 or (result.get("attach_exit") is not None and result["attach_exit"] != 0):
+        return "error", f"Container did not complete successfully (exit {exit_code})"
+    if checker_status == "error":
+        return "error", checker_detail or "Checker reported an error"
     return "completed", None
 
 
-def attach_checker_result(folder, case, job, measurement):
+def read_published_checker(folder, case, job):
+    """Return (check, None) for a fully published, hash- and protocol-verified checker entry.
+
+    metadata.json is published last by Java; requiring status == 'Finished' proves the checker
+    completed archiving before any outer container timeout kill. Never raises parse/verify errors.
+    """
     record_path = folder / "run_check" / "run.json"
+    metadata_path = folder / "run_check" / "metadata.json"
     if not record_path.is_file():
-        measurement.update(status="error", detail="Java did not publish a run manifest")
+        return None, "Java did not publish a run manifest"
+    if not metadata_path.is_file():
+        return None, "Java did not publish finished run metadata"
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict) or metadata.get("status") != "Finished":
+            return None, "Java run metadata is not marked Finished"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            return None, "Java run manifest is not a JSON object"
+        check = verify_checker(record, job)
+        if (record.get("history_source_sha256") != case["sha256"]
+                or not (record_path.with_name("history_source.txt")).is_file()
+                or sha256(record_path.with_name("history_source.txt")) != case["sha256"]):
+            return None, "Java archive does not match the scheduled input or checker"
+        return check, None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return None, f"Java archive verification failed: {error}"
+
+
+def attach_checker_result(folder, case, job, measurement):
+    """Attach verified checker output with priority oom > timeout > error and verdict preservation."""
+    check, reason = read_published_checker(folder, case, job)
+    if check is None:
+        if reason:
+            measurement["archive_diagnostic"] = reason
+        if measurement["status"] == "completed":
+            measurement.update(status="error", detail=reason or "Java did not publish a run manifest")
         return
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    check = verify_checker(record, job)
-    if (record["history_source_sha256"] != case["sha256"]
-            or sha256(record_path.with_name("history_source.txt")) != case["sha256"]):
-        measurement.update(status="error", detail="Java archive does not match the scheduled input or checker")
+
+    checker_status = check["status"]
+    detail = check.get("error") or check.get("skipped_reason")
+    current = measurement["status"]
+    base_update = dict(result_path="run_check/run.json", checker_ms=check["duration_ms"],
+                       stages_ms=check.get("stages_ms") or {}, parsed_sha256=check["history_sha256"])
+
+    if current == "oom" or checker_status == "oom":
+        # Priority 1 OOM evidence wins over both timeout and non-verdict states.
+        new_detail = detail if checker_status == "oom" else measurement.get("detail")
+        measurement.update(status="oom", detail=new_detail, **base_update)
         return
-    measurement["parsed_sha256"] = check["history_sha256"]
-    measurement.update(status=check["status"], detail=check.get("error") or check.get("skipped_reason"),
-                       result_path="run_check/run.json", checker_ms=check["duration_ms"], stages_ms=check["stages_ms"])
+
+    if checker_status in ("accept", "reject"):
+        # Checker completed and atomically published a valid verdict. Preserve it over 'completed'
+        # or over an outer deadline kill race that hit after publication (timeout / exit 137 error).
+        if current in ("completed", "timeout", "error"):
+            if current in ("timeout", "error") and measurement.get("host_deadline_expired"):
+                measurement["deadline_race_verdict_preserved"] = True
+            measurement.update(status=checker_status, detail=detail, **base_update)
+        return
+
+    if current == "timeout":
+        # Outer explicit timeout handling beats non-OOM checker error/skipped outcomes.
+        return
+
+    # Remaining checker outcomes: timeout, error, skipped (all in analyze.STATUSES).
+    if checker_status in ("timeout", "error", "skipped"):
+        measurement.update(status=checker_status, detail=detail, **base_update)
 
 
 def run(config_path, archive, resume):

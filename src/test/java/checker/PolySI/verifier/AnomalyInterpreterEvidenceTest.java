@@ -1,4 +1,4 @@
-package util;
+package checker.PolySI.verifier;
 
 import checker.PolySI.graph.Edge;
 import checker.PolySI.graph.EdgeType;

@@ -106,3 +106,119 @@ class ExperimentTest(unittest.TestCase):
             history.write_bytes(b"altered")
             with self.assertRaisesRegex(ValueError, "History snapshot mismatch"):
                 analyze(root)
+
+    def test_classify_priority_shared_cgroup_missing_counters_and_concurrent_isolation(self):
+        # OOM beats simultaneous timeout (host deadline + OOMKilled, or checker OOM + deadline).
+        self.assertEqual("oom", classify({"limits_verified": True}, True,
+                                         {"OOMKilled": True, "ExitCode": 137}, {})[0])
+        self.assertEqual("oom", classify({"limits_verified": True, "checker_status": "oom"}, True,
+                                         {"OOMKilled": False, "ExitCode": 137}, {})[0])
+        # Bare 137 without OOM evidence and without deadline is error, never OOM.
+        bare = classify({"limits_verified": True}, False, {"OOMKilled": False, "ExitCode": 137}, {})
+        self.assertEqual("error", bare[0])
+        self.assertIn("137", bare[1])
+        # Shared cgroup oom_kill increment is a clue only and must not override to oom.
+        shared = {"limits_verified": True, "cgroup_exclusive": 0}
+        usage_shared = {"oom_kill": 7}
+        self.assertEqual("error", classify(shared, False, {"OOMKilled": False, "ExitCode": 137}, usage_shared)[0])
+        self.assertEqual(7, shared.get("shared_cgroup_oom_kill_clue"))
+        self.assertEqual({"oom_kill": 7}, usage_shared, "classify must not mutate caller usage dict")
+        self.assertEqual("completed", classify({"limits_verified": True, "cgroup_shared": True}, False,
+                                               {"OOMKilled": False, "ExitCode": 0}, {"oom_kill": 3})[0])
+        # Missing or None counters must be handled safely (no crash, no false OOM).
+        for u in ({}, {"oom_kill": None}, {"oom_counter_available": 0}):
+            self.assertEqual("completed", classify({"limits_verified": True}, False,
+                                                   {"OOMKilled": False, "ExitCode": 0}, u)[0])
+            self.assertEqual("error", classify({"limits_verified": True}, False,
+                                               {"OOMKilled": False, "ExitCode": 137}, u)[0])
+        # Checker timeout without OOM is timeout (also ahead of limits_verified).
+        self.assertEqual("timeout", classify({"limits_verified": False, "checker_status": "timeout"}, False,
+                                             {"OOMKilled": False, "ExitCode": 0}, {})[0])
+        # Two independent concurrent job states do not cross-attribute OOM.
+        job_a = {"limits_verified": True, "checker_status": "oom"}
+        job_b = {"limits_verified": True}
+        self.assertEqual("oom", classify(job_a, False, {"OOMKilled": False, "ExitCode": 1}, {})[0])
+        self.assertEqual("error", classify(job_b, False, {"OOMKilled": False, "ExitCode": 137}, {})[0])
+
+    def _published_fixture(self, root, checker_status="accept"):
+        from protocol import CAPABILITIES
+        budget = {"timeout_ms": 60000, "memory_mib": 256, "cpus": 1}
+        limits = {"memory_bytes": 256 * 1024 ** 2, "swap_bytes": 0, "cpu_quota": 100000, "cpu_period": 100000}
+        job = {"id": "case-PolySI-001", "case": "case", "checker": "PolySI", "repeat": 1}
+        history = root / "input.txt"
+        history.write_bytes(b"w(1,1,1,0)\nr(1,1,1,0)\n")
+        digest = hashlib.sha256(history.read_bytes()).hexdigest()
+        case = {"id": "case", "sha256": digest}
+        folder = root / "runs" / job["id"]
+        java_dir = folder / "run_check"
+        java_dir.mkdir(parents=True)
+        (java_dir / "history_source.txt").write_bytes(history.read_bytes())
+        cap = CAPABILITIES[job["checker"]]
+        check = {"checker": job["checker"], "isolation": cap["isolation"],
+                 "resolved_isolation": cap["resolved_isolation"], "history_sha256": digest,
+                 "status": checker_status, "duration_ms": 42, "stages_ms": {"Solve": 20},
+                 "error": "oom detail" if checker_status == "oom" else None}
+        write_json(java_dir / "run.json", {
+            "status": "completed", "history_source_sha256": digest, "history_sha256": digest,
+            "checker_results": [check],
+        })
+        write_json(java_dir / "metadata.json", {"status": "Finished"})
+        row = {**job, "status": "timeout", "detail": "Container exceeded the wall-time limit",
+               "limits": limits, "limits_verified": True, "history_sha256": digest,
+               "wall_ms": 60010, "host_deadline_expired": True}
+        return budget, case, job, folder, java_dir, row
+
+    def test_deadline_race_preserves_only_fully_published_verified_verdicts(self):
+        from analyze import validate_measurement
+        from run import attach_checker_result
+
+        # Case 1: complete published accept + metadata Finished -> preserve accept over outer timeout, passes validator.
+        with tempfile.TemporaryDirectory() as temp:
+            budget, case, job, folder, java_dir, row = self._published_fixture(Path(temp), "accept")
+            attach_checker_result(folder, case, job, row)
+            self.assertEqual("accept", row["status"])
+            self.assertTrue(row["deadline_race_verdict_preserved"])
+            validate_measurement(folder, case, job, budget, row)
+
+        # Case 2: container OOM evidence (status oom) is NOT overwritten by checker accept.
+        with tempfile.TemporaryDirectory() as temp:
+            budget, case, job, folder, java_dir, row = self._published_fixture(Path(temp), "accept")
+            row["status"] = "oom"
+            attach_checker_result(folder, case, job, row)
+            self.assertEqual("oom", row["status"])
+            validate_measurement(folder, case, job, budget, row)
+
+        # Case 3: metadata.json absent (unpublished/partial archive) -> keep timeout, do not guess verdict.
+        with tempfile.TemporaryDirectory() as temp:
+            budget, case, job, folder, java_dir, row = self._published_fixture(Path(temp), "accept")
+            (java_dir / "metadata.json").unlink()
+            attach_checker_result(folder, case, job, row)
+            self.assertEqual("timeout", row["status"])
+            validate_measurement(folder, case, job, budget, row)
+
+        # Case 4: checker reported OOM in published run.json + outer timeout -> promote to oom.
+        with tempfile.TemporaryDirectory() as temp:
+            budget, case, job, folder, java_dir, row = self._published_fixture(Path(temp), "oom")
+            attach_checker_result(folder, case, job, row)
+            self.assertEqual("oom", row["status"])
+            validate_measurement(folder, case, job, budget, row)
+
+        # Case 5: malformed run.json / verify_checker ValueError is contained (never bubbles out of run_job).
+        with tempfile.TemporaryDirectory() as temp:
+            budget, case, job, folder, java_dir, row = self._published_fixture(Path(temp), "accept")
+            (java_dir / "run.json").write_text("{broken json", encoding="utf-8")
+            row["status"] = "completed"
+            attach_checker_result(folder, case, job, row)
+            self.assertEqual("error", row["status"])
+            validate_measurement(folder, case, job, budget, row)
+
+        # Case 6: attach_checker_result must survive verify_checker ValueError explicitly.
+        with tempfile.TemporaryDirectory() as temp:
+            budget, case, job, folder, java_dir, row = self._published_fixture(Path(temp), "accept")
+            row["status"] = "completed"
+            import run as run_module
+            from unittest import mock
+            with mock.patch.object(run_module, "verify_checker", side_effect=ValueError("mismatch")):
+                attach_checker_result(folder, case, job, row)
+            self.assertEqual("error", row["status"])
+            validate_measurement(folder, case, job, budget, row)

@@ -10,7 +10,7 @@ import config.Config;
 import history.History;
 import history.Transaction;
 import history.loader.ElleHistoryLoader;
-import history.loader.ElleHistoryLoader.ElleValue;
+import history.ElleValue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

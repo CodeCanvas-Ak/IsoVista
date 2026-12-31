@@ -1,5 +1,7 @@
 package checker.result;
 
+
+import java.lang.management.ManagementFactory;
 import checker.Checker;
 import checker.CheckerBinding;
 import checker.CheckerCatalog;
@@ -27,6 +29,7 @@ import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -59,7 +62,7 @@ import java.util.stream.Stream;
  *   <li>elle: verbatim source snapshot bytes when supplied (reloaded by ElleHistoryLoader);
  *       otherwise lossless internal ElleMemoryTransport (isovista-elle-memory/v1) preserving
  *       session/transaction ids, success flags, full list values and abortedWrites.</li>
- *   <li>predicate: PredicateHistory.JSON serialization reloaded via PredicateHistory.load(type.id, path),
+ *   <li>predicate: PredicateHistory.JSON serialization reloaded via workload.PredicateType.load(type.id, path),
  *       keeping type.id, assumption, limitation and projection archive side files (*_versions.txt).</li>
  *   <li>catalog binding: worker constructs the checker via module factory (no reflection), loads input
  *       via adapter workerLoader or standard history/predicate loaders, and runs the shared in-process core.</li>
@@ -77,6 +80,15 @@ public final class IsolatedCheckerRunner {
     /** Default worker process budget when policy is ALWAYS and caller set no positive timeout. */
     public static final long DEFAULT_WORKER_TIMEOUT_MS = 300_000L;
 
+    /** Optional explicit worker -Xmx override in MiB; default leaves room for parent heap and native memory. */
+    public static final String WORKER_MAX_HEAP_MB_PROPERTY = "isovista.checker.workerMaxHeapMb";
+
+    /** System property set inside worker JVM exposing its own private workDir. */
+    public static final String WORKER_WORK_DIR_PROPERTY = "isovista.worker.workDir";
+
+    private static final String OOM_MARKER_FILE = "oom.marker";
+    private static final long BYTES_PER_MB = 1024L * 1024L;
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String COUNTEREXAMPLE_DIR = "counterexample";
     private static final String ARCHIVE_DIR = "archive";
@@ -86,7 +98,7 @@ public final class IsolatedCheckerRunner {
     private static final long KILL_CONFIRM_TIMEOUT_MS = 5000L;
 
     /** All live worker temp directories; removed on close and cleaned on normal JVM shutdown. */
-    private static final Set<Path> LIVE_WORK_DIRS = ConcurrentHashMap.newKeySet();
+    static final Set<Path> LIVE_WORK_DIRS = ConcurrentHashMap.newKeySet();
 
     static {
         try {
@@ -218,6 +230,7 @@ public final class IsolatedCheckerRunner {
         }
 
         Path workDirForCleanup = workDir;
+        Process process = null;
         try {
             Path tmpDir = Files.createDirectories(workDir.resolve("tmp"));
             Path resultDir = Files.createDirectories(workDir.resolve("result"));
@@ -283,9 +296,10 @@ public final class IsolatedCheckerRunner {
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.redirectErrorStream(true);
             builder.redirectOutput(workDir.resolve("worker.log").toFile());
-            Process process = builder.start();
+            process = builder.start();
 
             boolean finished = process.waitFor(Math.max(1L, timeoutMs), TimeUnit.MILLISECONDS);
+            Path resultFile = resultDir.resolve(RESULT_FILE);
             if (!finished) {
                 RuntimeInfoRecorder.destroyProcessTree(process.toHandle());
                 boolean exited = process.waitFor(KILL_CONFIRM_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -293,55 +307,334 @@ public final class IsolatedCheckerRunner {
                     process.destroyForcibly();
                     process.waitFor(KILL_CONFIRM_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 }
-                // Projection side files are written before solving; keep them like in-process runs do.
-                syncArchiveBestEffort(workerArchiveDir, archive);
-                CheckerResult timeout = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
-                        historySha256, timeoutCounterexampleFormat, startedAt);
-                timeout.setStatus(CheckerStatus.TIMEOUT);
-                timeout.setError("verification exceeded " + timeoutMs + " ms");
-                deleteQuietly(workDirForCleanup);
-                return new IsolatedRun(timeout, null);
+                return resolveTimedOutWorker(resultFile, workDirForCleanup, workerArchiveDir, archive,
+                        checkerClass, catalogCheckerLabel, isolation, isolationConfig, historySha256,
+                        timeoutCounterexampleFormat, startedAt, timeoutMs);
             }
 
-            Path resultFile = resultDir.resolve(RESULT_FILE);
-            if (process.exitValue() == 0 && Files.isRegularFile(resultFile)) {
-                try {
-                    Map<String, Object> map = JSON.readValue(resultFile.toFile(),
-                            new TypeReference<Map<String, Object>>() {});
-                    CheckerResult restored = fromMap(map);
-                    if (restored.getChecker() == null || restored.getStatus() == null) {
-                        throw new IOException("incomplete result.json from isolated worker");
-                    }
-                    copyArchiveFiles(workerArchiveDir, archive);
-                    return new IsolatedRun(restored, workDirForCleanup);
-                } catch (Exception e) {
-                    log.warn("Cannot restore isolated worker result.json: {}", e.toString());
-                }
-            }
-
-            String logTail = tailOfLog(workDir.resolve("worker.log"));
-            syncArchiveBestEffort(workerArchiveDir, archive);
-            CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
-                    historySha256, timeoutCounterexampleFormat, startedAt);
-            failed.setStatus(CheckerStatus.ERROR);
-            failed.setError("isolated worker JVM exited with code " + process.exitValue()
-                    + " without a valid result" + (logTail.isEmpty() ? "" : ": " + logTail));
-            deleteQuietly(workDirForCleanup);
-            return new IsolatedRun(failed, null);
+            return resolveExitedWorker(process.exitValue(), resultFile, workDirForCleanup, workerArchiveDir,
+                    archive, checkerClass, catalogCheckerLabel, isolation, isolationConfig, historySha256,
+                    timeoutCounterexampleFormat, startedAt);
         } catch (IllegalArgumentException e) {
+            terminateQuietly(process);
             deleteQuietly(workDirForCleanup);
             CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
                     historySha256, timeoutCounterexampleFormat, startedAt);
             failed.setStatus(CheckerStatus.ERROR);
             failed.setError("checker configuration error: " + e.getMessage());
             return new IsolatedRun(failed, null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            terminateQuietly(process);
+            deleteQuietly(workDirForCleanup);
+            CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                    historySha256, timeoutCounterexampleFormat, startedAt);
+            failed.setStatus(CheckerStatus.ERROR);
+            failed.setError("interrupted while waiting for isolated worker");
+            return new IsolatedRun(failed, null);
+        } catch (OutOfMemoryError e) {
+            terminateQuietly(process);
+            deleteQuietly(workDirForCleanup);
+            CheckerResult oom = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                    historySha256, timeoutCounterexampleFormat, startedAt);
+            oom.setStatus(CheckerStatus.OOM);
+            oom.setError("out of memory: isolated worker coordinator exhausted heap");
+            return new IsolatedRun(oom, null);
         } catch (Exception e) {
+            terminateQuietly(process);
             deleteQuietly(workDirForCleanup);
             CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
                     historySha256, timeoutCounterexampleFormat, startedAt);
             failed.setStatus(CheckerStatus.ERROR);
             failed.setError("isolated worker execution failed: " + unwrap(e));
             return new IsolatedRun(failed, null);
+        }
+    }
+
+    /** Resolves worker max heap in MiB: explicit override or bounded share of parent heap and cgroup budget. */
+    static long workerMaxHeapMb() {
+        long parentHeapMb = Math.max(1L, Runtime.getRuntime().maxMemory() / BYTES_PER_MB);
+        Long cgroupLimitMb = readCgroupLimitMb();
+        long physicalMb = physicalMemoryMb();
+        return computeWorkerMaxHeapMb(parentHeapMb, cgroupLimitMb, physicalMb,
+                System.getProperty(WORKER_MAX_HEAP_MB_PROPERTY));
+    }
+
+    static long computeWorkerMaxHeapMb(long parentHeapMb, Long cgroupLimitMb, long physicalMb, String override) {
+        if (override != null) {
+            try {
+                long parsed = Long.parseLong(override.trim());
+                if (parsed > 0L) return parsed;
+            } catch (NumberFormatException ignored) {
+                // Fall back to derived budget.
+            }
+        }
+        long safeParent = parentHeapMb > 0L ? parentHeapMb : 512L;
+        long budget = cgroupLimitMb != null && cgroupLimitMb > 0L
+                ? cgroupLimitMb : (physicalMb > 0L ? physicalMb : Math.max(safeParent, 512L));
+        // Worker heap <= half parent heap, <= quarter total budget, <= 2 GiB; floor never exceeds budget share.
+        long upper = Math.min(2048L, Math.min(safeParent / 2L, budget / 4L));
+        long floor = Math.min(64L, Math.max(16L, budget / 16L));
+        return Math.max(floor, upper);
+    }
+
+    private static Long readCgroupLimitMb() {
+        String[] candidates = {"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"};
+        for (String path : candidates) {
+            try {
+                if (!Files.isRegularFile(Paths.get(path))) continue;
+                String raw = Files.readAllLines(Paths.get(path), StandardCharsets.UTF_8).stream()
+                        .findFirst().orElse("").trim();
+                if (raw.isEmpty() || "max".equalsIgnoreCase(raw)) continue;
+                long bytes = Long.parseLong(raw);
+                // Ignore sentinel unlimited values (near Long.MAX_VALUE).
+                if (bytes > 0L && bytes < (1L << 60)) {
+                    return Math.max(1L, bytes / BYTES_PER_MB);
+                }
+            } catch (IOException | NumberFormatException | SecurityException ignored) {
+                // Try next source.
+            }
+        }
+        return null;
+    }
+
+    private static long physicalMemoryMb() {
+        try {
+            java.lang.management.OperatingSystemMXBean bean = ManagementFactory.getOperatingSystemMXBean();
+            if (bean instanceof com.sun.management.OperatingSystemMXBean) {
+                return ((com.sun.management.OperatingSystemMXBean) bean).getTotalMemorySize() / BYTES_PER_MB;
+            }
+        } catch (RuntimeException ignored) {
+            // Fallback below.
+        }
+        return Math.max(1L, Runtime.getRuntime().totalMemory() / BYTES_PER_MB);
+    }
+
+    private static void terminateQuietly(Process process) {
+        if (process == null || !process.isAlive()) {
+            return;
+        }
+        try {
+            RuntimeInfoRecorder.destroyProcessTree(process.toHandle());
+        } catch (RuntimeException ignored) {
+            process.destroyForcibly();
+        }
+    }
+
+    /** Strictly parses an atomically published worker result; unknown or missing status is invalid. */
+    static CheckerResult readValidWorkerResult(Path resultFile) {
+        try {
+            if (resultFile == null || !Files.isRegularFile(resultFile) || Files.size(resultFile) == 0L) {
+                return null;
+            }
+            Map<String, Object> map = JSON.readValue(resultFile.toFile(),
+                    new TypeReference<Map<String, Object>>() {});
+            if (map == null) return null;
+            Object checkerName = map.get("checker");
+            Object statusValue = map.get("status");
+            if (!(checkerName instanceof String) || ((String) checkerName).isBlank()) return null;
+            if (!(statusValue instanceof String) || knownStatus((String) statusValue) == null) return null;
+            CheckerResult restored = fromMap(map);
+            return restored.getStatus() != null && restored.getChecker() != null ? restored : null;
+        } catch (Exception e) {
+            log.warn("Cannot restore isolated worker result.json: {}", e.toString());
+            return null;
+        }
+    }
+
+    private static CheckerStatus knownStatus(String value) {
+        for (CheckerStatus status : CheckerStatus.values()) {
+            if (status.value().equalsIgnoreCase(value)) return status;
+        }
+        return null;
+    }
+
+    /**
+     * Worker-local OOM evidence only (files inside this worker's private workDir):
+     * explicit oom.marker, HotSpot fatal log with OOM header, or worker OOM stack trace.
+     * Returns a fixed secret-free label, or null when no OOM evidence exists (bare 137 -> null).
+     */
+    static String workerOomEvidence(Path workDir) {
+        try {
+            if (Files.isRegularFile(workDir.resolve(OOM_MARKER_FILE))) {
+                return "worker oom marker";
+            }
+            try (DirectoryStream<Path> hsErr = Files.newDirectoryStream(workDir, "hs_err_pid*.log")) {
+                for (Path file : hsErr) {
+                    if (!Files.isRegularFile(file)) continue;
+                    String head = readHead(file, 8192);
+                    String lower = head.toLowerCase(Locale.ROOT);
+                    if (lower.contains("outofmemoryerror") || lower.contains("insufficient memory")) {
+                        return "worker fatal log OutOfMemoryError";
+                    }
+                }
+            }
+            Path logFile = workDir.resolve("worker.log");
+            if (Files.isRegularFile(logFile)) {
+                byte[] bytes = Files.readAllBytes(logFile);
+                int start = Math.max(0, bytes.length - 65_536);
+                String tail = new String(bytes, start, bytes.length - start, StandardCharsets.UTF_8);
+                if (tail.contains("java.lang.OutOfMemoryError")) {
+                    return "worker log OutOfMemoryError";
+                }
+            }
+        } catch (RuntimeException | IOException e) {
+            log.debug("Could not inspect worker OOM evidence: {}", e.toString());
+        }
+        return null;
+    }
+
+    private static String readHead(Path file, int maxBytes) throws IOException {
+        try (var in = Files.newInputStream(file)) {
+            byte[] buf = in.readNBytes(maxBytes);
+            return new String(buf, StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Post-kill decision for timed-out workers: preserve published result > OOM evidence > timeout. */
+    static IsolatedRun resolveTimedOutWorker(Path resultFile, Path workDirForCleanup, Path workerArchiveDir,
+                                             Path archive, Class<? extends Checker> checkerClass,
+                                             String catalogCheckerLabel, IsolationLevel isolation,
+                                             String isolationConfig, String historySha256,
+                                             String timeoutCounterexampleFormat, long startedAt, long timeoutMs) {
+        CheckerResult completed = readValidWorkerResult(resultFile);
+        if (completed != null) {
+            syncArchiveBestEffort(workerArchiveDir, archive);
+            if (completed.getStatus() == CheckerStatus.REJECT) {
+                return new IsolatedRun(completed, workDirForCleanup);
+            }
+            deleteQuietly(workDirForCleanup);
+            return new IsolatedRun(completed, null);
+        }
+        String oomEvidence = workerOomEvidence(workDirForCleanup);
+        syncArchiveBestEffort(workerArchiveDir, archive);
+        if (oomEvidence != null) {
+            return oomOutcome(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                    historySha256, timeoutCounterexampleFormat, startedAt, oomEvidence, workDirForCleanup);
+        }
+        CheckerResult timeout = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                historySha256, timeoutCounterexampleFormat, startedAt);
+        timeout.setStatus(CheckerStatus.TIMEOUT);
+        timeout.setError("verification exceeded " + timeoutMs + " ms");
+        deleteQuietly(workDirForCleanup);
+        return new IsolatedRun(timeout, null);
+    }
+
+    /** Post-exit decision for finished workers: valid result (exit 0 or OOM) > OOM evidence > error(137/exit). */
+    static IsolatedRun resolveExitedWorker(int exitValue, Path resultFile, Path workDirForCleanup,
+                                           Path workerArchiveDir, Path archive,
+                                           Class<? extends Checker> checkerClass, String catalogCheckerLabel,
+                                           IsolationLevel isolation, String isolationConfig,
+                                           String historySha256, String timeoutCounterexampleFormat, long startedAt) {
+        CheckerResult restored = readValidWorkerResult(resultFile);
+        if (restored != null && (exitValue == 0 || restored.getStatus() == CheckerStatus.OOM)) {
+            syncArchiveBestEffort(workerArchiveDir, archive);
+            if (exitValue == 0) {
+                return new IsolatedRun(restored, workDirForCleanup);
+            }
+            deleteQuietly(workDirForCleanup);
+            return new IsolatedRun(restored, null);
+        }
+        String oomEvidence = workerOomEvidence(workDirForCleanup);
+        syncArchiveBestEffort(workerArchiveDir, archive);
+        if (oomEvidence != null) {
+            return oomOutcome(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                    historySha256, timeoutCounterexampleFormat, startedAt, oomEvidence, workDirForCleanup);
+        }
+        String logTail = tailOfLog(workDirForCleanup.resolve("worker.log"));
+        CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                historySha256, timeoutCounterexampleFormat, startedAt);
+        failed.setStatus(CheckerStatus.ERROR);
+        failed.setError("isolated worker JVM exited with code " + exitValue
+                + " without a valid result" + (logTail.isEmpty() ? "" : ": " + logTail));
+        deleteQuietly(workDirForCleanup);
+        return new IsolatedRun(failed, null);
+    }
+
+    private static IsolatedRun oomOutcome(Class<? extends Checker> checkerClass, String catalogCheckerLabel,
+                                          IsolationLevel isolation, String isolationConfig, String historySha256,
+                                          String timeoutCounterexampleFormat, long startedAt,
+                                          String evidence, Path workDirToDelete) {
+        CheckerResult oom = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                historySha256, timeoutCounterexampleFormat, startedAt);
+        oom.setStatus(CheckerStatus.OOM);
+        oom.setError("out of memory (" + evidence + ")");
+        deleteQuietly(workDirToDelete);
+        return new IsolatedRun(oom, null);
+    }
+
+    private static void writeResultAtomically(Path resultFile, CheckerResult result) throws IOException {
+        Files.createDirectories(resultFile.getParent());
+        Path tmp = resultFile.resolveSibling(resultFile.getFileName() + ".tmp");
+        try {
+            JSON.writeValue(tmp.toFile(), result.toMap());
+            try {
+                Files.move(tmp, resultFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, resultFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            try {
+                Files.deleteIfExists(tmp);
+            } catch (IOException ignored) {
+                // Temp file already moved or removable on next cleanup.
+            }
+        }
+    }
+
+    private static OutOfMemoryError findOomInChain(Throwable t) {
+        Throwable current = t;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            if (current instanceof OutOfMemoryError) return (OutOfMemoryError) current;
+            Throwable next = current.getCause();
+            if (next == current) break;
+            current = next;
+        }
+        return null;
+    }
+
+    static void writeOomMarkerQuietly(Path workDir) {
+        try {
+            Files.writeString(workDir.resolve(OOM_MARKER_FILE), "oom\n", StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            // Marker is best-effort fallback when result.json cannot be written.
+        }
+    }
+
+    static boolean writeOomResultQuietly(Path workDir, OutOfMemoryError oom) {
+        try {
+            CheckerResult result = new CheckerResult();
+            String label = "unknown";
+            String isoConfig = null;
+            String sha = null;
+            Properties meta = new Properties();
+            Path metaFile = workDir.resolve(META_FILE);
+            if (Files.isRegularFile(metaFile)) {
+                try (InputStream in = Files.newInputStream(metaFile)) {
+                    meta.load(in);
+                }
+            }
+            if (emptyToNull(meta.getProperty("selection_key")) != null) {
+                label = meta.getProperty("selection_key");
+            } else if (emptyToNull(meta.getProperty("checker_class")) != null) {
+                label = meta.getProperty("checker_class");
+            }
+            isoConfig = emptyToNull(meta.getProperty("isolation_config"));
+            sha = emptyToNull(meta.getProperty("history_sha256"));
+            result.setChecker(label);
+            result.setIsolation(isoConfig);
+            result.setResolvedIsolation(isoConfig);
+            result.setTag(label + "-" + isoConfig);
+            result.setHistorySha256(sha);
+            result.setStatus(CheckerStatus.OOM);
+            result.setCounterexampleFormat("none");
+            result.setStagesMs(new LinkedHashMap<>());
+            result.setAssumptions(new ArrayList<>());
+            result.setError("out of memory: isolated worker heap exhausted");
+            writeResultAtomically(workDir.resolve("result").resolve(RESULT_FILE), result);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -354,6 +647,8 @@ public final class IsolatedCheckerRunner {
         command.add("-Dfile.encoding=UTF-8");
         command.add("-D" + DEDICATED_JVM_PROPERTY + "=true");
         command.add("-Djava.io.tmpdir=" + tmpDir);
+        command.add("-Xmx" + workerMaxHeapMb() + "m");
+        command.add("-XX:ErrorFile=" + workDir.resolve("hs_err_pid%p.log"));
         if (libraryPath != null && !libraryPath.isEmpty()) {
             command.add("-Djava.library.path=" + libraryPath);
         }
@@ -373,6 +668,7 @@ public final class IsolatedCheckerRunner {
             System.exit(2);
         }
         Path workDir = Paths.get(args[0]);
+        System.setProperty(WORKER_WORK_DIR_PROPERTY, workDir.toString());
         int exitCode = 0;
         try {
             Properties meta = new Properties();
@@ -433,7 +729,7 @@ public final class IsolatedCheckerRunner {
                 try {
                     Checker checker = checkerClass.getDeclaredConstructor(Properties.class).newInstance(config);
                     if (predicateMode) {
-                        PredicateHistory<?> history = PredicateHistory.load(historyType, inputPath);
+                        PredicateHistory<?> history = workload.PredicateType.load(historyType, inputPath);
                         if (!historyType.equalsIgnoreCase(workload.PredicateType.of(history).id)) {
                             throw new IOException("Loaded predicate type does not match requested type " + historyType);
                         }
@@ -456,11 +752,19 @@ public final class IsolatedCheckerRunner {
             }
 
             Path resultFile = workDir.resolve("result").resolve(RESULT_FILE);
-            Files.createDirectories(resultFile.getParent());
-            JSON.writeValue(resultFile.toFile(), result.toMap());
+            writeResultAtomically(resultFile, result);
         } catch (Throwable t) {
-            t.printStackTrace(System.err);
-            exitCode = 2;
+            OutOfMemoryError oom = findOomInChain(t);
+            if (oom != null) {
+                // Outside execute() (factory, input load, counterexample or JSON serialization):
+                // persist worker-specific marker and best-effort OOM result instead of silent exit 2.
+                writeOomMarkerQuietly(workDir);
+                t.printStackTrace(System.err);
+                exitCode = writeOomResultQuietly(workDir, oom) ? 0 : 2;
+            } else {
+                t.printStackTrace(System.err);
+                exitCode = 2;
+            }
         }
         System.out.flush();
         System.err.flush();
@@ -473,7 +777,7 @@ public final class IsolatedCheckerRunner {
             return adapter.getWorkerLoader().apply(inputPath);
         }
         if (predicateMode) {
-            PredicateHistory<?> history = PredicateHistory.load(historyType, inputPath);
+            PredicateHistory<?> history = workload.PredicateType.load(historyType, inputPath);
             if (!historyType.equalsIgnoreCase(workload.PredicateType.of(history).id)) {
                 throw new IOException("Loaded predicate type does not match requested type " + historyType);
             }
@@ -511,8 +815,12 @@ public final class IsolatedCheckerRunner {
          * Returns the relative file reference, or null when no usable artifact exists.
          */
         public String copyCounterexampleTo(Path bugDirectory) {
-            String ref = result.getCounterexampleRef();
+            String ref = result == null ? null : result.getCounterexampleRef();
             if (ref == null || workDir == null) {
+                return null;
+            }
+            if (bugDirectory == null) {
+                result.setCounterexampleNote("counterexample target directory is null");
                 return null;
             }
             if (ref.contains("/") || ref.contains("\\") || ref.equals("..")) {
@@ -521,6 +829,7 @@ public final class IsolatedCheckerRunner {
                 return null;
             }
             Path source = workDir.resolve("result").resolve(COUNTEREXAMPLE_DIR).resolve(ref);
+            Path target = bugDirectory.resolve(ref);
             try {
                 if (!Files.isRegularFile(source) || Files.size(source) == 0L) {
                     result.setCounterexampleRef(null);
@@ -528,10 +837,15 @@ public final class IsolatedCheckerRunner {
                     return null;
                 }
                 Files.createDirectories(bugDirectory);
-                Files.copy(source, bugDirectory.resolve(ref), StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
                 result.setCounterexampleRef(ref);
                 return ref;
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                try {
+                    Files.deleteIfExists(target);
+                } catch (IOException | RuntimeException ignored) {
+                    // Best-effort cleanup of partially copied artifact.
+                }
                 result.setCounterexampleRef(null);
                 result.setCounterexampleNote("copying isolated counterexample failed: " + e);
                 return null;

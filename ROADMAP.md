@@ -7,7 +7,7 @@
 ### 1.1 数据流
 
 - 生成或重载计划 → JDBC 执行 → 按尝试记 trace → 冻结可检查历史。导入路径先快照原件、跳过 JDBC。
-- [Main.runPrepared](src/main/java/Main.java) 对同一历史依次运行各检查器汇总 `checkerResults`：仅 `reject` 新建 `bug_N/` 写反例与 `bug.json`，随后由 [RuntimeDataSerializer.outputToPath](src/main/java/util/RuntimeDataSerializer.java) 统一归档。
+- [Main.runPrepared](src/main/java/Main.java) 对同一历史依次运行各检查器汇总 `checkerResults`：仅 `reject` 新建 `bug_N/` 写反例与 `bug.json`，随后由 [RuntimeDataSerializer.outputToPath](src/main/java/run/RuntimeDataSerializer.java) 统一归档。
 - Web 为每个任务建独立工作目录；批量实验由 Python 编排，采集后冻结输入再按同一预算比较实现。
 
 ### 1.2 按任务定位
@@ -21,7 +21,7 @@
 | 检查器适配与判定 | [CheckerCatalog](src/main/java/checker/CheckerCatalog.java)（显式类列表，非运行时 Reflections 扫描）与 [isovista-checkers.json](src/main/resources/isovista-checkers.json)、[CheckerRunner](src/main/java/checker/result/CheckerRunner.java) | [接入步骤](docs/development/how-to-implement-a-new-checker.md) · [清单测试](src/test/java/checker/CheckerCatalogTest.java) |
 | PolySI、PolySER 共用逻辑 | [PolyVerifier](src/main/java/checker/PolySI/verifier/PolyVerifier.java)（约束/剪枝）、[PolySolver](src/main/java/checker/PolySI/verifier/PolySolver.java)（求解/冲突）、[MatrixGraph](src/main/java/checker/PolySI/graph/MatrixGraph.java)（可达性） | [PolySI 测试](src/test/java/checker/PolySI/) |
 | 固定历史与预期 | [benchmarks/regression/](benchmarks/regression/) → [RegressionSuite](src/main/java/regression/RegressionSuite.java)（109 例） | [清单契约](src/test/java/regression/RegressionManifestContractTest.java) |
-| 运行归档与脱敏 | [RunRecord](src/main/java/util/RunRecord.java)、[RuntimeDataSerializer](src/main/java/util/RuntimeDataSerializer.java) → [result_store.py](backend/result_store.py) | [归档测试](src/test/java/util/RuntimeDataSerializerTest.java) · [Web 测试](backend/test_main.py) |
+| 运行归档与脱敏 | [RunRecord](src/main/java/run/RunRecord.java)、[RuntimeDataSerializer](src/main/java/run/RuntimeDataSerializer.java) → [result_store.py](backend/result_store.py) | [归档测试](src/test/java/run/RuntimeDataSerializerTest.java) · [Web 测试](backend/test_main.py) |
 | 配置页、队列、图表和反例 | [API 与存储](#14-fastapi-与-vue-契约) · [组件地图](frontend/README.md#code-map) · [交互规范](frontend/DESIGN.md) | [前端测试](frontend/README.md#browser-smoke-tests) |
 | 参数矩阵、采集与复现 | [sweep](scripts/experiments/sweep.py)、[run](scripts/experiments/run.py)、[capture](scripts/experiments/capture.py)、[analyze](scripts/experiments/analyze.py) | [实验测试](scripts/experiments/test_experiment.py) · [交付核验](scripts/experiments/verify_delivery.py) |
 | 覆盖目标、依赖图与版本序 | [coverage_campaign](scripts/experiments/coverage_campaign.py)、[directed](scripts/experiments/directed.py)、[dependency_graph](scripts/experiments/dependency_graph.py)、[version_order](scripts/experiments/version_order.py) | [版本顺序测试](scripts/experiments/test_version_order.py) · [轨迹重建](scripts/experiments/graph_report.py) |

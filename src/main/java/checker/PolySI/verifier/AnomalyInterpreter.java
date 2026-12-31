@@ -1,5 +1,7 @@
-package util;
+package checker.PolySI.verifier;
 
+
+import util.TriFunction;
 import checker.PolySI.graph.Edge;
 import checker.PolySI.graph.EdgeType;
 import checker.PolySI.util.Recursive;

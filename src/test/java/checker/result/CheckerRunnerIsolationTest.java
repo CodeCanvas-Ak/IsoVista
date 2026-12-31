@@ -1,6 +1,8 @@
 package checker.result;
 
+
 import checker.CheckContext;
+import history.ElleValue;
 import checker.CheckerCatalog;
 import checker.IsolationLevel;
 import checker.PolySI.PolySI;
@@ -77,37 +79,37 @@ class CheckerRunnerIsolationTest {
     @Test
     @SuppressWarnings({"unchecked", "rawtypes"})
     void elleInMemoryTransportDeliversIdenticalObservationToWorkerJvm() throws Exception {
-        var originalHistory = new History<Integer, ElleHistoryLoader.ElleValue>();
-        var s42 = new history.Session<Integer, ElleHistoryLoader.ElleValue>(42L);
-        var s10 = new history.Session<Integer, ElleHistoryLoader.ElleValue>(10L);
+        var originalHistory = new History<Integer, ElleValue>();
+        var s42 = new history.Session<Integer, ElleValue>(42L);
+        var s10 = new history.Session<Integer, ElleValue>(10L);
         originalHistory.getSessions().put(42L, s42);
         originalHistory.getSessions().put(10L, s10);
 
-        var t90 = new history.Transaction<Integer, ElleHistoryLoader.ElleValue>(90L, s42);
+        var t90 = new history.Transaction<Integer, ElleValue>(90L, s42);
         t90.getOps().add(new history.Operation<>(history.Operation.Type.WRITE, 1,
-                new ElleHistoryLoader.ElleValue(10, null), t90, 0));
+                new ElleValue(10, null), t90, 0));
         t90.getOps().add(new history.Operation<>(history.Operation.Type.WRITE, 2,
-                new ElleHistoryLoader.ElleValue(20, null), t90, 1));
+                new ElleValue(20, null), t90, 1));
         s42.getTransactions().add(t90);
 
-        var t55 = new history.Transaction<Integer, ElleHistoryLoader.ElleValue>(55L, s10);
+        var t55 = new history.Transaction<Integer, ElleValue>(55L, s10);
         t55.getOps().add(new history.Operation<>(history.Operation.Type.READ, 1,
-                new ElleHistoryLoader.ElleValue(10, java.util.List.of(10)), t55, 0));
+                new ElleValue(10, java.util.List.of(10)), t55, 0));
         t55.getOps().add(new history.Operation<>(history.Operation.Type.READ, 3,
-                new ElleHistoryLoader.ElleValue(null, java.util.List.of()), t55, 1));
+                new ElleValue(null, java.util.List.of()), t55, 1));
         s10.getTransactions().add(t55);
 
-        var t120 = new history.Transaction<Integer, ElleHistoryLoader.ElleValue>(120L, s42);
+        var t120 = new history.Transaction<Integer, ElleValue>(120L, s42);
         t120.setSuccess(false);
         t120.getOps().add(new history.Operation<>(history.Operation.Type.READ, 1,
-                new ElleHistoryLoader.ElleValue(20, java.util.List.of(10, 20)), t120, 0));
+                new ElleValue(20, java.util.List.of(10, 20)), t120, 0));
         s42.getTransactions().add(t120);
 
         originalHistory.getTransactions().put(90L, t90);
         originalHistory.getTransactions().put(120L, t120);
         originalHistory.getTransactions().put(55L, t55);
-        originalHistory.addAbortedWrite(2, new ElleHistoryLoader.ElleValue(77, null));
-        originalHistory.addAbortedWrite(9, new ElleHistoryLoader.ElleValue(88, java.util.List.of(88)));
+        originalHistory.addAbortedWrite(2, new ElleValue(77, null));
+        originalHistory.addAbortedWrite(9, new ElleValue(88, java.util.List.of(88)));
         originalHistory.getKeySet().addAll(originalHistory.getTransactions().get(90L).getOps().stream()
                 .map(op -> op.getKey()).collect(java.util.stream.Collectors.toSet()));
         originalHistory.getKeySet().add(3);
@@ -310,10 +312,10 @@ class CheckerRunnerIsolationTest {
         for (Map.Entry<String, String> entry : fixtures.entrySet()) {
             String typeId = entry.getKey();
             Path fixture = repo.resolve("benchmarks/regression/" + entry.getValue() + "/history.json");
-            PredicateHistory<?> original = PredicateHistory.load(typeId, fixture);
+            PredicateHistory<?> original = workload.PredicateType.load(typeId, fixture);
             Path serialized = dir.resolve("roundtrip-" + (index++) + ".json");
             PredicateHistory.JSON.writeValue(serialized.toFile(), original);
-            PredicateHistory<?> reloaded = PredicateHistory.load(typeId, serialized);
+            PredicateHistory<?> reloaded = workload.PredicateType.load(typeId, serialized);
 
             var originalType = workload.PredicateType.of(original);
             var reloadedType = workload.PredicateType.of(reloaded);

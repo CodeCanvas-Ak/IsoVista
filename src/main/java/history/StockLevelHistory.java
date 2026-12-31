@@ -1,7 +1,6 @@
 package history;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import generator.tpcc.TpccGenerator;
 import lombok.AllArgsConstructor;
 import lombok.Value;
 
@@ -133,8 +132,8 @@ public final class StockLevelHistory extends PredicateHistory<StockLevelHistory.
             }
         }
         Event init = initial(), write = events.get(2);
-        if (init.nextOrder != TpccGenerator.NEXT_ORDER || !init.lines.equals(TpccGenerator.lines(init.input))
-                || !init.stocks.equals(TpccGenerator.stocks(init.input))) return "Unconfirmed initial tables";
+        if (init.nextOrder != StockLevelRules.NEXT_ORDER || !init.lines.equals(StockLevelRules.lines(init.input))
+                || !init.stocks.equals(StockLevelRules.stocks(init.input))) return "Unconfirmed initial tables";
         if (!validUpdates(init.stocks, write.updates) || !Integer.valueOf(write.updates.size()).equals(write.affected)) {
             return "Missing or ambiguous stock updates";
         }

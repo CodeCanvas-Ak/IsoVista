@@ -1,5 +1,7 @@
 package util;
 
+
+import config.ConfigSanitizer;
 import history.History;
 
 import java.io.IOException;
@@ -62,7 +64,7 @@ public final class HistoryFingerprint {
      * removed, so the same effective configuration always produces the same fingerprint.
      */
     public static String ofProperties(Properties config) {
-        Properties archived = RuntimeDataSerializer.withoutSecrets(config);
+        Properties archived = ConfigSanitizer.withoutSecrets(config);
         StringBuilder content = new StringBuilder();
         for (String key : archived.stringPropertyNames().stream().sorted().collect(java.util.stream.Collectors.toList())) {
             content.append(key).append('=').append(archived.getProperty(key)).append('\n');

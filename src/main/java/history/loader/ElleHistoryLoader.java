@@ -1,10 +1,10 @@
 package history.loader;
 
+
+import history.ElleValue;
 import history.History;
 import history.Operation;
-import lombok.AllArgsConstructor;
 import lombok.Data;
-import lombok.EqualsAndHashCode;
 import lombok.SneakyThrows;
 import org.apache.commons.lang3.tuple.Triple;
 
@@ -17,12 +17,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 import static java.util.Map.entry;
 
 @Data
-public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoader.ElleValue> {
+public class ElleHistoryLoader implements HistoryLoader<Integer, ElleValue> {
     private Map<Integer, Integer> sessionIdMap = new HashMap<>();
     private Integer minSessionId = 0;
 
@@ -34,15 +33,15 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
         }
     }
 
-    private History<Integer, ElleHistoryLoader.ElleValue> parseFile(BufferedReader reader) {
+    private History<Integer, ElleValue> parseFile(BufferedReader reader) {
         sessionIdMap = new HashMap<>();
         minSessionId = 0;
-        var history = new History<Integer, ElleHistoryLoader.ElleValue>();
+        var history = new History<Integer, ElleValue>();
         reader.lines().forEachOrdered(line -> parseLine(history, CharBuffer.wrap(line)));
         return history;
     }
 
-    private void parseLine(History<Integer, ElleHistoryLoader.ElleValue> history, CharBuffer line) {
+    private void parseLine(History<Integer, ElleValue> history, CharBuffer line) {
         // todo: Handle timeout
         skipWhitespace(line);
         if (!line.hasRemaining()) {
@@ -361,31 +360,4 @@ public class ElleHistoryLoader implements HistoryLoader<Integer, ElleHistoryLoad
         INVOKE, OK, FAIL, INFO
     }
 
-    @Data
-    @EqualsAndHashCode(onlyExplicitlyIncluded = true)
-    @AllArgsConstructor
-    public static class ElleValue {
-        @EqualsAndHashCode.Include
-        Integer lastElement;
-
-        @EqualsAndHashCode.Include
-        List<Integer> list;
-
-        @Override
-        public String toString() {
-            if (list == null) {
-                return String.format("ElleAppend(%d)", lastElement);
-            } else {
-                return String.format("ElleList(%s)", list);
-            }
-        }
-
-        public String toEdn() {
-            if (list == null) {
-                return String.format("%d", lastElement);
-            } else {
-                return String.format("[%s]", list.stream().map(Object::toString).collect(Collectors.joining(" ")));
-            }
-        }
-    }
 }

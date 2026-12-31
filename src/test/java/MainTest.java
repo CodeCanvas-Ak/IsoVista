@@ -5,7 +5,7 @@ import history.History;
 import history.Operation;
 import history.loader.TextHistoryLoader;
 import history.loader.ElleHistoryLoader;
-import history.loader.ElleHistoryLoader.ElleValue;
+import history.ElleValue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

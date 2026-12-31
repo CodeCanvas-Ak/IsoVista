@@ -105,7 +105,31 @@ public class RuntimeInfoRecorder {
     }
 
     public static void destroyProcessTree(ProcessHandle process) {
-        process.descendants().forEach(ProcessHandle::destroyForcibly);
-        process.destroyForcibly();
+        if (process == null) {
+            return;
+        }
+        // Materialize the full descendant list before killing anyone; killing a parent first
+        // reparents its children and makes a lazy descendants() stream lose them.
+        java.util.List<ProcessHandle> descendants;
+        try (var stream = process.descendants()) {
+            descendants = stream.toList();
+        }
+        for (ProcessHandle child : descendants) {
+            try {
+                child.destroyForcibly();
+            } catch (RuntimeException ignored) {
+                // Child exited concurrently.
+            }
+        }
+        try {
+            process.destroyForcibly();
+        } catch (RuntimeException ignored) {
+            // Root exited concurrently.
+        }
+        try {
+            process.onExit().get(5, TimeUnit.SECONDS);
+        } catch (Exception ignored) {
+            // Best-effort bounded wait; non-child handles are reaped by their owner.
+        }
     }
 }

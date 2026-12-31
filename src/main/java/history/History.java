@@ -1,6 +1,7 @@
 package history;
 
-import history.loader.ElleHistoryLoader;
+
+import history.ElleValue;
 import javafx.util.Pair;
 import lombok.Data;
 
@@ -100,7 +101,7 @@ public class History<KeyType, ValType> {
         var session = copy.addSession(sessionId);
         var init = copy.addTransaction(session, transactionId);
         for (var key : keySet) {
-            copy.addOperation(init, Operation.Type.WRITE, key, (ValType) new ElleHistoryLoader.ElleValue(null, null));
+            copy.addOperation(init, Operation.Type.WRITE, key, (ValType) new ElleValue(null, null));
         }
         init.setSuccess(true);
         return copy;

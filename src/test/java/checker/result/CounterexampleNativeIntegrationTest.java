@@ -10,7 +10,7 @@ import config.Config;
 import history.History;
 import history.loader.TextHistoryLoader;
 import org.apache.commons.lang3.tuple.Pair;
-import util.AnomalyInterpreter;
+import checker.PolySI.verifier.AnomalyInterpreter;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;

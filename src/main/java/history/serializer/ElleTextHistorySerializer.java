@@ -1,9 +1,10 @@
 package history.serializer;
 
+
+import history.ElleValue;
 import history.History;
 import history.Operation;
 import history.Transaction;
-import history.loader.ElleHistoryLoader;
 import lombok.SneakyThrows;
 import org.apache.commons.lang3.tuple.Pair;
 
@@ -19,11 +20,11 @@ import java.util.Locale;
 import static history.Operation.Type.READ;
 import static history.Operation.Type.WRITE;
 
-public class ElleTextHistorySerializer implements HistorySerializer<Integer, ElleHistoryLoader.ElleValue> {
+public class ElleTextHistorySerializer implements HistorySerializer<Integer, ElleValue> {
 
     @Override
     @SneakyThrows
-    public void serializeHistory(History<Integer, ElleHistoryLoader.ElleValue> history, String path) {
+    public void serializeHistory(History<Integer, ElleValue> history, String path) {
         // serialize an elle history to text
         var txns = history.getFlatTransactions();
         txns.sort(Comparator.comparingLong(Transaction::getId));
@@ -42,7 +43,7 @@ public class ElleTextHistorySerializer implements HistorySerializer<Integer, Ell
         }
 
         // serialize known ww edges
-        var writes = new HashMap<Pair<Integer, ElleHistoryLoader.ElleValue>, Transaction<Integer, ElleHistoryLoader.ElleValue>>();
+        var writes = new HashMap<Pair<Integer, ElleValue>, Transaction<Integer, ElleValue>>();
         var events = history.getOperations();
 
         events.stream().filter(e -> e.getType() == WRITE).forEach(ev -> writes.put(Pair.of(ev.getKey(), ev.getValue()), ev.getTransaction()));
@@ -51,11 +52,11 @@ public class ElleTextHistorySerializer implements HistorySerializer<Integer, Ell
         var knownWW = new HashSet<Pair<Long, Long>>();
         for (var ev : events) {
             if (ev.getType() != READ) continue;
-            var elleValue = (ElleHistoryLoader.ElleValue) ev.getValue();
+            var elleValue = (ElleValue) ev.getValue();
             Integer preVal = null;
             for (int i = 0; i < elleValue.getList().size(); i++) {
-                var prevWrite = writes.get(Pair.of(ev.getKey(), new ElleHistoryLoader.ElleValue(preVal, null)));
-                var nextWrite = writes.get(Pair.of(ev.getKey(), new ElleHistoryLoader.ElleValue(elleValue.getList().get(i), null)));
+                var prevWrite = writes.get(Pair.of(ev.getKey(), new ElleValue(preVal, null)));
+                var nextWrite = writes.get(Pair.of(ev.getKey(), new ElleValue(elleValue.getList().get(i), null)));
                 if (prevWrite != null && nextWrite != null && prevWrite != nextWrite) {
                     knownWW.add(Pair.of(prevWrite.getId(), nextWrite.getId()));
                 }

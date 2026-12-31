@@ -575,7 +575,7 @@ public final class RegressionSuite {
             var predicateType = PredicateType.forModel(regressionCase.getModel());
             if (predicateType != null) {
                 historyType = predicateType.id;
-                input = PredicateHistory.load(historyType, historyPath);
+                input = workload.PredicateType.load(historyType, historyPath);
             } else {
                 historyType = historyPath.toString().toLowerCase(Locale.ROOT).endsWith(".edn") ? "elle" : Config.DEFAULT_HISTORY_TYPE;
                 input = HistoryLoaderFactory.getHistoryLoader(historyType).loadHistory(historyPath.toString());
