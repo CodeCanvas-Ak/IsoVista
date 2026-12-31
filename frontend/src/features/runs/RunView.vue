@@ -10,6 +10,7 @@ import {
   get_runtime_info, get_runtime_stage,
 } from "@/api/api.js";
 import {checkerDetails, matchingBugUid, runStatus} from './runStatus.js';
+import {toProgressDisplay} from '@/api/runProgress';
 import {saveDownload} from '@/utils/download.js';
 import {extractErrorMessage} from '@/utils/errorMessage.js';
 
@@ -28,6 +29,7 @@ const loadError = ref('');
 const metricWarning = ref('');
 const diagnosticsError = ref('');
 const presentation = computed(() => run.value ? runStatus(run.value) : null);
+const progressDisplay = computed(() => toProgressDisplay(run.value, ['Pending', 'Running', 'Stopping'].includes(run.value?.status)));
 let refreshTimer;
 let disposed = false;
 
@@ -109,6 +111,11 @@ onUnmounted(() => {
       <template v-if="run">
         <h2>Checker results</h2>
         <el-tag :type="presentation.type">{{ presentation.label }}</el-tag>
+        <div v-if="progressDisplay.stageLabel || progressDisplay.percent != null" class="run-progress-panel">
+          <span v-if="progressDisplay.stageLabel">Stage: {{ progressDisplay.stageLabel }}</span>
+          <el-progress v-if="progressDisplay.percent != null" :percentage="Math.round(progressDisplay.percent)" />
+        </div>
+        <pre v-if="progressDisplay.logTail" class="run-log-tail">{{ progressDisplay.logTail }}</pre>
         <p v-if="run.error">{{ run.error }}</p>
         <el-table v-if="run.checker_results?.length" :data="run.checker_results">
           <el-table-column prop="checker" label="Checker" />
@@ -161,6 +168,21 @@ onUnmounted(() => {
 <style scoped>
 .checker-results {
   flex: none;
+}
+
+.run-progress-panel {
+  margin: 12px 0 6px;
+  max-width: 520px;
+}
+
+.run-log-tail {
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px;
+  background: var(--el-fill-color-light);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 summary {

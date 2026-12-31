@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from analyze import load, sha256
+from evidence import load, sha256
 from read_changes import differences, load_trace
 from reduce import witness_path
 from verify_delivery import compare, inspect

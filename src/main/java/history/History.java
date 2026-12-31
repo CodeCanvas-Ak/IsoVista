@@ -2,7 +2,7 @@ package history;
 
 
 import history.ElleValue;
-import javafx.util.Pair;
+import util.Pair;
 import lombok.Data;
 
 import java.util.*;

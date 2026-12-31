@@ -8,7 +8,7 @@ import checker.C4.taps.TAP;
 import checker.IsolationLevel;
 import history.History;
 import history.Operation;
-import javafx.util.Pair;
+import util.Pair;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;

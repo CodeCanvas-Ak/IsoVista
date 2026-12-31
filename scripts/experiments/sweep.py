@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from analyze import load, sha256
+from evidence import load, sha256
 from capture import ISOLATIONS
 from protocol import check_group
 from run import JAR, ROOT, docker_json, fields, positive, run, write_json

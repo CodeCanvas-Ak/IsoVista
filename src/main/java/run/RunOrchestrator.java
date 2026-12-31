@@ -4,6 +4,7 @@ import checker.result.CheckerResult;
 import collector.Collector;
 import generator.ExecutionPlan;
 import util.Profiler;
+import util.RuntimeStageRecorder;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -22,7 +23,12 @@ public final class RunOrchestrator {
     @lombok.SneakyThrows
     public void run(RunConfig baseConfig, ExecutionPlan replay, Class<? extends Collector> collectorClass,
                     Path currentDirectory, Instant startedAt, boolean closeLogBeforeArchive) {
+        RuntimeStageRecorder.configureProgress(currentDirectory.resolve("progress.json"), 0L);
+        RuntimeStageRecorder.updateStage("Preparation");
         RunPreparer.PreparedRun prepared = new RunPreparer().prepare(baseConfig, replay, currentDirectory);
+        int checkerUnits = prepared.config().isCollectOnly() ? 0 : prepared.checkers().size();
+        long totalUnits = (long) prepared.nBatch() * prepared.historyNum() * (1L + checkerUnits) + 1L;
+        RuntimeStageRecorder.setProgressPlan(totalUnits);
         Profiler profiler = Profiler.getInstance();
         boolean enableProfile = prepared.config().isEnableProfile();
         if (enableProfile) {
@@ -44,6 +50,7 @@ public final class RunOrchestrator {
             for (int i = 0; i < prepared.historyNum(); i++) {
                 RunCollector.CapturedInput captured = collector.captureOrImport(
                         prepared, point, i, pointConfig, collectorClass, replay, currentDirectory, runRecord);
+                RuntimeStageRecorder.advanceProgress(1);
                 bugCount = checks.verifyHistory(prepared, captured, currentDirectory, checkerResults, profileInfo, bugCount);
             }
             boolean scanning = prepared.batch() != null && !prepared.batch().getVariable().isEmpty();

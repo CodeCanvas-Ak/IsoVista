@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from .jdbc_cleanup import WARNING as CLEANUP_WARNING, pending_tables
+    from .run_progress import LOG_READER, RunStatusResponse, read_progress_file
     from .metrics import build_profile_result, runtime_info, runtime_stages
     from .graph_view import graph_response, read_dot
     from .result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, refresh_indexes, write_json
@@ -40,6 +41,7 @@ if __package__:
     )
 else:
     from jdbc_cleanup import WARNING as CLEANUP_WARNING, pending_tables
+    from run_progress import LOG_READER, RunStatusResponse, read_progress_file
     from metrics import build_profile_result, runtime_info, runtime_stages
     from graph_view import graph_response, read_dot
     from result_store import Bug, BugStore, Run, RunStore, load_bug_metadata, load_run_metadata, refresh_indexes, write_json
@@ -826,6 +828,11 @@ def config_to_run(config):
 
 
 def get_current_run_percentage(run):
+    work_dir = run.get("work_dir") if isinstance(run, dict) else getattr(run, "work_dir", None)
+    if work_dir:
+        progress = read_progress_file(os.path.join(work_dir, current_path, "progress.json"))
+        if progress is not None and progress.get("percentage") is not None:
+            return progress["percentage"]
     log = current_log(run)
     if not log:
         return 0
@@ -836,7 +843,7 @@ def get_current_run_percentage(run):
     match = match[-1]
     cur = int(match.split(" ")[0])
     total = int(match.split(" ")[2])
-    return (cur - 1) / total * 100
+    return (cur - 1) / total * 100 if total > 0 else 0
 
 
 def to_run(record):
@@ -846,6 +853,8 @@ def to_run(record):
     run.dir_path = record.result_dir
     run.run_uid = record.run_uid
     run.timestamp = int(record.submitted_at * 1000)
+    run.progress = read_progress_file(os.path.join(record.work_dir, current_path, "progress.json"))
+    run.log_tail = LOG_READER.tail(os.path.join(record.work_dir, current_path, "output.log"))
     if record.status == "Running":
         run.percentage = get_current_run_percentage(record)
     return run
@@ -897,13 +906,23 @@ async def get_run_list():
     return [run for run in archived if run.run_uid not in active_uids] + running
 
 
-@app.get("/run/{run_id}")
+@app.get("/run/{run_id}", response_model=Optional[RunStatusResponse])
 async def get_run(run_id: str):
     with run_lock:
         record = active_runs.get(run_id)
-        if record is not None:
-            return to_run(record)
-        return run_store.get(run_id)
+        archived = None if record is not None else run_store.get(run_id)
+    if record is not None:
+        return to_run(record)
+    if archived is not None:
+        progress_path = os.path.join(archived.dir_path, "progress.json")
+        if not os.path.isfile(progress_path):
+            progress_path = os.path.join(archived.dir_path, current_path, "progress.json")
+        archived.progress = read_progress_file(progress_path)
+        log_path = os.path.join(archived.dir_path, "output.log")
+        if not os.path.isfile(log_path):
+            log_path = os.path.join(archived.dir_path, current_path, "output.log")
+        archived.log_tail = LOG_READER.tail(log_path)
+    return archived
 
 
 def get_bug(bug_id):
@@ -1100,11 +1119,7 @@ def current_log(run: Optional[str] = None):
     target = active_run(run)
     if target is None:
         return ""
-    try:
-        with open(os.path.join(target.work_dir, current_path, "output.log")) as log:
-            return log.read()
-    except (FileNotFoundError, OSError):
-        return ""
+    return LOG_READER.tail(os.path.join(target.work_dir, current_path, "output.log"))
 
 
 @app.post("/bug/tag")

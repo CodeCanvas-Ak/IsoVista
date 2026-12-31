@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from analyze import collect, completed, load, sha256, verify_inputs
+from evidence import collect, completed, load, sha256, verify_inputs
 from protocol import CAPABILITIES, CAPTURE_INPUTS
 from capture import inspect_capture, plan_hashes
 

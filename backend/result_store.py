@@ -209,6 +209,8 @@ class Run:
         self.run_uid = run_uid or os.path.basename(str(dir_path))
         self.checker_results = checker_results
         self.bugs = list(bugs) if bugs else []
+        self.progress = None
+        self.log_tail = None
         if files is None:
             try:
                 files = os.listdir(dir_path) if dir_path else []

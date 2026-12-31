@@ -1,74 +1,27 @@
 """Rebuild register comparison figures and report from saved experiment measurements."""
 
 import argparse
-import csv
-import hashlib
-import json
 import statistics
 from collections import Counter
 from pathlib import Path
 
-import matplotlib
-import yaml
+from evidence import (
+    METRICS, STATUSES, VERDICTS, collect, completed, load, save_csv, sha256,
+    validate_measurement, verify_evidence, verify_experiment, verify_inputs, verify_limits,
+)
 
-from protocol import CAPABILITIES, CAPTURE_INPUTS, check_group, verify_checker, viper_hash_seed
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+except ImportError:
+    matplotlib = None
+    plt = None
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-
-VERDICTS = {"accept", "reject"}
-METRICS = ("wall_ms", "checker_ms", "peak_cgroup_bytes", "cpu_ms")
-STATUSES = VERDICTS | {"timeout", "oom", "error", "skipped"}
-
-
-def load(path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def verify_limits(actual, budget):
-    return (actual.get("memory_bytes") == budget["memory_mib"] * 1024 ** 2
-            and actual.get("swap_bytes") == 0
-            and (actual.get("cpu_period") or 0) > 0
-            and actual.get("cpu_quota") == budget["cpus"] * actual["cpu_period"])
-
-
-def validate_measurement(folder, case, job, budget, row):
-    if (any(row.get(key) != value for key, value in job.items()) or row["history_sha256"] != case["sha256"]
-            or row["status"] not in STATUSES
-            or row["limits_verified"] != verify_limits(row["limits"], budget)):
-        raise ValueError(f"Measurement identity or limits mismatch: {job['id']}")
-    if row["status"] in VERDICTS:
-        if row["result_path"] != "run_check/run.json":
-            raise ValueError(f"Missing Java archive reference: {job['id']}")
-        path = folder / row["result_path"]
-        record = load(path)
-        row.update(started_at=record.get("started_at"), ended_at=record.get("ended_at"))
-        checks = record["checker_results"]
-        if "parsed_sha256" in row:
-            check = verify_checker(record, job)
-            if row["parsed_sha256"] != check["history_sha256"]:
-                raise ValueError(f"Parsed history mismatch: {job['id']}")
-        if (record["history_source_sha256"] != case["sha256"]
-                or sha256(path.with_name("history_source.txt")) != case["sha256"]
-                or len(checks) != 1 or checks[0]["checker"] != job["checker"]
-                or checks[0]["status"] != row["status"] or checks[0]["duration_ms"] != row["checker_ms"]
-                or checks[0]["stages_ms"] != row["stages_ms"]):
-            raise ValueError(f"Java archive mismatch: {job['id']}")
-
-
-def save_csv(path, columns, rows):
-    with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
+POINT_FIELDS = ["generator", "sessions", "txns_per_session", "read_ratio", "distribution"]
+OBSERVED_FIELDS = ["case", "checker", "verdict", "count", "transactions", "seed", "db_isolation",
+                   "keys", "ops_per_txn", "plan_sha256", *POINT_FIELDS]
+SIZE_FIELDS = ["transactions", "checker", "verdict", "generator", "db_isolation"]
 
 
 def table_stats(group, field):
@@ -80,151 +33,6 @@ def table_stats(group, field):
             f"{field}_max": values[-1] if values else None,
             f"{field}_p95": values[rank] if values else None,
             f"{field}_count": len(values)}
-
-
-def verify_inputs(config, root, *, frozen):
-    """Verify the source or staged copy against the delivery configuration."""
-    if "input_sha256" not in config:
-        return
-    pins = config["input_sha256"]
-    if not isinstance(pins, dict) or set(pins) != {case["id"] for case in config["cases"]}:
-        raise ValueError("Input hashes must cover exactly the configured cases")
-    for case in config["cases"]:
-        name = case["id"]
-        files = {"history": f"inputs/{name}.txt"} if config["schema_version"] == 1 else {
-            key: f"plans/{name}/{key}.json" for key in CAPTURE_INPUTS if key in case}
-        if not isinstance(pins[name], dict) or set(pins[name]) != set(files):
-            raise ValueError(f"Invalid input hashes for {name}")
-        for key, relative in files.items():
-            if sha256(root / (relative if frozen else case[key])) != pins[name][key]:
-                raise ValueError(f"Changed delivery input: {name}/{key}")
-
-
-def verify_evidence(archive, case):
-    name = case["id"]
-    evidence = case["evidence"]
-    for path, digest in evidence.items():
-        if sha256(archive / path) != digest:
-            raise ValueError(f"Changed capture evidence: {path}")
-    if case.get("capture_error"):
-        return
-    if (archive / "captures" / name / "incomplete").exists():
-        raise ValueError(f"Incomplete capture: {name}")
-    summary = load(archive / "captures" / name / "capture.json")
-    if (summary["status"] != "complete" or summary["requested_isolation"] != case["db_isolation"]
-            or summary["committed"] != case["transactions"] or summary["plan_sha256"] != case["plan_sha256"]
-            or evidence[f"plans/{name}/plan.json"] != case["plan_sha256"]
-            or evidence[f"captures/{name}/history.txt"] != case["sha256"]
-            or summary["history_sha256"] != case["sha256"]):
-        raise ValueError(f"Capture summary mismatch: {name}")
-    if case["expected"] != "unknown":
-        # Each controlled witness defines its own read slots, possibly across sessions.
-        from capture import controlled_reads, inspect_capture
-        from directed import GENERATORS
-        plan = archive / "plans" / name
-        observed = archive / "captures" / name
-        document = load(plan / "plan.json")
-        if document.get("generator") in GENERATORS:
-            reads = inspect_capture(dict(case, schedule="schedule.json"), plan, observed)["reads"]
-        else:
-            events = [json.loads(line) for line in (observed / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
-            reads = controlled_reads(events, observed / "history.txt", case["db_isolation"],
-                                     document["sessions"], load(plan / "schedule.json"))
-        if reads != case.get("reads"):
-            raise ValueError(f"Capture read mismatch: {name}")
-
-
-def verify_experiment(archive, manifest):
-    path = archive / "experiment.yaml"
-    if sha256(path) != manifest["config_sha256"]:
-        raise ValueError("Experiment configuration changed")
-    config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    verify_inputs(config, archive, frozen=True)
-    check_group(config["checkers"], capture=config["schema_version"] == 2)
-    seed = manifest.get("viper_hash_seed")
-    if viper_hash_seed(config) != seed or (seed is not None and type(seed) is not int):
-        raise ValueError("Experiment Viper hash seed changed")
-    if config["schema_version"] != manifest["schema_version"] or config["budget"] != manifest["budget"]:
-        raise ValueError("Experiment schema or budget changed")
-    for source, case in zip(config["cases"], manifest["cases"], strict=True):
-        if any(case.get(k) != source.get(k) for k in ("id", "expected", "db_isolation")):
-            raise ValueError("Case identity changed")
-        if config["schema_version"] == 2:
-            verify_evidence(archive, case)
-    expected = Counter((case["id"], checker, repeat) for case in config["cases"]
-                       for checker in config["checkers"] for repeat in range(1, config["repeats"] + 1))
-    if expected != Counter((job["case"], job["checker"], job["repeat"]) for job in manifest["jobs"]):
-        raise ValueError("Scheduled measurements differ from the experiment configuration")
-
-
-def collect(archive, manifest):
-    cases = {case["id"]: case for case in manifest["cases"]}
-    if "config_sha256" in manifest:
-        verify_experiment(archive, manifest)
-    parameters = {}
-    for case in cases.values():
-        if case.get("capture_error"):
-            continue
-        if "plan" in case:
-            plan = load(archive / case["plan"])
-            parameters[case["id"]] = dict(plan["parameters"], generator=plan.get("generator"))
-        if sha256(archive / case["history"]) != case["sha256"]:
-            raise ValueError(f"History snapshot mismatch: {case['id']}")
-    rows = []
-    for job in manifest["jobs"]:
-        source = archive / "runs" / job["id"] / "measurement.json"
-        case = cases[job["case"]]
-        if source.exists() and not case.get("capture_error"):
-            row = load(source)
-            validate_measurement(source.parent, case, job, manifest["budget"], row)
-            if "capabilities" in manifest and row["status"] in VERDICTS:
-                if (manifest["capabilities"][job["checker"]] != CAPABILITIES[job["checker"]]
-                        or not row.get("parsed_sha256") or not row["limits_verified"]):
-                    raise ValueError(f"Unverified checker or limits: {job['id']}")
-                limits = (source.parent / "limits.txt").read_text(encoding="ascii").splitlines()
-                if row["limits"] != {key: int(value) for key, value in (line.split("=") for line in limits)}:
-                    raise ValueError(f"Raw limits mismatch: {job['id']}")
-                seed = manifest.get("viper_hash_seed") if job["checker"] == "Viper" else None
-                if row["limits"].get("viper_hash_seed") != seed:
-                    raise ValueError(f"Viper hash seed mismatch: {job['id']}")
-                usage = (source.parent / "usage.txt").read_text(encoding="ascii").splitlines()
-                raw = {key: int(value) for key, value in (line.split("=") for line in usage)}
-                if (row["peak_cgroup_bytes"] != raw.get("peak_bytes")
-                        or row.get("cpu_ms") != raw.get("cpu_ms") or raw.get("oom_kill", 0)):
-                    raise ValueError(f"Raw cgroup usage mismatch: {job['id']}")
-        else:
-            row = {**job, "status": "missing", "limits_verified": False, "detail": "Measurement missing",
-                   "wall_ms": None, "checker_ms": None, "peak_cgroup_bytes": None, "stages_ms": {},
-                   "history_sha256": case["sha256"]}
-        if case.get("capture_error"):
-            row.update(status="not_scheduled", detail=case["capture_error"])
-        point = parameters.get(case["id"], {})
-        requested = point["sessions"] * point["transactions"] if "sessions" in point and "transactions" in point else None
-        row.update(viper_hash_seed=row.get("limits", {}).get("viper_hash_seed"),
-                   expected=case["expected"], transactions=case["transactions"], requested=requested,
-                   generator=point.get("generator"), sessions=point.get("sessions"),
-                   txns_per_session=point.get("transactions"), read_ratio=point.get("readRatio"),
-                   distribution=point.get("distribution"), seed=point.get("seed"), keys=point.get("keys"), ops_per_txn=point.get("operations"),
-                   db_isolation=case.get("db_isolation"), plan_sha256=case.get("plan_sha256"),
-                   record=f"../runs/{job['id']}/measurement.json")
-        rows.append(row)
-    fingerprints = {}
-    for row in rows:
-        if row.get("parsed_sha256"):
-            fingerprints.setdefault(row["history_sha256"], set()).add(row["parsed_sha256"])
-    for row in rows:
-        row["input_mismatch"] = len(fingerprints.get(row["history_sha256"], ())) > 1
-    return rows
-
-
-def completed(row):
-    return row["status"] in VERDICTS and row["limits_verified"] and not row.get("input_mismatch")
-
-
-POINT_FIELDS = ["generator", "sessions", "txns_per_session", "read_ratio", "distribution"]
-OBSERVED_FIELDS = ["case", "checker", "verdict", "count", "transactions", "seed", "db_isolation",
-                   "keys", "ops_per_txn", "plan_sha256", *POINT_FIELDS]
-SIZE_FIELDS = ["transactions", "checker", "verdict", "generator", "db_isolation"]
 
 
 def observed_summary(rows):
@@ -354,7 +162,7 @@ def phase_table(stages, rows):
     return lines
 
 
-def report(directory, manifest, rows, summary, stages):
+def report(directory, manifest, rows, summary, stages, with_plots=True):
     limits = manifest["budget"]
     all_verified = all(row["limits_verified"] for row in rows)
     known = [r for r in rows if r["expected"] != "unknown"]
@@ -446,15 +254,17 @@ def report(directory, manifest, rows, summary, stages):
         lines += ["", "[Per-size summary](by-size.csv) pools the capture medians by committed size, checker, verdict, generator and database isolation. "
                   "It includes all seeds and other workload parameters at each size.",
                   "", "## Execution and completion", "",
-                  "Java intervals use timestamped CLI records. Missing intervals are omitted. Completion counts all planned jobs.",
-                  "", "![Java intervals and completion](timeline.svg)"]
+                  "Java intervals use timestamped CLI records. Missing intervals are omitted. Completion counts all planned jobs."]
+        if with_plots:
+            lines += ["", "![Java intervals and completion](timeline.svg)"]
     lines += ["", "## Measurements", "", "- [Per-run verdict and resource table](measurements.csv)",
               "- [Median, P95, range and sample counts](summary.csv)", "- [Phase data](stages.csv)",
               f"- Missing peaks: {sum(row['peak_cgroup_bytes'] is None for row in rows)}. "
               f"Missing phase data: {sum(not row['stages_ms'] for row in rows)}. "
-              f"Runs with overlapping phases: {len({row['id'] for row in stages if row['overlap']})}.",
-              "", "![Wall time](time.svg)", "", "![Container memory](memory.svg)", "", "![Stage time](stages.svg)",
-              "", "## Evidence", "", "- [Run plan and environment](../manifest.json)"]
+              f"Runs with overlapping phases: {len({row['id'] for row in stages if row['overlap']})}.", ""]
+    if with_plots:
+        lines += ["![Wall time](time.svg)", "", "![Container memory](memory.svg)", "", "![Stage time](stages.svg)", ""]
+    lines += ["## Evidence", "", "- [Run plan and environment](../manifest.json)"]
     for row in rows:
         if row["status"] in {"missing", "not_scheduled"}:
             continue
@@ -467,7 +277,9 @@ def report(directory, manifest, rows, summary, stages):
 
 
 def analyze(archive):
-    matplotlib.rcParams["svg.hashsalt"] = "isovista-experiment-v1"
+    with_plots = plt is not None
+    if with_plots:
+        matplotlib.rcParams["svg.hashsalt"] = "isovista-experiment-v1"
     manifest = load(archive / "manifest.json")
     rows = collect(archive, manifest)
     summary, stages = summarize(rows)
@@ -477,10 +289,10 @@ def analyze(archive):
              "status", "limits_verified", "wall_ms", "checker_ms", "peak_cgroup_bytes", "cpu_ms", "history_sha256", "detail",
              "parsed_sha256", "input_mismatch", "db_isolation", "plan_sha256", "requested", "seed", "keys", "ops_per_txn",
              "started_at", "ended_at", "record", "viper_hash_seed", *POINT_FIELDS], rows)
+    metric_columns = [
+        metric + "_" + stat for metric in METRICS
+        for stat in ("median", "min", "max", "p95", "count")]
     if any(row["expected"] == "unknown" for row in rows):
-        metric_columns = [
-            metric + "_" + stat for metric in METRICS
-            for stat in ("median", "min", "max", "p95", "count")]
         observed = list(observed_summary(rows))
         save_csv(directory / "observed.csv", OBSERVED_FIELDS + metric_columns, observed)
     save_csv(directory / "summary.csv", list(summary[0]), summary)
@@ -488,21 +300,28 @@ def analyze(archive):
     cases = sorted((case for case in manifest["cases"] if case["expected"] != "unknown"),
                    key=lambda case: (case["transactions"] or 0, case["id"]))
     checkers = sorted({job["checker"] for job in manifest["jobs"]})
-    if cases:
-        metric_plot(directory, summary, cases, checkers, "wall_ms", 1000, "time.svg", "End-to-end time (s)")
-        metric_plot(directory, summary, cases, checkers, "peak_cgroup_bytes", 1024 ** 2, "memory.svg", "Cgroup peak (MiB)")
-        known_ids = {row["id"] for row in rows if row["expected"] != "unknown"}
-        stage_plot(directory, [stage for stage in stages if stage["id"] in known_ids])
-    else:
-        from observations import scatter, stages_by_size, timeline
+    if with_plots:
+        if cases:
+            metric_plot(directory, summary, cases, checkers, "wall_ms", 1000, "time.svg", "End-to-end time (s)")
+            metric_plot(directory, summary, cases, checkers, "peak_cgroup_bytes", 1024 ** 2, "memory.svg", "Cgroup peak (MiB)")
+            known_ids = {row["id"] for row in rows if row["expected"] != "unknown"}
+            stage_plot(directory, [stage for stage in stages if stage["id"] in known_ids])
+        else:
+            from observations import scatter, stages_by_size, timeline
+            if not any(row["expected"] == "unknown" for row in rows):
+                observed = []
+            save_csv(directory / "by-size.csv", SIZE_FIELDS + ["captures", "checks"]
+                     + metric_columns, size_summary(observed))
+            save_plot(directory, "time.svg", scatter(observed, [
+                ("wall_ms", "End-to-end time (s)", 1000), ("checker_ms", "Checker time (s)", 1000)]))
+            save_plot(directory, "memory.svg", scatter(observed, [("peak_cgroup_bytes", "Cgroup peak (MiB)", 1024 ** 2)]))
+            save_plot(directory, "timeline.svg", timeline(rows, summary))
+            stage_plot(directory, stages_by_size(rows, stages))
+    elif not cases:
+        observed = list(observed_summary(rows))
         save_csv(directory / "by-size.csv", SIZE_FIELDS + ["captures", "checks"]
                  + metric_columns, size_summary(observed))
-        save_plot(directory, "time.svg", scatter(observed, [
-            ("wall_ms", "End-to-end time (s)", 1000), ("checker_ms", "Checker time (s)", 1000)]))
-        save_plot(directory, "memory.svg", scatter(observed, [("peak_cgroup_bytes", "Cgroup peak (MiB)", 1024 ** 2)]))
-        save_plot(directory, "timeline.svg", timeline(rows, summary))
-        stage_plot(directory, stages_by_size(rows, stages))
-    return report(directory, manifest, rows, summary, stages)
+    return report(directory, manifest, rows, summary, stages, with_plots=with_plots)
 
 
 if __name__ == "__main__":

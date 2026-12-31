@@ -4,7 +4,7 @@ import history.History;
 import history.Operation;
 import history.Session;
 import history.Transaction;
-import javafx.util.Pair;
+import util.Pair;
 import lombok.SneakyThrows;
 
 import java.nio.file.Files;

@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from analyze import sha256
+from evidence import sha256
 from run import JAR, ROOT, docker_json, write_json
 
 LEVELS = {"rc": "TRANSACTION_READ_COMMITTED", "rr": "TRANSACTION_REPEATABLE_READ",

@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import util.BuildInfo;
 import util.HistoryFingerprint;
 import util.Profiler;
+import util.RuntimeStageRecorder;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -35,6 +36,8 @@ public final class RunArchiver {
             }
         }
 
+        RuntimeStageRecorder.updateStage("Archive");
+        RuntimeStageRecorder.completeProgress();
         RunArtifacts.stopRecording();
 
         Properties archivedConfig = config.copyProperties();

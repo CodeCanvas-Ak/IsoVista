@@ -82,6 +82,7 @@ public final class CheckOrchestrator {
                         LOG.warn("Checker {} ended with status {}: {}", tag, result.getStatus(), result.getError());
                 }
             }
+            RuntimeStageRecorder.advanceProgress(1);
         }
         return bugCount;
     }

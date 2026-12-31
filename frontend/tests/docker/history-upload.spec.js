@@ -129,6 +129,11 @@ for (const scenario of cases) {
     }, {timeout: 60_000, message: `Wait for archived run ${uid}`}).toMatch(/^(Finished|Failed|Stopped)$/)
     const run = await (await request.get(runURL)).json()
     expect(run.status).toBe(scenario.status)
+    if (scenario.status === 'Finished') {
+      expect(run.progress).toMatchObject({finished: true, stage: 'Archive', percentage: 100})
+      expect(typeof run.log_tail).toBe('string')
+      expect(run.log_tail.length).toBeGreaterThan(0)
+    }
     expect(run.checker_results ?? []).toEqual(scenario.verdict
       ? [expect.objectContaining({checker: scenario.checker ?? 'PolySI', status: scenario.verdict})]
       : [])

@@ -14,7 +14,7 @@ import config.Config;
 import history.History;
 import history.Operation;
 import history.Transaction;
-import javafx.util.Pair;
+import util.Pair;
 import lombok.Data;
 import lombok.SneakyThrows;
 import org.apache.commons.lang3.tuple.Triple;

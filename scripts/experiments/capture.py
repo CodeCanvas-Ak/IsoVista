@@ -11,7 +11,7 @@ from collections import defaultdict, deque
 import directed
 import version_order as vo
 import dependency_graph as graph
-from analyze import load, sha256, verify_evidence, verify_inputs
+from evidence import load, sha256, verify_evidence, verify_inputs
 from protocol import CAPABILITIES, CAPTURE_INPUTS
 
 ISOLATIONS = {

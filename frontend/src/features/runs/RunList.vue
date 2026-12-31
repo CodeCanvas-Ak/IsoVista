@@ -5,6 +5,7 @@ import {download_run, get_current_log, get_run_list, stop_run} from "@/api/api.j
 import {saveDownload} from '@/utils/download.js';
 import {extractErrorMessage} from '@/utils/errorMessage.js';
 import {runStatus} from './runStatus.js';
+import {toProgressDisplay} from '@/api/runProgress';
 import { useRouter } from 'vue-router'
 
 const router = useRouter()
@@ -14,19 +15,24 @@ const tableData = ref([])
 async function get_runs() {
   try {
     const {data} = await get_run_list()
-    tableData.value = data.map(run => ({
-      id: run.run_id,
-      uid: run.run_uid ?? String(run.run_id),
-      dbType: run.db_type,
-      dbIsolation: run.db_isolation,
-      checkerIsolation: run.checker_isolation,
-      histCount: run.hist_count,
-      bugCount: run.bug_count,
-      status: run.status,
-      presentation: runStatus(run),
-      percentage: Math.round(run.percentage || 0),
-      date: run.timestamp,
-    }))
+    tableData.value = data.map(run => {
+      const display = toProgressDisplay(run, run.status === 'Running')
+      return {
+        id: run.run_id,
+        uid: run.run_uid ?? String(run.run_id),
+        dbType: run.db_type,
+        dbIsolation: run.db_isolation,
+        checkerIsolation: run.checker_isolation,
+        histCount: run.hist_count,
+        bugCount: run.bug_count,
+        status: run.status,
+        presentation: runStatus(run),
+        percentage: Math.round(run.percentage || 0),
+        progressBarPercent: display.percent == null ? null : Math.round(display.percent),
+        stageLabel: display.stageLabel,
+        date: run.timestamp,
+      }
+    })
   } catch {
     ElMessage.error('Could not refresh the runs list.')
   }
@@ -127,8 +133,9 @@ watch([dialogVisible, logRunUid], ([open, uid], _previous, onCleanup) => {
           </el-table-column>
           <el-table-column label="Status" width="190">
             <template #default="{ row }">
-              <el-progress v-if="row.status === 'Running'" :percentage="row.percentage" />
+              <el-progress v-if="row.status === 'Running' && row.progressBarPercent != null" :percentage="row.progressBarPercent" />
               <el-tag v-else :type="row.presentation.type">{{ row.presentation.label }}</el-tag>
+              <div v-if="row.stageLabel" style="font-size: 12px; color: var(--el-text-color-secondary)">{{ row.stageLabel }}</div>
             </template>
           </el-table-column>
           <el-table-column label="Operations" width="235">

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from analyze import sha256
+from evidence import sha256
 from protocol import CATALOG
 from run import JAR, ROOT, docker_json, write_json
 

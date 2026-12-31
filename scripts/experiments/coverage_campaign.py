@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 import directed
-from analyze import load, sha256
+from evidence import load, sha256
 from capture import ISOLATIONS
 from protocol import CAPABILITIES
 from register_coverage import FEATURES, generated_candidates, report, select, summarize

@@ -10,6 +10,7 @@ import history.History;
 import history.Operation;
 import history.Session;
 import history.Transaction;
+import util.Pair;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -73,11 +74,10 @@ public final class ElleMemoryTransport {
 
         ArrayNode abortedNode = root.putArray("abortedWrites");
         for (Object item : history.getAbortedWrites()) {
-            if (!(item instanceof javafx.util.Pair)) {
+            if (!(item instanceof Pair<?, ?> pair)) {
                 throw new IllegalArgumentException("Unexpected abortedWrites entry type: "
                         + (item == null ? "null" : item.getClass().getName()));
             }
-            javafx.util.Pair<?, ?> pair = (javafx.util.Pair<?, ?>) item;
             ObjectNode a = abortedNode.addObject();
             a.put("key", requireInteger(pair.getKey(), "abortedWrites.key"));
             putValue(a, requireElleValue(pair.getValue()));

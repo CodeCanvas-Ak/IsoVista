@@ -30,11 +30,6 @@
             <scope>provided</scope>
         </dependency>
         <dependency>
-            <groupId>org.openjfx</groupId>
-            <artifactId>javafx-base</artifactId>
-            <version>11</version>
-        </dependency>
-        <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
             <version>5.9.2</version>
@@ -126,6 +121,19 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <excludes>
+                    <exclude>libminisat_lib_shared_ser.so</exclude>
+                    <exclude>libminisat_lib_shared_si.so</exclude>
+                    <exclude>libmonosat.so</exclude>
+                    <exclude>libsmtchecker-ser.so</exclude>
+                    <exclude>libsmtchecker-si.so</exclude>
+                    <exclude>libz3.so</exclude>
+                </excludes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

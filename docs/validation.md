@@ -14,6 +14,162 @@
 
 2026-12-31 IsoVista 2.0 **P3 分层与运行证据治理**实测（P2 `d2429db` 已在 `origin/main`；本轮不改 JAR 瘦身/JavaFX 移除等 P4 内容）：`Main.runPrepared` 按「计划/导入准备 → 采集与冻结 → 检查编排 → 归档发布」拆分为 [RunPreparer.java](../src/main/java/run/RunPreparer.java)、[RunCollector.java](../src/main/java/run/RunCollector.java)、[CheckOrchestrator.java](../src/main/java/run/CheckOrchestrator.java)、[RunArchiver.java](../src/main/java/run/RunArchiver.java) 四阶段并由 [RunOrchestrator.java](../src/main/java/run/RunOrchestrator.java) 串接，`Main` 收敛为保留 picocli 与全部兼容入口的薄壳；入口生成不可变类型化 [RunConfig.java](../src/main/java/run/RunConfig.java)，旧实现通过 `copyProperties()` 获取独立 `Properties` 副本。因容器离线 m2 无 ArchUnit，依赖架构规则用纯 Java class 常量池类型引用契约测试 [LayeredDependencyArchitectureTest.java](../src/test/java/checker/LayeredDependencyArchitectureTest.java) 实现（非 slow、非 native，显式进入 L1 与 L2）。OOM/超时/失败统一按「可归因证据优先级 1 `oom` → 优先级 2 `timeout` → 优先级 3 `error`」归因并覆盖 Java 隔离 worker、实验脚本与 Web 三侧，同时补齐进程树杀净竞态加固与暂存反例句柄非 GC 清理。最终源码树 L0（2.194s）、L1（关键路径 36.93s，244 项默认非原生 0 跳过）、L2 三流（非原生 275 + 原生 50 = 325 项 JUnit 全 0 跳过）、`reg --strict`（109/109）、本地 L3 与全局 `--illegal-native-access=deny` strict（109/109）全部通过。详细数据、基线测试 PID 1 僵尸根因对照与未验证边界见下节。
 
+2026-12-31 IsoVista 2.0 **P4 工程与性能优化**实测（P0–P3 已在 `origin/main` 的 `5abd7de`；本轮只做 P4，不改变检查器判定算法语义）：在 [pom.xml](../pom.xml) `<resources>` 精确排除六个根目录业务 `.so`（跟踪的 `Dockerfile` 仍将其部署到 `/lib/x86_64-linux-gnu/`），移除 `org.openjfx:javafx-base:11` 并将六处生产引用与测试 `PolySIProbeChecker` 统一迁移至不可变 [Pair.java](../src/main/java/util/Pair.java)；胖包从干净 `5abd7de` 基线的 **42,719,735 B（40.739 MiB）** 降至 **24,344,067 B（23.216 MiB，减少 43.03%）**。新增原子写进度 [RunProgress.java](../src/main/java/util/RunProgress.java) 与游标式有界日志尾读 [run_progress.py](../backend/run_progress.py)，接口暴露 `progress`/`log_tail` 并保持 `metadata.json` 最后发布的终态语义不变；抽出零绘图依赖的 [evidence.py](../scripts/experiments/evidence.py) 并把 `evidence_sha256` 纳入实验续跑指纹（跨版本或旧格式 manifest 拒绝静默 `--resume`，旧档离线分析不受影响）。性能 A/B 全部采用 `isovista:p3-local` 下 `--cpus 2 --memory 3g --memory-swap 3g` 全新 `--rm` 容器、同冻结历史、同资源预算与对称交错 `ABBAABABBAAB`（12 样本、每臂 6 个）：AppCDS 启动 `--list-checkers` 墙钟 **-22.14%**、`Main` 墙钟 **-23.91%**（均 IQR 不重叠，但 `Main` 的 GC 次数/暂停总时长/cgroup 内存峰值也显著偏高、绝对增量小，作为可选 JVM 参数记录、不改默认启动参数）；COH 紧凑对象头在 `si_accept_8k` 大堆负载上使 GC 后堆均值 **-11.72%**、GC 次数 **-15.52%**、GC 暂停总时长 **-18.78%**（均 IQR 不重叠），墙钟 -7.05% IQR 重叠（同样只记为可选参数，默认保持关闭）；减少重复序列化候选 `WorkerInputSnapshot` 虽使 GC 次数 -33.33%，但 `work_wall_ms` 中位仅降 **2.49%**（IQR 不重叠），未达预声明的 **≥3%** 门槛，**已撤回、不并入生产**；正式交错 A/B 未证明 JAR 瘦身有启动墙钟收益（`--list-checkers` +4.99%，IQR 重叠，确定收益在包体积本身）。JDBC 调度线程未经交错对照**未**替换为虚拟线程。最终候选树 L0（首轮 2.758s，文档终态复跑记录见下表）、L1（36.48s）、`reg --strict`（109/109）、L2 三流（非原生 283 + 原生 50 = 333 项 JUnit 全 0 跳过）、本地 L3（strict 109/109、真实链路 IT、Docker Web 5 项含新增进度断言）与全局 deny strict（109/109 零警告）全部通过。详细数据、本轮顺带修复的 2 个 `response_model` 真实 bug 与未验证边界见下节。
+
+## 工程与性能优化及验收边界（IsoVista 2.0 P4）
+
+### 五块范围取舍与保护边界核对
+
+| P4 计划项 | 落地实现与验收证据 | 取舍结论 |
+| --- | --- | --- |
+| 1. JAR 瘦身 | [pom.xml](../pom.xml) `<build><resources>` 仅对 `src/main/resources` 精确 `<exclude>` 六个根目录业务库：`libminisat_lib_shared_ser.so`、`libminisat_lib_shared_si.so`、`libmonosat.so`、`libsmtchecker-ser.so`、`libsmtchecker-si.so`、`libz3.so`。保留六个库的源码位置与运行镜像系统部署路径（跟踪的 `Dockerfile` 第 24 行 `COPY src/main/resources/lib* /lib/x86_64-linux-gnu/` 不变）及 JNA 全部平台 `jnidispatch` 库（包内 26 个齐全）。新增非 slow 契约测试 [PackagedResourcesContractTest.java](../src/test/java/util/PackagedResourcesContractTest.java)（2 项，L1/L2 通过） | **并入生产**（确定收益为包体积 -43.03%，启动墙钟收益未证明） |
+| 2. 移除 JavaFX | 六处生产引用（`C4.java`、`C4List.java`、`C4/graph/Graph.java`、`History.java`、`TextHistorySerializer.java`、`ElleMemoryTransport.java`）与测试 `PolySIProbeChecker.java` 全部由 `javafx.util.Pair` 改为 [Pair.java](../src/main/java/util/Pair.java)（`util.Pair`），删除 `pom.xml` 的 `org.openjfx:javafx-base:11`。`Pair` 为 `final` 不可变值对象、`Serializable`（`serialVersionUID=1L`）、允许 null 键值、提供 `of`/`getKey`/`getValue`、`hashCode` 种子 7 两次 `31*r+...`（`(null,null)` 哈希为 6727）、`equals` null 安全、`toString` 为 `key=value`；保留采集期可变模型不动。`PairTest` 与既有 `HistoryLoaderSerializerTest`、`ElleValueSemanticsTest`、C4 回归在 L1/L2 全过 | **并入生产**（源码与 `pom.xml` 中 `javafx` 检索 0 命中；包内 `javafx` 条目 0） |
+| 3. Web 进度与前端类型 | Java 侧 [RunProgress.java](../src/main/java/util/RunProgress.java)、[RuntimeStageRecorder.java](../src/main/java/util/RuntimeStageRecorder.java)、[RunOrchestrator.java](../src/main/java/run/RunOrchestrator.java)、[CheckOrchestrator.java](../src/main/java/run/CheckOrchestrator.java)、[RunArchiver.java](../src/main/java/run/RunArchiver.java)：每个任务在 `current/progress.json` 原子更新（写 `.tmp` 后 `ATOMIC_MOVE`、回退 `REPLACE_EXISTING`、`finally` 清 tmp、写方法 `synchronized`、percentage 0–100 两位小数单调不减、总量未知时为 `null`、`stages` 截断保留最近 32 条；`createCSV` 仅在 `progress == null` 时初始化，避免覆盖显式配置的进度路径）。`RunOrchestrator` 在计划准备后设置总工作量 `nBatch*historyNum*(1+checkerUnits)+1`（末尾预留 1 使运行中不提前到 100%），采集与每 checker 循环末推进计数，归档前更新 `Archive` 阶段并 `completeProgress()`，使归档根目录 `progress.json` 为 `{finished:true, stage:"Archive", percentage:100.0}` 并纳入 manifest artifacts；`stdin` 配置与 **`metadata.json` 最后原子发布且 `status` 终态语义均不变**（`RunProgress` 从不写 `metadata.json`）。Python 侧 [run_progress.py](../backend/run_progress.py)、[main.py](../backend/main.py)、[result_store.py](../backend/result_store.py)：`LogTailReader` 按游标增量读（LRU 缓存上限 256 文件，inode/dev 变化或文件缩小识别轮转/截断，单次最多增量读 64 KiB，缓存尾 32 Ki 字符幂等返回字符串，UTF-8 不完整尾字节留到下次完整后再读，`\r\n` 归一），`get_run` 在 `run_lock` 内只取记录引用、**锁外**读 `progress.json`（限 64 KiB 并做结构/数值净化）与日志尾部；`current_log` 签名与行为兼容（改走游标尾读），`percentage` 优先取 `progress.json`（缺失回退旧日志正则并加 `total>0` 防除零）。前端加 devDependency `typescript: 5.9.3`（`build` 仍为 `vite build`），新增 [generate_openapi_types.py](../scripts/generate_openapi_types.py)（支持 `--check`）、`frontend/src/api/openapi-types.d.ts`（已提交且由 backend 测试校验与 FastAPI schema 同步）与 [runProgress.ts](../frontend/src/api/runProgress.ts)（纯 `import type` 可擦除 TS 消费 `RunStatusResponse`/`RunProgressModel`）；[RunList.vue](../frontend/src/features/runs/RunList.vue) 对 Running 且有百分比画 `el-progress`、未知百分比只显示阶段标签，[RunView.vue](../frontend/src/features/runs/RunView.vue) 显示阶段、进度条与限高滚动 `logTail`。C1 工具适配代码 [C1SampleAdapter.java](../src/test/java/c1sample/C1SampleAdapter.java)（168 行）+ [C1SampleExtension.java](../src/test/java/c1sample/C1SampleExtension.java)（18 行）= **186 行 ≤ 200 行**预算 | **并入生产**（顺带修复下述 2 个 `response_model` 真实 bug 并固化回归测试） |
+| 4. 实验脚本整理 | 新增 [evidence.py](../scripts/experiments/evidence.py)（不 import `matplotlib`/`analyze`，含 `VERDICTS`/`METRICS`/`STATUSES` 及 `load`/`write_json`/`sha256`/`verify_limits`/`validate_measurement`/`save_csv`/`verify_inputs`/`verify_evidence`/`verify_experiment`/`collect`/`completed`）；重写 [analyze.py](../scripts/experiments/analyze.py) 从 `evidence` 导入并重导出全部原有纯函数/常量（老导入 100% 兼容），`matplotlib` 用 `try/except ImportError` 容错为 `None`：无 matplotlib 时离线分析跳过 SVG 且 `report.md` 不写未生成的 `.svg` 链接，其余 CSV/`report.md` 照常产出，有 matplotlib 时绘图与 CLI 完全不变。[run.py](../scripts/experiments/run.py) 顶层改从 `evidence` 导入（不再 import `analyze`），`plan` 新增 `evidence_sha256`（`evidence.py` 内容哈希），续跑时 `plan != previous` 拒绝一切跨执行版本及缺 `evidence_sha256` 旧格式 manifest 的 `--resume`；运行结束在函数内惰性 `from analyze import analyze`（离线 `analyze(archive)` 不校验 runner 指纹，旧档仍可离线分析）。7 个非绘图模块顶层改为 `from evidence import ...`，`write_json` 语义与原实现逐字节一致，未增删任何 CLI `--flag` | **并入生产**（experiments 178/178 通过，新增 [test_evidence.py](../scripts/experiments/test_evidence.py) 4 项） |
+| 5. 性能试验 | 三组计划内 A/B（紧凑对象头、AppCDS、减少重复序列化）全部按同冻结历史、同资源预算、对称交错协议完成，报告墙钟、堆、RSS、GC 与判定；另补充 JAR 瘦身 `--list-checkers` 交错 A/B 与 AppCDS strict 109 一致性验证（详见下节）。**减少重复序列化候选 `WorkerInputSnapshot` 未达预声明门槛，已从生产源码完整撤回**：`CheckRequest.java`、`CheckerRunner.java`、`IsolatedCheckerRunner.java` 恢复至 HEAD 字节，删除 `WorkerInputSnapshot.java` 与其测试，`CheckOrchestrator.java` 相对 HEAD 仅保留一行 `RuntimeStageRecorder.advanceProgress(1);`，候选源码仅归档在本地 gitignored 的 `.local/p4-perf/rejected-snapshot/`。COH 与 AppCDS 均为 JVM 运行时参数，**不改** `run.sh`/`Dockerfile` 默认启动参数；未经交错分布对照，JDBC 调度线程**未**替换为虚拟线程 | **部分采纳**：COH/AppCDS 仅作可选 JVM 参数记录；序列化快照撤回；JDBC 虚拟线程不做 |
+
+保护边界：跟踪的 `Dockerfile`、`scripts/standalone/test-env.Dockerfile`、`third_party/`、`ROADMAP.md`、`Config.java`、`AGENTS.md` **0 改动**（`pom.xml` 仅上述计划内 `<resources>` 排除与删 `javafx-base:11` 改动；未往 `Config.java` 增加任何配置键）。
+
+### Web `response_model` 两个真实 bug 的发现与修复（固化自动回归）
+
+本轮给 `/run/{run_id}` 加 `response_model` 后，用路由自身的 `secure_cloned_response_field or response_field` 调真实 `fastapi.routing.serialize_response` 做端到端序列化实测，发现并修复了两个一旦上线就会造成线上故障的真实 bug（均已写入 [test_run_progress.py](../backend/test_run_progress.py) 的 `test_fastapi_route_response_model_serializes_run_objects_and_none` 等回归测试）：
+
+1. **缺 `from_attributes=True` 导致对 `Run` 实例返回 500**：最初 `RunStatusResponse.model_config` 只有 `ConfigDict(extra="allow")`，实测 `TypeAdapter(Optional[RunStatusResponse]).validate_python(Run实例)` 抛 `ValidationError`（`Input should be a valid dictionary or instance of RunStatusResponse`）——接上 `response_model` 后 `/run/{run_id}` 对 `Run` 对象会 500。改为 `ConfigDict(extra="allow", from_attributes=True)` 后 `Run` 对象与 `None` 均可正常序列化。
+2. **Pydantic v2 `extra="allow"` 在 `from_attributes` 下不透传对象额外属性，静默裁剪 11 个详情字段**：只声明 8 个字段（`run_id`/`run_uid`/`status`/`percentage`/`progress`/`log_tail`/`error`/`dir_path`）时，实测 `serialize_response` 输出的键**只剩这 8 个**——`checker_results`、`bugs`、`db_type`、`db_isolation`、`checker_isolation`、`timestamp`、`hist_count`、`bug_count`、`profile_path_list`、`runtime_info_path`、`runtime_stage_path` 全部消失（Pydantic v2 从属性构造模型时不会把对象 `__dict__` 的多余属性放进 `model_extra`），会让前端详情页的 checker 结果表和反例关联变空。修复为在 `RunStatusResponse` 中**显式声明全部 17 个 `Run` 原有属性 + `progress`/`log_tail` 共 19 个字段**（`checker_results`/`bugs` 用 `List[Dict[str, Any]]` 保留嵌套结构），回归测试断言 19 个键全部为输入 `vars(archived)` 的超集且 `checker_results`/`bugs`/`db_type`/`hist_count` 值逐一相等；同时把 `checker_results`、`bugs` 等纳入 OpenAPI schema `properties` 断言。另核实 `/run_list` 未挂 `response_model`，从未发生字段裁剪。修复后 `python scripts/generate_openapi_types.py` 重新生成 `frontend/src/api/openapi-types.d.ts`，`--check` 返回 0，`test_committed_openapi_types_match_fastapi_schemas` 通过。
+
+### 包体积、原生库加载与 JDBC 驱动实测（最终交付 JAR）
+
+- **分步体积与 SHA-256**（干净源码树 `mvn clean package` fat shaded JAR）：
+  - 基线提交 `5abd7de` 干净胖包：**42,719,735 B（40.739 MiB）**，SHA-256 `2a0d13f400b873c198bcceee55037f5c6c9ffbf62b83de5f763ffa4bc783d1e1`（A/B 中挂 `/opt/app.jar` 使用）。
+  - 仅加 `<resources>` 排除六个 `.so` 的中间阶段包：25,098,920 B（23.936 MiB），较基线 -41.25%（仅作分步记录）。
+  - **P4 最终生产胖包**（含进度、最终 `Pair`、瘦身后全部源码，不含序列化快照候选）：**24,344,067 B（23.216 MiB）**，较基线减少 **43.03%**（绝对减少 18,375,668 B）。容器 L2 `mvn -Pslow-tests package` 产物 SHA-256 为 `73382ace75fa22d2155fb5ff6831dd0a971ff2ee9eb9bda454d64bc4be67b19c`；`isovista:p4-local` 镜像内独立 `mvn package` 构建出的 `/app/DBTest-1.0-SNAPSHOT-shaded.jar` 同为 **24,344,067 B**，SHA-256 为 `6dd996166adbbb01f4c118cc0af1beb586ef574ad5a44bba4acb003341e657ec`。将两份 JAR 做 zip 全条目比对：条目集合完全相同、**CRC 不同条目数 = 0**（所有条目字节逐一一致，文件 SHA 差异仅来自独立构建的 zip 时间戳）。瘦身 A/B 的 B 臂即使用 L2 构建的这份 `24,344,067 B` 最终 JAR。
+- **包内容清单与类加载验证**（在 `isovista:p4-local` 镜像内直接对 `/app/DBTest-1.0-SNAPSHOT-shaded.jar` 实测）：根目录 `.so` 条目 **0** 个、含 `javafx` 条目 **0** 个、JNA `jnidispatch` 平台二进制 **26** 个、`WorkerInputSnapshot` 类 **0** 个、`util/Pair.class` 与 `util/RunProgress.class` 均在；`Class.forName("javafx.util.Pair")` 按预期抛 `ClassNotFoundException`。
+- **原生库实际加载位置（非 JNA 从 JAR 解压回退）**：在同一 JVM 中执行 `System.loadLibrary("monosat")` 与 JNA `Native.load("smtchecker-si", Library.class)` 均成功（`Native.load` 返回非空句柄），读取 `/proc/self/maps` 确认两个库映射自系统目录 **`/usr/lib/x86_64-linux-gnu/libmonosat.so`** 与 **`/usr/lib/x86_64-linux-gnu/libsmtchecker-si.so`**（`/lib/x86_64-linux-gnu` 为指向 `/usr/lib/x86_64-linux-gnu` 的系统路径），没有出现 `/tmp/jna-...` 的 JAR 内嵌 `.so` 解压映射。Linux 下 `-Pnative-tests`（MonoSAT 等）50 项在 `--illegal-native-access=deny` 下全过，L3 镜像内 strict 109 全过亦覆盖 MonoSAT、SMT（`libsmtchecker-si`）、Viper、Elle 外部工具真实执行。
+- **JDBC 驱动发现**：`DriverManager.getDrivers()` 实测返回四个驱动：`com.mysql.cj.jdbc.Driver`、`org.postgresql.Driver`、`org.mariadb.jdbc.Driver`、`org.h2.Driver`，四个 `Driver` 类 `Class.forName` 全部成功（与 L2 `CheckJdbcDrivers` 1.22s 通过一致）。**边界：这里只验证了驱动类加载与 `DriverManager` 可发现性，不等于真实数据库实例连接。**
+- **非 Docker Linux 部署边界**：六个 `.so` 为 Linux ELF 文件。在 Docker 运行镜像中它们由 `Dockerfile` 固定放进 `/lib/x86_64-linux-gnu/`（已实测加载）；但若脱离 Docker 在普通 Linux 主机上直接运行瘦身后 JAR，且系统库搜索路径（`LD_LIBRARY_PATH`/`java.library.path`）中未部署这六个 `.so`，以前 JNA 可从 classpath JAR 解压回退的途径已不再存在，必须显式部署这六个库或配置库路径。非本机 Linux/amd64 平台的原生库构建与加载产物**未验证**。
+
+### 性能 A/B 统一协议与五组正式结果
+
+**公共预声明与执行协议**：
+- 运行环境：同一镜像 `isovista:p3-local`（Temurin `25.0.5.1`、自带 JDK 25 完整编译能力、`LD_LIBRARY_PATH=/lib/x86_64-linux-gnu`、Python 3.10、cgroup v1、`libmonosat.so`/`libsmtchecker-*.so` 在系统库目录）。注意 `isovista:p3-local` 的 `ISOVISTA_COMMIT` 元数据是旧构建值 `d2429db`，A/B 一律通过只读挂载外部 JAR 到固定路径 `/opt/app.jar` 运行，代码身份以挂载 JAR 的字节/SHA-256 为准（两臂使用完全相同的 classpath 字符串 `/opt/app.jar`）。
+- 资源预算：全部样本统一 `docker run --rm --init --network none --cpus 2 --memory 3g --memory-swap 3g`（关 swap），每样本全新容器。实测 cgroup 限额：`memory.limit_in_bytes=3221225472`、`memory.memsw.limit_in_bytes=3221225472`、`cpu.cfs_quota_us=200000`、`cpu.cfs_period_us=100000`；每样本驱动均记录并核对 `limits` 完全一致（`budgets_identical=True`）。
+- 交错设计：固定序列 `PATTERN = A,B,B,A,A,B,A,B,B,A,A,B`（12 样本，每臂 6 个），实测 `actual_order` 与 `pattern` 逐字符一致（`ABBAABABBAAB`）。
+- 采集方法：容器内 Python 驱动以 `fork`+`execvpe`+`setsid` 启动 Java，stdout/stderr 重定向到文件（不占驱动 stdout），父进程每 4 ms 轮询子进程 `VmHWM` 并用 `os.wait4(..., WNOHANG)` 收取精确内核峰值 RSS（`ru_maxrss`）及退出码，超时整组 `killpg(SIGKILL)`；同时采集 cgroup `memory.max_usage_in_bytes` 峰值、GC 日志（`-Xlog:gc,gc+heap=info`）暂停次数/暂停总时长/GC 后堆占用，以及业务侧 `BENCH_JSON`（`work_wall_ms`、`heap_pool_peak_sum_bytes` 等）与判定序列。IQR（25%–75%，inclusive quantiles）关系同时判定 `B.q3 < A.q1`（B 显著更低）和 `B.q1 > A.q3`（B 显著更高），下表「IQR 关系」列标出方向。
+
+五组 A/B 全部 `budgets_identical=True`、两臂 `exit_codes={A:[0], B:[0]}`、样本超时数均为 **0**。以下各表数值为中位数（方括号内为 `[Q1, Q3]`，括号内为 `min..max`；每格 `A → B`）。
+
+#### （a）AppCDS A/B：`--list-checkers` 纯启动与 `Main` 检查负载
+
+- **A 臂口径**：未指定 `-XX:SharedArchiveFile`，使用镜像自带 JDK **默认 CDS 归档**（`-Xlog:class+load=info` 实测 A 臂仍有 1,196 行类从 `shared objects file` 加载，其中非 JDK 应用/依赖类 **0** 行）——因此是「JDK 默认 CDS（无应用类归档） vs 自建动态 AppCDS」，不是「完全无 CDS」。
+- **B 臂口径**：指定 `-XX:SharedArchiveFile` 指向预先离线生成的动态归档（`--list-checkers` 用 `app-list.jsa`；`Main` 用 `app-main.jsa`）。B 臂 `shared objects file` 加载行数从 1,196 提升到约 2,020（`--list-checkers`）并覆盖应用类。生成阶段两归档均由对应目标程序以 `-XX:ArchiveClassesAtExit` 正常退出（`exit_code=0`）产出，挂载启动未见归档加载错误。B 臂 JAR 使用 `DBTest-serial-B.jar`（24,347,698 B，SHA `ccbbf7e3...`，与最终包唯一差异是多一个未激活的 `WorkerInputSnapshot.class`——1a 只列检查器、1b `checker.timeout_ms=0` 使快照逻辑完全不触发；终版包在同样的归档映射机制下类加载计数一致）。
+
+- **AppCDS 1a（`Main --list-checkers` 纯启动）**：
+
+| 指标 | A（JDK 默认 CDS）→ B（动态 AppCDS）中位 [Q1, Q3]（min..max） | Δ 中位 | IQR 关系 |
+| --- | --- | --- | --- |
+| 端到端墙钟 `wall_ms` | 922.93 [888.145, 1011.07]（865.07..1131.25） → **718.57** [686.827, 726.725]（645.07..804.26） | **-22.14%** | B 显著更低（不重叠） |
+| 峰值 RSS `ru_maxrss` (KiB) | 84562 [84234, 84752]（84080..84788） → **77968** [77798, 78174]（77772..78300） | **-7.80%** | B 显著更低（不重叠） |
+| 4ms 轮询 VmHWM (KiB) | 83064 [82929, 83148] → **76506** [76347, 76623] | **-7.90%** | B 显著更低（不重叠） |
+| cgroup 内存峰值 (MB) | 65.91 [65.67, 66.07] → 66.41 [66.29, 66.52] | +0.75%（绝对 +0.50 MB） | B 略高（不重叠，亚 MB 量级） |
+| GC 次数 / GC 暂停总时长 (ms) | 1 [1,1] / 3.252 [3.156, 3.604] → **0** [0,0] / **0** [0,0] | -100% | B 显著更低（不重叠） |
+| 判定 / 输出一致性 | `--list-checkers` 输出尾部（2,000 字符）在两臂各自 6 个样本内集合大小均为 1，且跨臂集合相等（3,796 B 完整清单在终版挂载探针中亦核实一致） | — | 完全一致，退出码全 0 |
+
+- **AppCDS 1b（`Main` 进程内 `PolySI` 检查冻结 `si-dgraph-reject.txt`）**：负载 155,782 B，SHA-256 `c8f7d05c60dc606a8da0fafe34d5b54991afb5a969f604f4c3f05a43e5b59e53`，`checker.timeout_ms=0`、`profiler.enable=true`，预期判定为 `reject`。
+
+| 指标 | A（JDK 默认 CDS）→ B（动态 AppCDS）中位 [Q1, Q3]（min..max） | Δ 中位 | IQR 关系 |
+| --- | --- | --- | --- |
+| 端到端墙钟 `wall_ms` | 2540.49 [2516.41, 2602.655]（2423.33..2617.77） → **1933.0** [1894.035, 1973.99]（1840.19..2070.45） | **-23.91%** | B 显著更低（不重叠） |
+| 峰值 RSS `ru_maxrss` (KiB) | 151540 [150601, 152554]（149884..152728） → 150702 [150139, 151097]（149444..151352） | -0.55% | 重叠（不显著） |
+| cgroup 内存峰值 (MB) | 131.56 [130.50, 132.66] → 146.16 [145.75, 146.75] | **+11.10%**（绝对 +14.60 MB） | B 显著更高（不重叠） |
+| GC 后堆占用均值 (MB) | 12.14 [12.14, 12.14]（12.00..12.29） → 19.22 [19.22, 19.52]（18.89..19.62） | **+58.32%**（绝对 +7.08 MB） | B 显著更高（不重叠） |
+| GC 后堆占用最大值 (MB) | 26.0 [26.0, 26.0] → 31.5 [31.0, 32.0] | +21.15%（绝对 +5.5 MB） | B 显著更高（不重叠） |
+| GC 次数 | 7 [7.0, 7.0]（7..7） → 9 [8.25, 9.0]（8..9） | **+28.57%** | B 显著更高（不重叠） |
+| GC 暂停总时长 (ms) | 72.308 [67.465, 80.644]（66.457..97.445） → 104.855 [101.434, 124.504]（78.958..142.335） | **+45.01%**（绝对 +32.55 ms） | B 显著更高（不重叠） |
+| 判定与状态一致性 | 两臂 stdout 判定序列均为 `['reject', 'Finished']`（所有样本集合一致，`verdict_all_identical=True`） | — | 完全一致，退出码全 0 |
+
+> 数据方向注记：早期过程记录曾把 `iqr_nonoverlap_b_below_a=false` 误述为「IQR 重叠」，本次直接核对 Q1/Q3 复核出 1b 中 GC 次数、GC 暂停和、GC 后堆占用与 cgroup 内存峰值实为 **B 显著更高（IQR 不重叠）**，在此如实更正并同时报告正反两个方向的数据。就机理而言，AppCDS 预归档使更多类提前就绪，减少了类加载等待，但小堆负载下活对象/类元数据驻留略高、GC 频次轻微增加；1b 中净墙钟节省约 607 ms，远大于多出的约 32.5 ms GC 暂停。
+
+#### （b）紧凑对象头（COH）A/B：大堆 `ACCEPT` 负载 `si_accept_8k`
+
+- 参数核实：Temurin `25.0.5.1` 的 `UseCompactObjectHeaders` **默认为 `false`**（`-XX:+PrintFlagsFinal` 实测 `Default UseCompactObjectHeaders = false`）；用 `-Xlog:arguments` 确认 A 臂 `-XX:-UseCompactObjectHeaders` 与 B 臂 `-XX:+UseCompactObjectHeaders` 均被 JVM 原样接受生效（记录于 `coh-flag-check.json`）。两臂使用同一个 JAR（`timeout_ms=0`），仅 COH 开关不同。
+- 冻结负载：`si_accept_8k.txt`，902,090 B（**8,008 txns / 48,480 ops**），SHA-256 `fe23dba9c58655d80bfb6208b422c55673da6a592bc165f1236e884168e7c939`；进程内 `PolySI` 对 `SNAPSHOT_ISOLATION` 判定为 `ACCEPT`（`timeout_ms=0`）。这是校准后确认既有活跃 GC 又能稳定 `ACCEPT` 的大对象堆点（`ru_maxrss` 约 1.1 GiB；更早尝试的 `large_reg` 等小堆点峰值只有几十 MB，COH 无可测效应已弃用）。
+
+| 指标 | A（`-XX:-UseCompactObjectHeaders`）→ B（`-XX:+UseCompactObjectHeaders`）中位 [Q1, Q3]（min..max） | Δ 中位 | IQR 关系 |
+| --- | --- | --- | --- |
+| 端到端墙钟 `wall_ms` | 15717.72 [13906.3, 16942.91]（13147.43..17400.57） → 14609.65 [13786.562, 14837.005]（13559.5..16618.4） | -7.05% | **重叠**（方向偏快但未达不重叠） |
+| Java 堆 GC 后均值 (MB) | 422.915 [416.907, 428.99]（405.6..431.34） → **373.33** [373.002, 383.377]（365.88..392.39） | **-11.72%** | B 显著更低（不重叠） |
+| 最大堆池峰值 (MB) | 768.0 [768.0, 768.0] → 768.0 [768.0, 768.0] | 0.0% | 相同（G1 最大堆受 3g 预算约束不变） |
+| 峰值 RSS `ru_maxrss` (KiB) | 1133174 [1129619, 1138181]（1129032..1141900） → 1135420 [1132306, 1138999]（1127892..1142048） | +0.20% | 重叠 |
+| cgroup 内存峰值 (MB) | 1140.59 [1136.99, 1145.75] → 1143.35 [1140.64, 1146.59] | +0.24% | 重叠（MonoSAT 原生内存占大头） |
+| GC 次数 | 58.0 [57.25, 58.75]（55..60） → **49.0** [49.0, 49.75]（47..51） | **-15.52%** | B 显著更低（不重叠） |
+| GC 暂停总时长 (ms) | 3278.364 [3136.429, 3550.327]（3098.831..4041.309） → **2662.723** [2632.741, 2930.483]（2554.112..3042.666） | **-18.78%** | B 显著更低（不重叠） |
+| 判定与状态一致性 | 两臂 12/12 样本判定均为 `accept`（`verdict_all_identical=True`），无超时 | — | 完全一致，退出码全 0 |
+
+**COH 结论**：COH 对大对象 Java 堆的收缩效果符合对象头缩小的机理预期——GC 后平均存活堆 -11.7%、GC 次数 -15.5%、GC 暂停总时长 -18.8% 均 IQR 不重叠下降，是确定的堆与 GC 收益；但端到端墙钟中位 -7.05% 因求解/调度波动导致 IQR 重叠，不能宣称统计上确定的墙钟收益；进程 RSS 与 cgroup 峰值基本不变（原生求解器内存占主导）。由于 Temurin 25 默认关闭且本轮不改跟踪的启动脚本，**只记录为可选 JVM 参数 `-XX:+UseCompactObjectHeaders` 及其实测适用范围，不改默认配置**。
+
+#### （c）减少重复序列化候选 `WorkerInputSnapshot` A/B —— **未达预声明门槛，撤回不并入生产**
+
+- **预声明采纳准则**：在查看正式 A/B 结果前已定：判定全一致且预算全一致，且 `work_wall_ms` 中位下降 **≥3%**、IQR 不重叠（`B.q3 < A.q1`），且 `wall_ms` 也改善，才并入生产；否则撤回候选生产代码、仅作实验记录。
+- **双臂包隔离构造**：为避免把 `RunProgress` 等无关改动混入 A/B，专门用干净源码构建 A、B 两个 fat JAR 并核对 zip CRC：A 包 `DBTest-serial-A.jar`（24,344,061 B，SHA `11f0475f718a193fa21fef59c27a7265591815919cc112995fd9be6c3a5f877a`）仅撤回快照相关代码而保留进度与 `Pair`；B 包 `DBTest-serial-B.jar`（24,347,698 B，SHA `ccbbf7e37889b82e21a0364769abf3178b39a5fadf199c5816386b016f6c5193`）包含 `WorkerInputSnapshot` 候选（每次检查运行预先把规范化输入写一次临时快照供同轮隔离 worker 复用，跑完 `try-with-resources` 清理）。两包 `only_in_A=[]`，B 仅多 `WorkerInputSnapshot.class`，CRC 不同的类仅 `CheckRequest`（含 Builder）、`CheckerRunner`、`IsolatedCheckerRunner`、`CheckOrchestrator`（含匿名内部类），`RunProgress.class` 与 `Pair.class` CRC 完全相同。
+- **冻结负载**：`reg_120k.txt`，2,245,298 B（**30,000 txns / 120,000 ops**），SHA-256 `32591b71920ab55e4df8adc11d40f8dcefd8dec2b055ca63ca47ffcc164fdc0a`。配方与 `large_reg` 同构（8 session、400 key、每 txn 4 ops、写值全局唯一，部分读命中未写过的初值触发 `Utils.verifyInternalConsistency` 第 65–67 行快速 `intConflict` 返回 `REJECT`）。配置 `on_timeout` 隔离的四个检查器 `PolySI`、`SMT_SI`、`SMT_SER`、`PolySER`，`checker.timeout_ms=180000`，每次容器内驱动 `BenchSerialDriver` 连跑 `passes=2` 轮 `CheckOrchestrator.verifyHistory`（父 JVM `-Xms256m -Xmx1536m`）。说明：选这个拓扑是因为校准中测过更大 40k 事务走完整 `KnownGraph`/SMT 编码的负载在默认 ~768 MiB 堆下会 `PolySI` OOM、或耗时完全被编码/求解支配而淹没序列化项，快速确定性 `REJECT` 才能把重复序列化占比如实放大到可测区间；因此结论仅外推到「检查计算很快、序列化占比相对可见」的场景。
+
+| 指标 | A（每 checker 各自序列化输入）→ B（快照预序列化共享）中位 [Q1, Q3]（min..max） | Δ 中位 | IQR 关系 |
+| --- | --- | --- | --- |
+| 核心工作墙钟 `work_wall_ms` | 16707.0 [16586.25, 16836.0]（16523..17768） → 16290.5 [16098.75, 16372.0]（15745..16754） | **-2.49%**（未达 ≥3% 门槛） | B 显著更低（不重叠） |
+| 端到端墙钟 `wall_ms` | 18228.31 [18051.238, 18374.415]（17998.93..19355.54） → 17762.3 [17702.298, 17836.245]（17220.59..18265.11） | **-2.56%** | B 显著更低（不重叠） |
+| GC 次数 / JMX `gc_count` | 15.0 [15.0, 15.0] → **10.0** [10.0, 10.0] | **-33.33%** | B 显著更低（不重叠） |
+| GC 暂停总时长 / JMX `gc_time_ms` | 62.436 ms [58.034, 69.501] / 61.5 ms → **48.275 ms** [45.68, 49.881] / **47.5 ms** | -22.68% / -22.76% | B 显著更低（不重叠） |
+| 堆池峰值和 `heap_pool_peak_sum_bytes` | 193084720 [193084720, 193084720] → 193084720 [193084720, 193084720] | 0.0% | 完全相同 |
+| GC 后堆均值 (MB) / 最大 (MB) | 19.8 → 19.25 / 21.0 → 21.5 | -2.78% / +2.38% | 均值 B 略低（差 0.55 MB）/ 最大值重叠 |
+| 峰值 RSS `ru_maxrss` (KiB) / cgroup 峰值 | 267984 [267519, 268833] → 268992 [268251, 269250] / 430.23 MB → 433.58 MB | +0.38% / +0.78% | 重叠（不显著） |
+| 判定、规范化字节与预算一致性 | 两臂 12 样本全部规范化序列化字节均为 **2,125,298 B**（完全一致）；每样本 2 轮 × 4 checker = 8 个结果全部为 `PolySI:REJECT, SMT_SI:REJECT, SMT_SER:REJECT, PolySER:REJECT`（无 ERROR/OOM/timeout），`verdict_all_identical=True` | — | 完全一致，退出码全 0 |
+
+**序列化候选结论（按预声明规则严格执行）**：`work_wall_ms` 中位降幅 **2.49% < 3%**（虽然 IQR 不重叠、GC 次数 -33.3%，但绝对时间只省约 416.5 ms / 2 轮），**不达标，不并入生产，已从源码完整撤回**。物理原因清晰：单次规范化序列化 2.12 MB 历史只需约 70 ms，而单轮 4 个隔离 worker 执行耗时约 8.2 s（两轮共 ~16.3 s），省掉两轮共 6 次重复序列化的理论上限本就只在约 2.5% 量级；为这 0.42 s 在 `CheckOrchestrator`/`IsolatedCheckerRunner`/`CheckRequest` 核心链路增加临时快照文件写入、生命周期清理与重载参数，复杂度与潜在失败面不成比例。撤回后已重新 clean 构建并通过全部 L0/L1/L2/`reg --strict`/L3/deny 验收，终版 JAR 中 `WorkerInputSnapshot` 类为 0 个。
+
+#### （d）补充 A/B：JAR 瘦身对 `--list-checkers` 启动的影响
+
+- A 臂挂载干净基线未瘦身包（42,719,735 B，SHA `2a0d13f4...`），B 臂挂载**终版生产 JAR**（24,344,067 B，SHA `73382ace75fa22d2155fb5ff6831dd0a971ff2ee9eb9bda454d64bc4be67b19c`），两者除 JAR 挂载源外 JVM 参数（无 COH、无自定义 AppCDS，同用 JDK 默认 CDS）与 classpath 完全相同。
+
+| 指标 | A（未瘦身基线包）→ B（终版瘦身包）中位 [Q1, Q3]（min..max） | Δ 中位 | IQR 关系 |
+| --- | --- | --- | --- |
+| 端到端墙钟 `wall_ms` | 1020.86 [990.025, 1039.043]（944.39..1050.08） → 1071.775 [1024.678, 1135.47]（997.01..1193.52） | +4.99% | **重叠**（不显著） |
+| 峰值 RSS `ru_maxrss` (KiB) | 84834 [84711, 85005] → 84374 [84333, 84580] | -0.54%（绝对约 450 KiB） | B 略低（亚 MB 噪声量级） |
+| cgroup 内存峰值 (MB) | 66.47 [66.11, 66.73] → 65.93 [65.75, 65.94] | -0.81% | 微小差异 |
+| GC 次数 / GC 暂停和 (ms) / GC 后堆均值 | 1 / 3.431 [3.132, 3.969] / 5.0 MB → 1 / 3.436 [3.32, 3.767] / 5.0 MB | ~0% | 重叠（基本不变） |
+| 输出与判定一致性 | 两臂共 12 个样本 `--list-checkers` 完整 stdout（3,796 B 检查器列表）**全部逐字节一致**（跨臂集合大小 = 1） | — | 完全一致，退出码全 0 |
+
+**瘦身启动结论**：在严格对称交错协议下，瘦身对 `--list-checkers` 启动墙钟中位 +4.99% 且 IQR 重叠（两臂分布高度重叠），不显著；早期非交错 10 样本小探针看到的 774.5→495.7 ms「变快」属于未交错运行顺序偏差，在正式交错对照下**不复现、不作结论**。JAR 瘦身的确定价值是**包体积与镜像传输/缓存体积减少 43.03%**（40.739 → 23.216 MiB），正符合计划预判「体积下降不能推导启动或 RSS 收益」。
+
+#### （e）AppCDS 下的严格回归一致性（109 例固定历史）与虚拟线程取舍
+
+- **AppCDS strict 109 一致性**：针对终版生产 JAR（通过 `/opt/app.jar` 挂载，放在 `isovista:p3-local` 的 `/app` 工作目录下，环境 `ISOVISTA_ROOT=/app`、`PYTHONHASHSEED=1`，命令为 `java --enable-native-access=ALL-UNNAMED ... regression.RegressionSuite --strict`）依次执行三次：① 训练生成动态归档 `-XX:ArchiveClassesAtExit=/cds/strict.jsa`（产出归档 **12,369,920 B**，SHA-256 `ea19f281e941adfcfcabd7d342b6f32005a85e3e4b4a43b623fbee5561982898`）；② 无自定义归档基线；③ `-XX:SharedArchiveFile=/cds/strict.jsa`。三次运行 **均 `exit_code=0`** 且汇总行完全一致：**`total=109 ok=109 skipped=0 mismatch=0 error=0`**；`with_cds` 完整 stdout 解析出的 **109 行**结果 outcome 全为 `ok` 且每行 `expected == actual`，无自定义归档与 `with_cds` 汇总字典相等。
+  - 顺带非交错单次观测（仅作背景记录、非性能结论）：无自定义归档墙钟 128,783.3 ms / RSS 484,396 KiB，挂载 `strict.jsa` 墙钟 128,914.84 ms / RSS 488,600 KiB（strict 大头在求解与外部工具，类加载收益占比小）。机制核验（`Main --list-checkers` 加 `-Xlog:class+load=info`）确认挂载 `strict.jsa` 时有 **531** 个非 JDK 类从 `shared objects file` 加载（不挂载自定义归档时为 **0** 个，总共享归档加载行 1,196 → 1,910），归档类映射确实生效。
+  - 如实记录的 JDK 25 CDS 提示：命令行携带 `--enable-native-access=ALL-UNNAMED` 运行上述 strict 归档时，JVM 启动打印非致命 `[cds]` 提示 `Mismatched values for property jdk.module.enable.native.access: ALL-UNNAMED specified during runtime but not during dump time` 与 `Disabling optimized module handling`（试加 `-Djdk.module.enable.native.access=ALL-UNNAMED` 亦同样出现，属 Temurin 25 对该参数在 CDS 存盘属性上的处理行为）。该提示只关闭归档的模块路径优化，而 IsoVista 使用 `-cp` classpath（531 个非 JDK 类实测仍从归档加载），不影响判定正确性（strict 109/109 全过）。1a/1b 正式 A/B 使用的 `app-list.jsa`/`app-main.jsa` 挂载 `--list-checkers` 输出跨臂一致（1a 两臂 `stdout_tail` 逐字节相等）。
+- **JDBC 调度线程不改虚拟线程**：计划要求「未经交错分布对照不替换 JDBC 调度线程」。本轮没有针对 JDBC 采集/调度链路的冻结负载交错 A/B 证据，**明确不做** JDBC 虚拟线程替换，保持现有 JDBC 采集线程模型不变。
+
+### L0–L3、严格回归与全局 deny 最终实测
+
+测试环境：宿主 Windows PowerShell 7 + 仓库 `.venv`（Python 3.12，含 `fastapi`/`pydantic`/`yaml`/`matplotlib`，未装 `pytest`）；宿主离线 `~/.m2` 缺 `surefire-junit-platform:3.5.4` provider，故**所有 JUnit 均在 Linux `--init` 容器 `isovista-p4-dev-init`**（镜像 `isovista-test-env:local`、Temurin `25.0.5.1`、卷 `isovista-m2:/root/.m2`、`JAVA_TOOL_OPTIONS=-Djava.library.path=/lib/x86_64-linux-gnu -Dfile.encoding=UTF-8`、PID 1 `docker-init`）执行。所有 `dev.py` 调用均在 `--backend container --container isovista-p4-dev-init`（L0 为宿主静态检查、L3 指定 `--image isovista:p4-local`）下运行，全局参数在子命令前。进 L1 前已先执行容器 `mvn -o -B clean` 并通过 `dev.py` 全量同步确认无残留候选源码（`WorkerInputSnapshot.java` 在容器内确认不存在）。
+
+| 层级 / 检查项 | 命令或入口 | 实测墙钟 | 实测结果（发现数 / 跳过数 / 失败数） |
+| --- | --- | --- | --- |
+| L0 静态门禁（终态源码暂存后） | `python scripts/dev.py l0`（新增文件与 P4 文档均已 `git add`） | 首轮 **2.758s**，含 P4 文档终态复跑观测 **2.025s / 2.124s**（全部一次 `<5s` PASS） | 各轮 `rc=0`；首轮 `docs-links-config` 2.189s、`java-package-path` 0.087s、`python-ast` 0.082s、`git-diff-check` 0.399s，含文档终态轮 `docs-links-config` 1.559s / 1.653s（`java-package-path` 0.074s / 0.079s、`python-ast` 0.061s / 0.062s、`git-diff-check` 0.330s / 0.330s），全部 `ok`；终态 `check_docs.py` 检查 **22 份文档、734 个链接、0 错误**；跟踪的 `Dockerfile`、`test-env.Dockerfile`、`third_party/`、`ROADMAP.md`、`Config.java` 均 **0 改动** |
+| 宿主定向补充测试 | `python -B -m unittest discover -s backend`；`python -B scripts/generate_openapi_types.py --check`；`npm run test:unit`；`npm run build` | backend 6.452s；前端单测 2.596s；Vite 20.16s | backend **`Ran 64 tests ... OK (skipped=1)`**（63 通过 + 1 项 `ISOVISTA_REAL_CHAIN_IT` 门控跳过，该测试在下方 L3 镜像内开启并通过）；OpenAPI `--check` 返回 0；前端单测 **20/20 通过**（含新增 `runProgress.test.js` 4 项：OpenAPI `.d.ts` 与 `runProgress.ts` 经 `typescript.createProgram` `strict`/`noEmit` 类型检查，以及内存错误代码触发 TS2322 的负面对照）；生产构建 `✓ built` |
+| L1 自动路由（`--no-browser`） | `dev.py --backend container --container isovista-p4-dev-init l1 --no-browser` | **并行关键路径 36.48s**（预算 `<60s`，外层墙钟 37.31s；Java 流 36.48s、Python 流 32.23s、前端流 6.14s） | Java 默认非原生 `mvn test` **252 项、0 失败、0 错误、0 跳过**（32.35s，46 个报告文件；较 P3 的 244 项净增 8 项 = `PackagedResourcesContractTest` 2 + `PairTest` 2 + `RunProgressTest` 3 + `RunOrchestratorProgressTest` 1）；Python backend、experiments 与前端单测流全部 `PASS` |
+| `reg --strict`（容器薄 classpath） | `dev.py --backend container --container isovista-p4-dev-init reg --strict` | 单次 **79.94s**（`rc=0`） | **`total=109 ok=109 skipped=0 mismatch=0 error=0`**（109 行逐例 `ok`） |
+| L2 合并前全量门禁（3 流并行） | `dev.py --backend container --container isovista-p4-dev-init l2` | Java 流 **120.13s**、Python 流 **37.56s**、前端流 **51.64s**，外层总墙钟 **120.47s**（三流全 `PASS`，`rc=0`） | Java：`-Pslow-tests package` **283 项、0 失败、0 错误、0 跳过**（67.05s，50 个报告文件；P3 275 项 + 8 项新增非 slow = 283，本轮新增代码无新增 slow 测试），`CheckJdbcDrivers`（瘦身后 shaded JAR）**1.22s 通过**（4 驱动），`-Pnative-tests test`（`JAVA_TOOL_OPTIONS` 含 `--illegal-native-access=deny` 且强制 `skipped=0`）**50 项、0 失败、0 错误、0 跳过**（47.91s，8 个报告文件）。非原生 283 与原生 50 按 `native` 标签互斥，合计 **333 项 JUnit、0 跳过**（P3 为 275+50=325）。Python：`test_dev` **25/25**（0 跳过）、`test_check_docs` **15/15**（0 跳过）、docs & links & examples 0 错误、backend `Ran 64 tests ... OK (skipped=1)`、experiments **`Ran 178 tests OK`**（0 跳过，P3 为 174 + `test_evidence.py` 4 项）。前端：单测 **20/20**、Vite 构建（25.62s）通过、生产预览 Playwright **`6 passed (15.1s)`**（步骤 17.28s；`npm ci` 判定复用依赖 `reused=True`） |
+| 本地 L3 运行镜像验收 | 先 `python .local/p1-dl/make_local_dockerfile.py`（逐行比对唯一差异为 apt 换 USTC 源并 `Acquire::ForceIPv4 "true"`、pip 加 `-i https://mirrors.ustc.edu.cn/pypi/simple`）构建 `docker build -f .local/p1-dl/Dockerfile.local --build-arg ISOVISTA_COMMIT=<父SHA> -t isovista:p4-local .`，再 `python scripts/dev.py --image isovista:p4-local l3` | 镜像构建热缓存完成（`mvn package` 16.20s、前端 `vite build` 10.45s、`npm ci` 20s）；L3 内层总墙钟 **108.35s**（外层 108.68s，`rc=0`） | 镜像内 strict 回归 **72.24s** `ok`（日志核实 `total=109 ok=109 skipped=0 mismatch=0 error=0`）；`ISOVISTA_REAL_CHAIN_IT=1` 真实链路 `backend.test_real_chain` **3.05s** `ok`（`Ran 1 test in 2.111s OK`，真实 Dgraph SI 反例采集与校验，确认镜像内 H2/PostgreSQL/Dgraph 链路及隔离原生库加载不受瘦身影响）；Docker 运行镜像 Web Chromium 冒烟 **33.06s**：**`5 passed (29.4s)`**（含 `history-upload.spec.js` 新增的 Finished 归档 `run.progress` match `{finished:true, stage:'Archive', percentage:100}` 与 `run.log_tail` 为非空字符串断言，端到端验证 `/run/{run_id}` 带 `response_model` 返回 200 且完整字段不丢；临时 Web 容器已自清理）。镜像 ID `sha256:d68b4360abc4cf17a97a85db7604fc9baab80db905f3fd340f4d3e11dfa3553e` |
+| 全局 `--illegal-native-access=deny` strict | `docker run --rm --init -e PYTHONHASHSEED=1 -e JAVA_TOOL_OPTIONS=--illegal-native-access=deny isovista:p4-local java --enable-native-access=ALL-UNNAMED -cp DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict` | `rc=0` | **`total=109 ok=109 skipped=0 mismatch=0 error=0`**；完整输出检索 `WARNING`/`restricted`/`IllegalCaller`/`unavailable` **0 命中** |
+
+### 未验证项与环境边界（如实声明）
+
+- **MySQL、MariaDB、Oracle 真实服务实例连接：未验证。** Java 25 下仅验证了 4 个 JDBC 驱动类可加载、`DriverManager` 可发现（L2 `CheckJdbcDrivers` 同口径）；真实数据库连接实测只覆盖 H2 与 PostgreSQL（回归/L2/测试覆盖），L3 真实链路另覆盖 Dgraph SI。
+- **非本机 Linux/amd64 的原生库构建产物与运行加载：未验证。** 且瘦身后 JAR 不再内嵌六个业务 `.so`：非 Docker 的 Linux 主机若未把六个库部署到系统搜索路径（或显式设置 `LD_LIBRARY_PATH`/`java.library.path`），将不再享有 JNA 从 classpath JAR 解压回退这六个库的能力（JNA 自身的 `jnidispatch` 平台库仍完整保留在 JAR 内）。
+- **本机直连官方源从零构建未改源 `Dockerfile`：未在本机做（官方源直连超时）。** 本地 L3 使用 `.local/p1-dl/Dockerfile.local` 构建（已逐行核对唯一差异是 apt/pip 换 USTC 镜像源及强制 IPv4）；跟踪的 `Dockerfile`、`scripts/standalone/test-env.Dockerfile`、`third_party/` 在 P4 **零改动**（`pom.xml` 因瘦身与移除 JavaFX 有计划内改动）。本地 `isovista:p4-local` 的 `ISOVISTA_COMMIT` 元数据为父提交 `5abd7de8bf8440125f4b75c79c32cd66dce8bf6f`（镜像构建于 P4 提交前），被测字节码为 P4 最终源码全新 clean 构建产物（zip 条目 CRC 与 L2 产物 100% 一致）；最终提交在**未改源** `Dockerfile` 下的从零构建与 strict 由远端干净 runner 的 `Docker Image CI` 与 `CI` 覆盖（以推送后实际远端运行结果为准）。
+- **内核强杀在 Java 单进程层的归因边界（P3 设计边界，P4 未改动）：** 若内核 cgroup OOM killer 直接 SIGKILL worker 且 worker 来不及写私有 OOM 标记，Java `IsolatedCheckerRunner` 单独观察会保守落 `error`（不猜 OOM）；在实验脚本 `run.py` 层可凭独占作业容器的 `OOMKilled`/`oom_kill` 增量归回 `oom`。
+- **性能结论适用范围与未做事项：** 五组 A/B 均为 `n=6`/臂、`--cpus=2 --memory=3g` 单容器顺序执行的冻结负载观测，不外推到其它规模/预算；COH 仅在 Java 堆占用与 GC 上观察到 IQR 不重叠改善（墙钟 IQR 重叠），AppCDS 在 `Main` 负载上存在 GC 次数/暂停和与峰值内存的小幅确定上升，因此二者**只作为可选 JVM 参数记录、不改默认运行参数**；序列化快照候选未达门槛已撤回；未经交错对照未替换 JDBC 调度线程为虚拟线程；未引入 JNI 常驻进程池或全局 JAR 重排（只排除六个指定 `.so`）。
+- **本机测试执行边界：** 宿主离线 `~/.m2` 缺 `surefire-junit-platform:3.5.4` provider，宿主离线 `mvn test` 跑不了，所有 JUnit 均在 Linux `--init` 容器 `isovista-p4-dev-init` 执行；宿主 `.venv` 无 `pytest`，Python 测试全部走 `python -m unittest`。L0 首轮 2.758s 及含 P4 文档终态复跑 2.025s / 2.124s 均远低于 5s 预算（若后续因宿主瞬时磁盘 I/O 抖动出现单项全 `ok` 但总墙钟超 5s，按项目惯例如实记录并间隔复跑，不改弱 `dev.py` 预算）。
+
 ## 分层与运行证据治理（IsoVista 2.0 P3）
 
 ### 四块范围落地与保护边界核对

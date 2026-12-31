@@ -1,6 +1,6 @@
 package checker.C4.graph;
 
-import javafx.util.Pair;
+import util.Pair;
 import lombok.Data;
 
 import java.util.HashMap;

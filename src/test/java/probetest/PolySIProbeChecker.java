@@ -68,7 +68,7 @@ public class PolySIProbeChecker extends PolySI<Long, Long> {
         sb.append(String.join(",", entries)).append('\n');
 
         var aborted = h.getAbortedWrites().stream().map(item -> {
-            var p = (javafx.util.Pair<?, ?>) item;
+            var p = (util.Pair<?, ?>) item;
             return p.getKey() + "=" + valueDesc(p.getValue());
         }).sorted().collect(java.util.stream.Collectors.toList());
         sb.append("aborted(").append(h.getAbortedWrites().size()).append(")=")

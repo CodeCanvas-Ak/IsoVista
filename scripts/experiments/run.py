@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from analyze import analyze, sha256, validate_measurement, verify_inputs, verify_limits
+from evidence import sha256, validate_measurement, verify_inputs, verify_limits, write_json
 
 from protocol import CAPABILITIES, CAPTURE_INPUTS, CHECKERS, check_group, verify_checker, viper_hash_seed
 
@@ -23,12 +23,7 @@ MIB = 1024 ** 2
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = Path(__file__).with_name("measure.sh").read_bytes()
 RUNNER_SHA256 = sha256(Path(__file__))
-
-
-def write_json(path, value):
-    temp = path.with_suffix(".tmp")
-    temp.write_bytes((json.dumps(value, indent=2) + "\n").encode("utf-8"))
-    temp.replace(path)
+EVIDENCE_SHA256 = sha256(Path(__file__).with_name("evidence.py"))
 
 
 def fields(config, required, label):
@@ -144,7 +139,8 @@ def prepare(config_path, config, archive, resume):
                                 if value.startswith("ISOVISTA_COMMIT=")), None),
         "environment": environment, "capabilities": {name: CAPABILITIES[name] for name in config["checkers"]},
         "config_sha256": sha256(config_path), "protocol_sha256": sha256(Path(__file__).with_name("protocol.py")),
-        "runner_sha256": RUNNER_SHA256, "driver_sha256": hashlib.sha256(DRIVER).hexdigest(),
+        "runner_sha256": RUNNER_SHA256, "evidence_sha256": EVIDENCE_SHA256,
+        "driver_sha256": hashlib.sha256(DRIVER).hexdigest(),
     }
     manifest = archive / "manifest.json"
     if "viper_hash_seed" in config:
@@ -411,6 +407,7 @@ def run(config_path, archive, resume):
                                "wall_ms": None, "checker_ms": None, "peak_cgroup_bytes": None, "stages_ms": {}}
             write_json(result, measurement)
             print(f"{job['id']} {measurement['status']}", flush=True)
+        from analyze import analyze
         return analyze(archive)
 
 
