@@ -153,6 +153,9 @@ public class RuntimeDataSerializer {
 
         // run manifest
         if (runRecord != null) {
+            if (runRecord.getJarSha256() == null) {
+                runRecord.setJarSha256(BuildInfo.jarSha256());
+            }
             if (runRecord.getRunId() == null || runRecord.getRunId().isBlank()) {
                 runRecord.setRunId(runId);
             }

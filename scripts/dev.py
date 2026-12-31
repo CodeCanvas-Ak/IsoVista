@@ -652,8 +652,24 @@ class JavaBackendRunner:
                 fh.close()
         return proc.returncode
 
+    def _host_git_commit(self):
+        if not hasattr(self, "_host_git_sha"):
+            self._host_git_sha = None
+            try:
+                r = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"],
+                                   capture_output=True, text=True, timeout=15)
+                value = (r.stdout or "").strip()
+                if r.returncode == 0 and len(value) == 40:
+                    int(value, 16)
+                    self._host_git_sha = value
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self._host_git_sha = None
+        return self._host_git_sha
+
     def mvn(self, args, log=None, timeout=1800, extra_env=None):
-        return self.run(["mvn", "-B", *args], log=log, timeout=timeout, extra_env=extra_env)
+        sha = self._host_git_commit()
+        prefix = ["-Disovista.commit=" + sha] if sha else []
+        return self.run(["mvn", "-B", *prefix, *args], log=log, timeout=timeout, extra_env=extra_env)
 
     def surefire_totals(self, report_subdir):
         if self.backend == "native":

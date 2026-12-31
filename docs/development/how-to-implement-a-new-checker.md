@@ -90,7 +90,7 @@
 
 - 传给检查器工厂的 `Properties` 一律经过 `IsolatedCheckerConfig.forChecker(config, resolvedIsolation, format)` 过滤和固定：
   - **剔除**所有 `db.*` 键、键名包含 `password`/`passwd`/`pwd`/`secret`/`token`/`credential` 的项（不区分大小写）、以 `jdbc:` 开头的值、包含 `://user:pass@` 用户密码信息的值、包含 `password=`/`token=`/`secret=` 等 URL 参数的值，以及内部协议键（`checker_class`、`history_sha256`）；
-  - **强制 pin** `checker.isolation = resolvedIsolation.name()` 与 `history.type = format`（不信任调用方传入的冲突值）；若原始配置中已有冲突的 `checker.isolation` / `history.type`，worker 传输前的 `forWorker` 会拒绝并抛出 `IllegalArgumentException`；
+  - **先校验冲突再强制 pin**：原始 `history.type` 非空且与目标 `format` 不一致，或原始 `checker.isolation` 是单值枚举名/选择键（非 `[A, B]` 多选规格）且解析出的隔离级别与 `resolvedIsolation` 不一致时，`forChecker` 立即抛出 `IllegalArgumentException`（`Conflicting checker.isolation` / `Conflicting history.type`），`CheckerRunner.runSelected` 在主入口将其归为 `status=error` 的配置错误且不创建、不运行检查器；无冲突时 `checker.isolation = resolvedIsolation.name()` 与 `history.type = format` 被固定为解析值，`forWorker` 亦执行同一冲突校验；
   - 每次返回独立副本，调用方与检查器实例之间不共享可变 `Properties`。
 - 因此检查器代码内部不要依赖 `db.password` 或 JDBC URL 去连数据库：数据库采集属于 collector/runtime 层职责，检查器只消费历史输入与非敏感检查参数。隔离 worker 的 `config.properties` 临时文件同样只包含过滤后的配置，外加指向 worker 本地输入文件的 `history.path`。
 - 进程内外一致性契约：同一选择键和输入下，进程内与 worker 内检查器看到的配置键集合和值完全相同（除 `history.path` 指向各自本地文件、以及 worker 本地路径自然不同外）；反例语义也一致——worker 内产生 `REJECT` 时由 worker 自己的检查器实例写出反例文件，`CheckOutcome.archiveCounterexample` 负责复制到调用方 `bug` 目录并清理 worker 临时目录。

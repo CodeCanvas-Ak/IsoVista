@@ -1,0 +1,21 @@
+# Editor defaults for this polyglot checkout (Java, Python, Vue/TS, shell, YAML).
+# Line endings stay governed by .gitattributes; end_of_line is intentionally not set here
+# so editors do not rewrite existing files on save.
+# Frontend indentation is not pinned: frontend/src currently mixes 2 and 4 spaces.
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.java]
+indent_style = space
+indent_size = 4
+
+[*.py]
+indent_style = space
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false

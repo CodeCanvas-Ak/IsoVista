@@ -12,8 +12,9 @@ import java.util.Map;
 
 /**
  * Result of a single checker run, following the unified schema of the checker plan.
- * Non-verdict statuses never carry a made-up duration of zero: {@code durationMs}
- * keeps the observed wall-clock time and {@code stagesMs} keeps only measured stages.
+ * {@code durationMs} records the observed wall-clock milliseconds spent before returning
+ * (for {@code skipped} checks, the pre-check format/limitation evaluation time, which may
+ * round to 0 ms for sub-millisecond work) and {@code stagesMs} keeps only measured stages.
  */
 @Data
 @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
@@ -37,6 +38,11 @@ public class CheckerResult {
     private long durationMs;
 
     public static CheckerResult skipped(String checker, String isolation, String historySha256, String reason) {
+        return skipped(checker, isolation, historySha256, reason, 0L);
+    }
+
+    public static CheckerResult skipped(String checker, String isolation, String historySha256,
+                                       String reason, long durationMs) {
         CheckerResult result = new CheckerResult();
         result.setChecker(checker);
         result.setIsolation(isolation);
@@ -46,6 +52,7 @@ public class CheckerResult {
         result.setStatus(CheckerStatus.SKIPPED);
         result.setSkippedReason(reason);
         result.setCounterexampleFormat("none");
+        result.setDurationMs(Math.max(0L, durationMs));
         return result;
     }
 

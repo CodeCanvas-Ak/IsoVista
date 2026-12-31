@@ -278,7 +278,7 @@ class CheckerDispatchContractTest {
         base.setProperty("db.password", "superSecretPassword99");
         base.setProperty("db.url", "jdbc:postgresql://user:superSecretPassword99@127.0.0.1:5432/testdb");
         base.setProperty("custom.endpoint", "https://alice:superSecretPassword99@example.internal/api");
-        base.setProperty("checker.isolation", "SERIALIZABLE"); // conflicting value must be pinned, never guessed
+        base.setProperty("checker.isolation", "POLYSI+_SNAPSHOT_ISOLATION"); // non-conflicting selection key must be pinned to enum
         base.setProperty("probe.custom", "custom-kept-123");
         base.setProperty("probe.capture_path", inProcessCapture.toString());
 

@@ -27,6 +27,7 @@ public class RunRecord {
     private String endedAt;
     private String codeRevision;
     private String codeVersion;
+    private String jarSha256;
     private String configSha256;
     private String historyPath;
     private String historyType;

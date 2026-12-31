@@ -1,10 +1,11 @@
 package checker.result;
 
+import checker.CheckerCatalog;
 import checker.IsolationLevel;
 import config.Config;
+import config.ConfigSanitizer;
 
 import java.util.Properties;
-import java.util.regex.Pattern;
 
 /**
  * Checker-scoped configuration model shared by in-process construction and isolated worker transport.
@@ -15,12 +16,6 @@ import java.util.regex.Pattern;
  * {@link Properties} is a fresh private copy, so callers never share mutable config with a checker.</p>
  */
 public final class IsolatedCheckerConfig {
-    private static final String[] SECRET_KEY_MARKERS = {
-            "password", "passwd", "pwd", "secret", "token", "credential"
-    };
-    private static final Pattern URL_USER_INFO_PASSWORD = Pattern.compile("://[^/@\\s]+:[^/@\\s]+@");
-    private static final Pattern URL_SECRET_PARAM = Pattern.compile(
-            "(?i)(?:[?;&\\s]|^)(?:password|pwd|pass|token|access_token|secret)=[^&\\s;]*\\S");
     private static final String[] WORKER_PROTOCOL_KEYS = {
             "checker_class", "history_sha256"
     };
@@ -41,12 +36,22 @@ public final class IsolatedCheckerConfig {
         if (historyType == null || historyType.isBlank()) {
             throw new IllegalArgumentException("Missing history format: history.type must be non-blank");
         }
+        validateConsistency(source, resolvedIsolation, historyType);
+        return pinFiltered(source, resolvedIsolation, historyType);
+    }
+
+    /** Secret/protocol filtering plus pinning without re-validating already-accepted caller values. */
+    static Properties pinFiltered(Properties source, IsolationLevel resolvedIsolation, String historyType) {
         Properties out = new Properties();
         if (source != null) {
             copyAllowed(out, source);
         }
-        out.setProperty(Config.CHECKER_ISOLATION, resolvedIsolation.name());
-        out.setProperty(Config.HISTORY_TYPE, historyType);
+        if (resolvedIsolation != null) {
+            out.setProperty(Config.CHECKER_ISOLATION, resolvedIsolation.name());
+        }
+        if (historyType != null && !historyType.isBlank()) {
+            out.setProperty(Config.HISTORY_TYPE, historyType);
+        }
         return out;
     }
 
@@ -133,6 +138,41 @@ public final class IsolatedCheckerConfig {
         }
     }
 
+    private static void validateConsistency(Properties source, IsolationLevel resolvedIsolation,
+                                            String historyType) {
+        if (source == null) {
+            return;
+        }
+        String configuredType = source.getProperty(Config.HISTORY_TYPE);
+        if (configuredType != null && !configuredType.isBlank()
+                && !configuredType.trim().equalsIgnoreCase(historyType.trim())) {
+            throw new IllegalArgumentException("Conflicting history.type " + configuredType
+                    + " and input format " + historyType);
+        }
+        String rawIsolation = source.getProperty(Config.CHECKER_ISOLATION);
+        if (rawIsolation == null || rawIsolation.isBlank()) {
+            return;
+        }
+        String value = rawIsolation.trim();
+        if (value.indexOf('[') >= 0 || value.indexOf(']') >= 0 || value.indexOf(',') >= 0) {
+            // Multi-selection specification: each selected entry pins its own resolved level.
+            return;
+        }
+        IsolationLevel declared = null;
+        try {
+            declared = IsolationLevel.valueOf(value);
+        } catch (IllegalArgumentException ignored) {
+            CheckerCatalog.Entry entry = CheckerCatalog.find(value);
+            if (entry != null) {
+                declared = entry.getIsolation();
+            }
+        }
+        if (declared != null && declared != resolvedIsolation) {
+            throw new IllegalArgumentException("Conflicting checker.isolation " + value
+                    + " and resolved isolation " + resolvedIsolation.name());
+        }
+    }
+
     private static void copyAllowed(Properties target, Properties source) {
         for (String name : source.stringPropertyNames()) {
             if (!isAllowedProperty(name, source.getProperty(name))) {
@@ -155,15 +195,11 @@ public final class IsolatedCheckerConfig {
                 return false;
             }
         }
-        for (String marker : SECRET_KEY_MARKERS) {
-            if (lower.contains(marker)) {
-                return false;
-            }
+        if (ConfigSanitizer.isSecretKey(key)) {
+            return false;
         }
         String trimmedValue = value.trim();
-        if (trimmedValue.startsWith("jdbc:")
-                || URL_USER_INFO_PASSWORD.matcher(value).find()
-                || URL_SECRET_PARAM.matcher(value).find()) {
+        if (trimmedValue.startsWith("jdbc:") || ConfigSanitizer.hasUrlCredentials(value)) {
             return false;
         }
         return true;

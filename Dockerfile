@@ -1,8 +1,9 @@
 FROM maven:3.9.11-eclipse-temurin-25 AS build_jar
 WORKDIR /jar
+ARG ISOVISTA_COMMIT=unknown
 COPY pom.xml .
 COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 mvn -B -Dmaven.test.skip=true package
+RUN --mount=type=cache,target=/root/.m2 mvn -B -Dmaven.test.skip=true "-Disovista.commit=${ISOVISTA_COMMIT}" package
 
 FROM eclipse-temurin:25-jdk-jammy AS temurin_jdk
 

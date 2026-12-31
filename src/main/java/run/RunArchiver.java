@@ -51,6 +51,7 @@ public final class RunArchiver {
         runRecord.setEndedAt(Instant.now().toString());
         runRecord.setCodeRevision(BuildInfo.revision());
         runRecord.setCodeVersion(BuildInfo.version());
+        runRecord.setJarSha256(BuildInfo.jarSha256());
         runRecord.setConfigSha256(HistoryFingerprint.ofProperties(archivedConfig));
         runRecord.setHistoryType(prepared.historyType());
         runRecord.setHistoryPath(archivedConfig.getProperty(Config.HISTORY_PATH));

@@ -10,6 +10,7 @@ import checker.CheckerModule;
 import checker.HistoryAdapter;
 import checker.IsolationLevel;
 import checker.ProcessIsolationPolicy;
+import config.ConfigSanitizer;
 import exceptions.NotImplementedException;
 import history.History;
 import history.RangeHistory;
@@ -75,6 +76,7 @@ public final class CheckerRunner {
         String rawFormat = request.getFormat();
         String format = rawFormat == null ? "" : rawFormat.trim().toLowerCase(Locale.ROOT);
         String sha = request.getHistorySha256();
+        long runStartedAt = System.nanoTime();
 
         CheckerCatalog.Entry entry = selectionKey == null ? null : CheckerCatalog.find(selectionKey);
         if (entry == null) {
@@ -89,7 +91,8 @@ public final class CheckerRunner {
             CheckerResult skipped = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
             skipped.setStatus(CheckerStatus.SKIPPED);
             skipped.setSkippedReason("checker does not support history type " + rawFormat);
-            addAssumptionOnce(skipped, PredicateType.assumptionOf(format));
+            skipped.setDurationMs(elapsedMs(runStartedAt));
+            ModelAssumptions.addTo(skipped, format, null);
             return new CheckOutcome(skipped, null, null);
         }
 
@@ -139,14 +142,15 @@ public final class CheckerRunner {
             limitation = computeLimitation(binding.getAdapter(), checker, input, ctx);
         } catch (RuntimeException | Error e) {
             CheckerResult failed = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
-            addAssumptionOnce(failed, PredicateType.assumptionOf(format));
+            ModelAssumptions.addTo(failed, format, binding.getModule().getCheckerClass());
             return new CheckOutcome(fail(failed, unwrap(e), "checker limitation failed for " + format), null, null);
         }
         if (limitation != null) {
             CheckerResult skipped = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
             skipped.setStatus(CheckerStatus.SKIPPED);
-            skipped.setSkippedReason(limitation);
-            addAssumptionOnce(skipped, PredicateType.assumptionOf(format));
+            skipped.setSkippedReason(ConfigSanitizer.redactCredentials(limitation));
+            skipped.setDurationMs(elapsedMs(runStartedAt));
+            ModelAssumptions.addTo(skipped, format, binding.getModule().getCheckerClass());
             return new CheckOutcome(skipped, null, null);
         }
 
@@ -161,7 +165,7 @@ public final class CheckerRunner {
                     workerTimeoutMs, request.getHistorySource(), request.getArchive());
             CheckerResult result = isolated.getResult();
             if (result != null) {
-                addAssumptionOnce(result, PredicateType.assumptionOf(format));
+                ModelAssumptions.addTo(result, format, binding.getModule().getCheckerClass());
             }
             if (result != null && result.getStatus() == CheckerStatus.REJECT) {
                 return new CheckOutcome(result, null, isolated);
@@ -176,6 +180,7 @@ public final class CheckerRunner {
 
         CheckerResult result = runBindingExecute(binding, checker, input, isolation, selectionKey, checkerLabel,
                 sha, timeoutMs, ctx, null);
+        ModelAssumptions.addTo(result, format, binding.getModule().getCheckerClass());
         return new CheckOutcome(result, result.getStatus() == CheckerStatus.REJECT ? checker : null, null);
     }
 
@@ -194,12 +199,12 @@ public final class CheckerRunner {
             limitation = computeLimitation(binding.getAdapter(), checker, input, ctx);
         } catch (RuntimeException | Error e) {
             CheckerResult failed = baseMeta(checkerLabel, isolation, selectionKey, historySha256, "none");
-            addAssumptionOnce(failed, PredicateType.assumptionOf(historyType));
+            ModelAssumptions.addTo(failed, historyType, binding.getModule().getCheckerClass());
             return fail(failed, unwrap(e), "checker limitation failed for " + historyType);
         }
         CheckerResult result = runBindingExecute(binding, checker, input, isolation, selectionKey, checkerLabel,
                 historySha256, 0L, ctx, limitation);
-        addAssumptionOnce(result, PredicateType.assumptionOf(historyType));
+        ModelAssumptions.addTo(result, historyType, binding.getModule().getCheckerClass());
         return result;
     }
 
@@ -225,14 +230,7 @@ public final class CheckerRunner {
 
     private static CheckContext contextOf(String selectionKey, IsolationLevel isolation, String format,
                                           Properties config, Path archive, Path historySource, String sha) {
-        Properties safeConfig;
-        try {
-            safeConfig = isolation != null
-                    ? IsolatedCheckerConfig.forChecker(config, isolation, format)
-                    : (config == null ? new Properties() : (Properties) config.clone());
-        } catch (RuntimeException e) {
-            safeConfig = config == null ? new Properties() : (Properties) config.clone();
-        }
+        Properties safeConfig = IsolatedCheckerConfig.pinFiltered(config, isolation, format);
         return new CheckContext(selectionKey, isolation, format, safeConfig, archive, historySource, sha);
     }
 
@@ -387,8 +385,10 @@ public final class CheckerRunner {
         result.setCounterexampleFormat("none");
 
         if (limitation != null) {
+            long limitationStartedAt = System.nanoTime();
             result.setStatus(CheckerStatus.SKIPPED);
-            result.setSkippedReason(limitation);
+            result.setSkippedReason(ConfigSanitizer.redactCredentials(limitation));
+            result.setDurationMs(elapsedMs(limitationStartedAt));
             return result;
         }
         result.setCounterexampleFormat(safeCounterexampleFormat(checker));
@@ -467,7 +467,7 @@ public final class CheckerRunner {
             return null;
         } catch (Throwable e) {
             cleanupPartialDot(bugDirectory);
-            log.warn("Failed to archive counterexample for {}: {}", result.getTag(), e.toString());
+            log.warn("Failed to archive counterexample for {}: {}", result.getTag(), ConfigSanitizer.redactCredentials(e.toString()));
             result.setCounterexampleNote("counterexample output failed: " + e);
             return null;
         }
@@ -695,13 +695,14 @@ public final class CheckerRunner {
         OutOfMemoryError oom = findOutOfMemoryError(cause);
         if (oom != null) {
             result.setStatus(CheckerStatus.OOM);
-            result.setError("out of memory: " + (oom.getMessage() != null ? oom.getMessage() : oom.getClass().getSimpleName()));
-            log.warn("Checker {} ran out of memory: {}", result.getTag(), oom.getMessage());
+            result.setError(ConfigSanitizer.redactCredentials(
+                    "out of memory: " + (oom.getMessage() != null ? oom.getMessage() : oom.getClass().getSimpleName())));
+            log.warn("Checker {} ran out of memory: {}", result.getTag(), ConfigSanitizer.redactCredentials(oom.getMessage()));
             return result;
         }
         result.setStatus(CheckerStatus.ERROR);
-        result.setError(message + ": " + cause);
-        log.warn("Checker {} failed: {}", result.getTag(), cause.toString());
+        result.setError(ConfigSanitizer.redactCredentials(message + ": " + cause));
+        log.warn("Checker {} failed: {}", result.getTag(), ConfigSanitizer.redactCredentials(cause.toString()));
         return result;
     }
 

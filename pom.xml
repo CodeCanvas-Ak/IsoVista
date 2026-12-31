@@ -12,6 +12,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>25</maven.compiler.release>
         <lombok.version>1.18.42</lombok.version>
+        <isovista.commit>unknown</isovista.commit>
         <native.access.arg>--enable-native-access=ALL-UNNAMED</native.access.arg>
         <!-- Default developer loop: fast unit + H2 JDBC tests. Pre-merge runs slow-tests and native-tests. -->
         <excludedGroups>native,slow</excludedGroups>
@@ -133,6 +134,10 @@
                     <exclude>libz3.so</exclude>
                 </excludes>
             </resource>
+            <resource>
+                <directory>src/main/build-info</directory>
+                <filtering>true</filtering>
+            </resource>
         </resources>
         <plugins>
             <plugin>
@@ -208,6 +213,23 @@
                 <excludedGroups></excludedGroups>
                 <groups>native</groups>
             </properties>
+        </profile>
+        <!-- Local/CI non-Docker builds without -Disovista.commit: package tiny read-only git HEAD/ref pointers. -->
+        <profile>
+            <id>git-build-metadata</id>
+            <activation><file><exists>${project.basedir}/.git/HEAD</exists></file></activation>
+            <build><resources>
+                <resource>
+                    <directory>${project.basedir}/.git</directory>
+                    <targetPath>git-build</targetPath>
+                    <filtering>false</filtering>
+                    <includes>
+                        <include>HEAD</include>
+                        <include>packed-refs</include>
+                        <include>refs/**</include>
+                    </includes>
+                </resource>
+            </resources></build>
         </profile>
     </profiles>
 </project>
