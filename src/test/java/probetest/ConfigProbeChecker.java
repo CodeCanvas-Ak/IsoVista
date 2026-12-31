@@ -38,14 +38,9 @@ public class ConfigProbeChecker implements Checker<Long, Long> {
         return runProbe();
     }
 
-    @Override
+    /** Typed duty probe entry point invoked by ConfigProbe's doctor-duty adapter. */
     public boolean verifyDuty(DutyHistory history, Path archive) {
         return runProbe();
-    }
-
-    @Override
-    public boolean supportsHistoryType(String historyType) {
-        return "text".equalsIgnoreCase(historyType) || "doctor-duty".equalsIgnoreCase(historyType);
     }
 
     private boolean runProbe() {

@@ -1,8 +1,6 @@
 package checker.result;
 
 import checker.IsolationLevel;
-import checker.NativeSMTChecker;
-import checker.PolySI.PolySI;
 import config.Config;
 
 import java.util.Properties;
@@ -99,15 +97,10 @@ public final class IsolatedCheckerConfig {
         return out;
     }
 
-    /** Constructor properties exposed by known checker base classes, copied into a private map. */
+    /** Constructor properties exposed through a public getConfig() convention, copied privately. */
     static Properties instanceProperties(checker.Checker<?, ?> checker) {
         Properties source = null;
-        if (checker instanceof PolySI<?, ?>) {
-            source = ((PolySI<?, ?>) checker).getConfig();
-        } else if (checker instanceof NativeSMTChecker<?, ?>) {
-            source = ((NativeSMTChecker<?, ?>) checker).getConfig();
-        }
-        if (source == null && checker != null) {
+        if (checker != null) {
             try {
                 var method = checker.getClass().getMethod("getConfig");
                 if (Properties.class.isAssignableFrom(method.getReturnType()) && method.getParameterCount() == 0) {

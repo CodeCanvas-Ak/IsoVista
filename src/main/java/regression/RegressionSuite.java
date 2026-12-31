@@ -1,20 +1,16 @@
 package regression;
 
 import checker.CheckerCatalog;
+import checker.result.CheckOutcome;
+import checker.result.CheckRequest;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import checker.result.IsolatedCheckerRunner;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
 import history.History;
-import history.RangeHistory;
 import history.PredicateHistory;
-import history.TimelineHistory;
-import history.DutyHistory;
-import history.AuctionHistory;
-import history.BalanceHistory;
-import history.ScanHistory;
-import history.StockLevelHistory;
+import workload.PredicateType;
 import lombok.extern.slf4j.Slf4j;
 import org.yaml.snakeyaml.Yaml;
 import util.HistoryFingerprint;
@@ -573,33 +569,16 @@ public final class RegressionSuite {
             result.setDetail("missing history " + historyPath);
             return result;
         }
-        String historyType = historyPath.toString().toLowerCase(Locale.ROOT).endsWith(".edn") ? "elle" : Config.DEFAULT_HISTORY_TYPE;
-        History history = null;
-        PredicateHistory<?> predicate = null;
+        String historyType;
+        Object input;
         try {
-            if ("sql-range-insert".equals(regressionCase.getModel())) {
-                historyType = RangeHistory.TYPE;
-                predicate = RangeHistory.load(historyPath);
-            } else if (DutyHistory.TYPE.equals(regressionCase.getModel())) {
-                historyType = DutyHistory.TYPE;
-                predicate = DutyHistory.load(historyPath);
-            } else if ("twitter-timeline".equals(regressionCase.getModel())) {
-                historyType = TimelineHistory.TYPE;
-                predicate = TimelineHistory.load(historyPath);
-            } else if ("rubis-bid".equals(regressionCase.getModel())) {
-                historyType = AuctionHistory.TYPE;
-                predicate = AuctionHistory.load(historyPath);
-            } else if ("smallbank-balance".equals(regressionCase.getModel())) {
-                historyType = BalanceHistory.TYPE;
-                predicate = BalanceHistory.load(historyPath);
-            } else if ("ycsb-scan".equals(regressionCase.getModel())) {
-                historyType = ScanHistory.TYPE;
-                predicate = ScanHistory.load(historyPath);
-            } else if ("tpcc-stock-level".equals(regressionCase.getModel())) {
-                historyType = StockLevelHistory.TYPE;
-                predicate = StockLevelHistory.load(historyPath);
+            var predicateType = PredicateType.forModel(regressionCase.getModel());
+            if (predicateType != null) {
+                historyType = predicateType.id;
+                input = PredicateHistory.load(historyType, historyPath);
             } else {
-                history = HistoryLoaderFactory.getHistoryLoader(historyType).loadHistory(historyPath.toString());
+                historyType = historyPath.toString().toLowerCase(Locale.ROOT).endsWith(".edn") ? "elle" : Config.DEFAULT_HISTORY_TYPE;
+                input = HistoryLoaderFactory.getHistoryLoader(historyType).loadHistory(historyPath.toString());
             }
         } catch (IOException | RuntimeException e) {
             result.setActual("error");
@@ -607,8 +586,8 @@ public final class RegressionSuite {
             result.setDetail("cannot load history: " + e.getMessage());
             return result;
         }
-        String historySha256 = predicate != null || "elle".equals(historyType) ? HistoryFingerprint.sha256(historyPath)
-                : HistoryFingerprint.ofHistory(history, historyType);
+        String historySha256 = input instanceof PredicateHistory<?> || "elle".equals(historyType)
+                ? HistoryFingerprint.sha256(historyPath) : HistoryFingerprint.ofHistory((History) input, historyType);
         result.setHistorySha256(historySha256);
 
         List<String> missing = check.requiresOrEmpty().stream()
@@ -628,7 +607,6 @@ public final class RegressionSuite {
                     + ", not " + check.getChecker());
             return result;
         }
-        var checkerClass = CheckerCatalog.implementation(check.getIsolation());
 
         Properties config = new Properties();
         config.setProperty(Config.HISTORY_TYPE, historyType);
@@ -637,20 +615,17 @@ public final class RegressionSuite {
         config.setProperty(Config.CHECKER_ISOLATION, resolved.getIsolation().toString());
 
         CheckerResult checkerResult;
-        try {
-            if (predicate != null) {
-                var checker = checkerClass.getConstructor(Properties.class).newInstance(config);
-                checkerResult = CheckerRunner.runPredicate(checker, resolved.getIsolation(), check.getIsolation(),
-                        config, predicate, historySha256, check.getTimeoutMs(), null);
-            } else {
-                checkerResult = CheckerRunner.run(checkerClass, resolved.getIsolation(), check.getIsolation(),
-                        config, history, historyType, historySha256, check.getTimeoutMs());
-            }
-        } catch (ReflectiveOperationException e) {
-            result.setActual("error");
-            result.setOutcome(CaseResult.ERROR);
-            result.setDetail("Cannot create checker: " + e.getMessage());
-            return result;
+        try (CheckOutcome outcome = CheckerRunner.runSelected(CheckRequest.builder()
+                .selectionKey(check.getIsolation())
+                .format(historyType)
+                .input(input)
+                .config(config)
+                .historySha256(historySha256)
+                .timeoutMs(check.getTimeoutMs())
+                .historySource(historyPath)
+                .archive(null)
+                .build())) {
+            checkerResult = outcome.getResult();
         }
         result.setVerificationMs(checkerResult.getDurationMs());
         result.setDurationMs(checkerResult.getDurationMs());

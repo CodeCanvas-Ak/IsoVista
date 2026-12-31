@@ -21,11 +21,10 @@ class CheckerRunnerTest {
     @TempDir
     Path tempDir;
 
-    private static class StubChecker implements Checker<Object, Object> {
+    public static class StubChecker implements Checker<Object, Object> {
         private final boolean verdict;
         private long sleepMs;
         private Throwable failure;
-        private boolean supported = true;
         private boolean dotImplemented = true;
         private boolean profileFails;
         private String format = "dot";
@@ -70,11 +69,6 @@ class CheckerRunnerTest {
                 throw new IllegalStateException("no profile");
             }
             return Map.of("Construction", 5L);
-        }
-
-        @Override
-        public boolean supportsHistoryType(String historyType) {
-            return supported;
         }
 
         @Override
@@ -155,14 +149,23 @@ class CheckerRunnerTest {
     }
 
     @Test
-    void incompatibleHistoryIsSkippedBeforeVerification() {
-        StubChecker checker = new StubChecker(true);
-        checker.supported = false;
-
-        CheckerResult result = run(checker, 0);
-        assertEquals(CheckerStatus.SKIPPED, result.getStatus());
-        assertTrue(result.getSkippedReason().contains("text"));
-        assertNull(result.getError());
+    void incompatibleHistoryIsSkippedBeforeVerification() throws Exception {
+        String key = "STUB_INCOMPAT_SKIP_TEST";
+        var module = new checker.CheckerModule("StubIncompat", StubChecker.class, p -> new StubChecker(true),
+                Map.<String, checker.HistoryAdapter<?, ?>>of("elle", checker.HistoryAdapter.of(History.class,
+                        StubChecker.class, (c, h, ctx) -> c.verify(h))));
+        var entry = new checker.CheckerCatalog.Entry(key, "StubIncompat", IsolationLevel.SNAPSHOT_ISOLATION,
+                "StubIncompat", checker.CheckerRuntime.JVM, checker.ProcessIsolationPolicy.NEVER,
+                java.util.List.of("elle"), java.util.List.of("dot"), false);
+        try (var ignored = checker.CheckerCatalog.register(entry, module)) {
+            try (var outcome = CheckerRunner.runSelected(CheckRequest.builder()
+                    .selectionKey(key).format("text").input(new History<>()).timeoutMs(0L).build())) {
+                CheckerResult result = outcome.getResult();
+                assertEquals(CheckerStatus.SKIPPED, result.getStatus());
+                assertTrue(result.getSkippedReason().contains("text"), result.getSkippedReason());
+                assertNull(result.getError());
+            }
+        }
     }
 
     @Test
@@ -226,18 +229,24 @@ class CheckerRunnerTest {
     void predicateLimitationFailureReturnsErrorInsteadOfEscaping() throws Exception {
         var range = history.RangeHistory.load(Path.of("benchmarks/regression/range-stable/history.json"));
         assertNull(range.incompleteReason(), "fixture must be complete so limitation() is reached");
-        var failingChecker = new StubChecker(true) {
-            @Override public String rangeLimitation(history.RangeHistory h) {
-                throw new IllegalStateException("limitation boom");
+        String key = "STUB_LIMIT_FAILURE_TEST";
+        var module = new checker.CheckerModule("StubLimFail", StubChecker.class, p -> new StubChecker(true),
+                Map.<String, checker.HistoryAdapter<?, ?>>of("range", checker.HistoryAdapter.limited(
+                        history.RangeHistory.class, StubChecker.class,
+                        h -> { throw new IllegalStateException("limitation boom"); },
+                        (c, h, ctx) -> true)));
+        var entry = new checker.CheckerCatalog.Entry(key, "StubLimFail", IsolationLevel.SNAPSHOT_ISOLATION,
+                "StubLimFail", checker.CheckerRuntime.JVM, checker.ProcessIsolationPolicy.NEVER,
+                java.util.List.of("range"), java.util.List.of("dot"), false);
+        try (var ignored = checker.CheckerCatalog.register(entry, module)) {
+            try (var outcome = CheckerRunner.runSelected(CheckRequest.builder()
+                    .selectionKey(key).format("range").input(range).historySha256("sha-lim").timeoutMs(0L).build())) {
+                CheckerResult result = outcome.getResult();
+                assertEquals(CheckerStatus.ERROR, result.getStatus());
+                assertNotNull(result.getError());
+                assertTrue(result.getError().contains("limitation boom"), result.getError());
             }
-        };
-
-        CheckerResult result = CheckerRunner.runPredicate(failingChecker, IsolationLevel.SNAPSHOT_ISOLATION,
-                "RANGE_SNAPSHOT_ISOLATION", range, "sha-lim", 0L, tempDir);
-
-        assertEquals(CheckerStatus.ERROR, result.getStatus());
-        assertNotNull(result.getError());
-        assertTrue(result.getError().contains("limitation boom"), result.getError());
+        }
     }
 
     @Test

@@ -5,15 +5,8 @@ import checker.IsolationLevel;
 import checker.PolySI.verifier.SIVerifier;
 import config.Config;
 import history.History;
-import history.TimelineHistory;
-import history.DutyHistory;
-import history.AuctionHistory;
-import history.BalanceHistory;
-import history.ScanHistory;
-import history.StockLevelHistory;
 import util.Profiler;
 
-import java.nio.file.Path;
 import java.util.Map;
 import java.util.Properties;
 
@@ -44,73 +37,11 @@ public class PolySI<VarType, ValType> implements Checker<VarType, ValType> {
         return audit(history);
     }
 
-    @Override
-    public boolean supportsHistoryType(String type) {
-        return StockLevelHistory.TYPE.equals(type) || ScanHistory.TYPE.equals(type)
-                || AuctionHistory.TYPE.equals(type) || BalanceHistory.TYPE.equals(type)
-                || DutyHistory.TYPE.equals(type) || TimelineHistory.TYPE.equals(type) || Checker.super.supportsHistoryType(type);
-    }
-
-    @Override
-    public boolean verifyDuty(DutyHistory history, Path archive) {
-        return audit(DutyProjection.registers(history, archive));
-    }
-
-    @Override
-    public String timelineLimitation(TimelineHistory history) {
-        return TimelineProjection.limitation(history);
-    }
-
-    @Override
-    public boolean verifyTimeline(TimelineHistory history, Path archive) {
-        return audit(TimelineProjection.registers(history, archive));
-    }
-
-    @Override
-    public String auctionLimitation(AuctionHistory history) {
-        return AuctionProjection.limitation(history);
-    }
-
-    @Override
-    public boolean verifyAuction(AuctionHistory history, Path archive) {
-        return audit(AuctionProjection.registers(history, archive));
-    }
-
-    @Override
-    public String balanceLimitation(BalanceHistory history) {
-        return BalanceProjection.limitation(history);
-    }
-
-    @Override
-    public boolean verifyBalance(BalanceHistory history, Path archive) {
-        return audit(BalanceProjection.registers(history, archive));
-    }
-
-    @Override
-    public String scanLimitation(ScanHistory history) {
-        return ScanProjection.limitation(history);
-    }
-
-    @Override
-    public boolean verifyScan(ScanHistory history, Path archive) {
-        return audit(ScanProjection.registers(history, archive));
-    }
-
-    @Override
-    public String stockLimitation(StockLevelHistory history) {
-        return StockProjection.limitation(history);
-    }
-
-    @Override
-    public boolean verifyStockLevel(StockLevelHistory history, Path archive) {
-        return audit(StockProjection.registers(history, archive));
-    }
-
-    private <K, V> boolean audit(History<K, V> history) {
+    boolean audit(History<?, ?> history) {
         verifier = null;
 
         boolean elleHistory = "elle".equalsIgnoreCase(config.getProperty(Config.HISTORY_TYPE));
-        var input = elleHistory ? history.withElleInitialization() : history;
+        History<?, ?> input = elleHistory ? history.withElleInitialization() : history;
 
         profiler.startTick("ENTIRE_EXPERIMENT");
         verifier = new SIVerifier<>(input, elleHistory);

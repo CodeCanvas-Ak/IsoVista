@@ -60,12 +60,7 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
                 dir.toString()));
     }
 
-    @Override
-    public String rangeLimitation(RangeHistory history) {
-        return history.viperLimitation();
-    }
-
-    @Override
+    /** Typed range entry point invoked by Viper's range HistoryAdapter. */
     @SneakyThrows
     public boolean verifyRange(RangeHistory history, Path archive) {
         return verifyLogs(dir -> {
@@ -192,11 +187,6 @@ public class Viper<VarType, ValType> implements Checker<VarType, ValType> {
                 stages.put(stage, (long) (seconds * 1000));
             }
         }
-    }
-
-    @Override
-    public boolean supportsHistoryType(String historyType) {
-        return "text".equalsIgnoreCase(historyType) || RangeHistory.TYPE.equals(historyType);
     }
 
     @Override

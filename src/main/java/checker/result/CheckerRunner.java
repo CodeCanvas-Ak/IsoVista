@@ -1,7 +1,13 @@
 package checker.result;
 
+import checker.CheckContext;
 import checker.Checker;
+import checker.CheckerBinding;
+import checker.CheckerCatalog;
+import checker.CheckerModule;
+import checker.HistoryAdapter;
 import checker.IsolationLevel;
+import checker.ProcessIsolationPolicy;
 import exceptions.NotImplementedException;
 import history.History;
 import history.RangeHistory;
@@ -18,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.Callable;
@@ -30,23 +37,199 @@ import java.util.concurrent.TimeoutException;
  * Runs one checker and always produces a unified result. Verification failures that
  * are not semantic verdicts (timeout, out of memory, crash, incompatible input) are
  * kept as explicit statuses instead of being reported as accept or reject.
+ *
+ * <p>Generic dispatch uses {@link #runSelected(CheckRequest)}: (selection key, format) ->
+ * manifest entry + explicit module factory + stateless HistoryAdapter. It never branches
+ * on concrete checker classes. Legacy overloads are retained for existing callers and
+ * delegate to the same adapter/execute core.</p>
  */
 @Slf4j
 public final class CheckerRunner {
 
     public static CheckerResult constructionFailure(Class<? extends Checker> checkerClass, IsolationLevel isolation,
                                                      String isolationConfig, String historySha256, Throwable e) {
-        CheckerResult failed = new CheckerResult();
-        failed.setChecker(checkerName(checkerClass));
-        failed.setIsolation(isolationConfig);
-        failed.setResolvedIsolation(isolation == null ? isolationConfig : isolation.toString());
-        failed.setTag(failed.getChecker() + "-" + failed.getResolvedIsolation());
-        failed.setHistorySha256(historySha256);
-        failed.setCounterexampleFormat("none");
-        return fail(failed, unwrap(e), "Cannot instantiate checker " + failed.getChecker());
+        return constructionFailure(checkerName(checkerClass), isolation, isolationConfig, historySha256, e);
+    }
+
+    private static CheckerResult constructionFailure(String checkerLabel, IsolationLevel isolation,
+                                                      String isolationConfig, String historySha256, Throwable e) {
+        CheckerResult failed = baseMeta(checkerLabel, isolation, isolationConfig, historySha256, "none");
+        return fail(failed, unwrap(e), "Cannot instantiate checker " + checkerLabel);
     }
 
     private CheckerRunner() {
+    }
+
+    /**
+     * Single catalog-driven verification entry point. Resolves (selectionKey, format) to its manifest
+     * entry and exact binding, builds a fresh checker instance via the module factory, checks format
+     * and limitation constraints before spawning any worker, and applies processIsolation policy.
+     */
+    public static CheckOutcome runSelected(CheckRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("CheckRequest must not be null");
+        }
+        String selectionKey = request.getSelectionKey();
+        String rawFormat = request.getFormat();
+        String format = rawFormat == null ? "" : rawFormat.trim().toLowerCase(Locale.ROOT);
+        String sha = request.getHistorySha256();
+
+        CheckerCatalog.Entry entry = selectionKey == null ? null : CheckerCatalog.find(selectionKey);
+        if (entry == null) {
+            CheckerResult failed = baseMeta(selectionKey, null, selectionKey, sha, "none");
+            failed.setError("Unknown isolation config: " + selectionKey);
+            return new CheckOutcome(failed, null, null);
+        }
+        IsolationLevel isolation = entry.getIsolation();
+        String checkerLabel = entry.getChecker();
+
+        if (!entry.getFormats().contains(format)) {
+            CheckerResult skipped = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
+            skipped.setStatus(CheckerStatus.SKIPPED);
+            skipped.setSkippedReason("checker does not support history type " + rawFormat);
+            addAssumptionOnce(skipped, PredicateType.assumptionOf(format));
+            return new CheckOutcome(skipped, null, null);
+        }
+
+        CheckerBinding binding = CheckerCatalog.findBinding(entry.getConfig(), format);
+        if (binding == null) {
+            // Declared in manifest but no runnable binding: must be ERROR, never disguised as skipped.
+            CheckerResult failed = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
+            failed.setError("Missing checker binding for declared selection " + entry.getConfig()
+                    + " and format " + format);
+            return new CheckOutcome(failed, null, null);
+        }
+
+        Object input = request.getInput();
+        if (input == null || !binding.getAdapter().getInputType().isInstance(input)) {
+            CheckerResult failed = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
+            failed.setError("Input type mismatch for format " + format + ": expected "
+                    + binding.getAdapter().getInputType().getSimpleName() + ", got "
+                    + (input == null ? "null" : input.getClass().getName()));
+            return new CheckOutcome(failed, null, null);
+        }
+
+        Properties effectiveConfig;
+        try {
+            effectiveConfig = IsolatedCheckerConfig.forChecker(request.getConfig(), isolation, format);
+        } catch (RuntimeException e) {
+            CheckerResult failed = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
+            return new CheckOutcome(fail(failed, unwrap(e), "checker configuration failed"), null, null);
+        }
+
+        Checker<?, ?> checker;
+        try {
+            checker = binding.getModule().getFactory().create(effectiveConfig);
+            if (checker == null) {
+                throw new IllegalStateException("Factory returned null checker instance");
+            }
+        } catch (RuntimeException | LinkageError e) {
+            return new CheckOutcome(constructionFailure(checkerLabel, isolation, selectionKey, sha, e), null, null);
+        }
+
+        // Limitation / observation completeness is computed in caller BEFORE spawning any worker.
+        CheckContext ctx = contextOf(selectionKey, isolation, format, effectiveConfig,
+                request.getArchive(), request.getHistorySource(), sha);
+        String limitation;
+        try {
+            limitation = computeLimitation(binding.getAdapter(), checker, input, ctx);
+        } catch (RuntimeException | Error e) {
+            CheckerResult failed = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
+            addAssumptionOnce(failed, PredicateType.assumptionOf(format));
+            return new CheckOutcome(fail(failed, unwrap(e), "checker limitation failed for " + format), null, null);
+        }
+        if (limitation != null) {
+            CheckerResult skipped = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
+            skipped.setStatus(CheckerStatus.SKIPPED);
+            skipped.setSkippedReason(limitation);
+            addAssumptionOnce(skipped, PredicateType.assumptionOf(format));
+            return new CheckOutcome(skipped, null, null);
+        }
+
+        long timeoutMs = request.getTimeoutMs();
+        ProcessIsolationPolicy policy = entry.getProcessIsolation();
+        boolean isolate = policy != null
+                && policy.shouldIsolate(timeoutMs, Boolean.getBoolean(IsolatedCheckerRunner.DEDICATED_JVM_PROPERTY));
+        if (isolate) {
+            long workerTimeoutMs = timeoutMs > 0 ? timeoutMs : IsolatedCheckerRunner.DEFAULT_WORKER_TIMEOUT_MS;
+            IsolatedCheckerRunner.IsolatedRun isolated = IsolatedCheckerRunner.runBindingIsolated(
+                    entry, binding, isolation, selectionKey, effectiveConfig, input, format, sha,
+                    workerTimeoutMs, request.getHistorySource(), request.getArchive());
+            CheckerResult result = isolated.getResult();
+            if (result != null) {
+                addAssumptionOnce(result, PredicateType.assumptionOf(format));
+            }
+            if (result != null && result.getStatus() == CheckerStatus.REJECT) {
+                return new CheckOutcome(result, null, isolated);
+            }
+            isolated.close();
+            if (result == null) {
+                result = baseMeta(checkerLabel, isolation, selectionKey, sha, "none");
+                result.setError("isolated worker returned no result");
+            }
+            return new CheckOutcome(result, null, null);
+        }
+
+        CheckerResult result = runBindingExecute(binding, checker, input, isolation, selectionKey, checkerLabel,
+                sha, timeoutMs, ctx, null);
+        return new CheckOutcome(result, result.getStatus() == CheckerStatus.REJECT ? checker : null, null);
+    }
+
+    /**
+     * In-process execution core for catalog bindings, also invoked directly by isolated worker JVMs
+     * (with timeoutMs=0 so it never nests another worker).
+     */
+    static CheckerResult runCatalogBindingInProcess(CheckerBinding binding, Checker<?, ?> checker, Object input,
+                                                     IsolationLevel isolation, String selectionKey,
+                                                     Properties checkerConfig, String historyType,
+                                                     String historySha256, Path historySource, Path archive) {
+        String checkerLabel = binding.getEntry().getChecker();
+        CheckContext ctx = contextOf(selectionKey, isolation, historyType, checkerConfig, archive, historySource, historySha256);
+        String limitation;
+        try {
+            limitation = computeLimitation(binding.getAdapter(), checker, input, ctx);
+        } catch (RuntimeException | Error e) {
+            CheckerResult failed = baseMeta(checkerLabel, isolation, selectionKey, historySha256, "none");
+            addAssumptionOnce(failed, PredicateType.assumptionOf(historyType));
+            return fail(failed, unwrap(e), "checker limitation failed for " + historyType);
+        }
+        CheckerResult result = runBindingExecute(binding, checker, input, isolation, selectionKey, checkerLabel,
+                historySha256, 0L, ctx, limitation);
+        addAssumptionOnce(result, PredicateType.assumptionOf(historyType));
+        return result;
+    }
+
+    private static CheckerResult runBindingExecute(CheckerBinding binding, Checker<?, ?> checker, Object input,
+                                                    IsolationLevel isolation, String selectionKey,
+                                                    String checkerLabel, String sha, long timeoutMs,
+                                                    CheckContext ctx, String limitation) {
+        HistoryAdapter<?, ?> adapter = binding.getAdapter();
+        return execute(checker, isolation, selectionKey, ctx.getFormat(), sha, timeoutMs, limitation,
+                () -> adapter.verifyWith(checker, input, ctx), checkerLabel);
+    }
+
+    private static String computeLimitation(HistoryAdapter<?, ?> adapter, Checker<?, ?> checker, Object input, CheckContext ctx) {
+        String reason = input instanceof PredicateHistory<?> ? ((PredicateHistory<?>) input).incompleteReason() : null;
+        return reason != null ? reason : adapter.limitFor(checker, input, ctx);
+    }
+
+    private static void addAssumptionOnce(CheckerResult result, String assumption) {
+        if (result != null && assumption != null && !result.getAssumptions().contains(assumption)) {
+            result.getAssumptions().add(assumption);
+        }
+    }
+
+    private static CheckContext contextOf(String selectionKey, IsolationLevel isolation, String format,
+                                          Properties config, Path archive, Path historySource, String sha) {
+        Properties safeConfig;
+        try {
+            safeConfig = isolation != null
+                    ? IsolatedCheckerConfig.forChecker(config, isolation, format)
+                    : (config == null ? new Properties() : (Properties) config.clone());
+        } catch (RuntimeException e) {
+            safeConfig = config == null ? new Properties() : (Properties) config.clone();
+        }
+        return new CheckContext(selectionKey, isolation, format, safeConfig, archive, historySource, sha);
     }
 
     public static CheckerResult run(Class<? extends Checker> checkerClass, IsolationLevel isolation,
@@ -67,24 +250,62 @@ public final class CheckerRunner {
         return run(checker, isolation, isolationConfig, null, history, historyType, historySha256, timeoutMs, null);
     }
 
-    /**
-     * Generic register run. JNI checkers (MonoSAT / SMT native) with a positive timeout run inside a
-     * dedicated worker JVM so an uninterruptible native solve can be hard-killed; non-JNI checkers and
-     * timeoutMs=0 runs keep the existing in-process execution. When historySource is non-null its raw
-     * file bytes are supplied to the worker (preserving elle :fail/abortedWrites).
-     */
+    public static CheckerResult run(Checker checker, IsolationLevel isolation,
+                                    String isolationConfig, Properties config, History history,
+                                    String historyType, String historySha256, long timeoutMs) {
+        return run(checker, isolation, isolationConfig, config, history, historyType, historySha256, timeoutMs, null);
+    }
+
+    public static CheckerResult run(Class<? extends Checker> checkerClass, IsolationLevel isolation,
+                                    String isolationConfig, Properties config, History history,
+                                    String historyType, String historySha256, long timeoutMs, Path historySource) {
+        Checker checker;
+        try {
+            checker = checkerClass.getDeclaredConstructor(Properties.class).newInstance(config);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return constructionFailure(checkerClass, isolation, isolationConfig, historySha256, e);
+        }
+        return run(checker, isolation, isolationConfig, config, history, historyType, historySha256, timeoutMs, historySource);
+    }
+
+    /** Legacy instance-based register run; resolves the adapter from the checker's module when known. */
     public static CheckerResult run(Checker checker, IsolationLevel isolation,
                                     String isolationConfig, Properties config, History history,
                                     String historyType, String historySha256, long timeoutMs,
                                     Path historySource) {
-        String limitation = PredicateHistory.handles(historyType) ? "Use a typed predicate history" : null;
-        if (limitation == null && checker != null && IsolatedCheckerRunner.shouldIsolate(checker, historyType, timeoutMs)) {
+        if (checker == null) {
+            return constructionFailure("null", isolation, isolationConfig, historySha256,
+                    new IllegalArgumentException("checker must not be null"));
+        }
+        String format = historyType == null ? "" : historyType;
+        String normalized = format.trim().toLowerCase(Locale.ROOT);
+        CheckerModule module = CheckerCatalog.findModuleForClass(checker.getClass());
+        String limitation = null;
+        if (PredicateHistory.handles(format)) {
+            limitation = "Use a typed predicate history";
+        } else if (module != null && !module.getFormats().containsKey(normalized)) {
+            limitation = "checker does not support history type " + historyType;
+        }
+        if (limitation == null && IsolatedCheckerRunner.shouldIsolate(checker, historyType, timeoutMs)) {
             IsolatedCheckerRunner.IsolatedRun isolated = IsolatedCheckerRunner.runIsolated(checker, isolation,
                     isolationConfig, config, history, historyType, historySha256, timeoutMs, historySource);
             return finishIsolated(isolated);
         }
+        final HistoryAdapter<?, ?> adapter = limitation == null
+                ? CheckerCatalog.adapterForInstance(checker, format) : null;
+        final CheckContext ctx = contextOf(isolationConfig, isolation, normalized, config, null, historySource, historySha256);
+        if (limitation == null && adapter != null) {
+            try {
+                limitation = adapter.limitFor(checker, history, ctx);
+            } catch (RuntimeException | Error e) {
+                CheckerResult failed = baseMeta(checkerName(checker.getClass()), isolation, isolationConfig,
+                        historySha256, "none");
+                return fail(failed, unwrap(e), "checker limitation failed for " + format);
+            }
+        }
+        final String limit = limitation;
         return execute(checker, isolation, isolationConfig, historyType, historySha256, timeoutMs,
-                limitation, () -> checker.verify(history));
+                limit, () -> adapter != null ? adapter.verifyWith(checker, history, ctx) : checker.verify(history), null);
     }
 
     public static CheckerResult runRange(Checker<?, ?> checker, IsolationLevel isolation, String selection,
@@ -102,24 +323,39 @@ public final class CheckerRunner {
         return runPredicate(checker, isolation, selection, null, history, sha, timeoutMs, archive);
     }
 
+    /** Legacy instance-based predicate run delegating to module adapters instead of Checker hooks. */
     public static CheckerResult runPredicate(Checker<?, ?> checker, IsolationLevel isolation, String selection,
                                              Properties config, PredicateHistory<?> history, String sha,
                                              long timeoutMs, Path archive) {
         try {
+            if (checker == null) {
+                throw new IllegalArgumentException("checker must not be null");
+            }
             var type = PredicateType.of(history);
-            String limitation = type.limitation(checker, history);
+            final HistoryAdapter<?, ?> adapter = CheckerCatalog.adapterForInstance(checker, type.id);
+            final CheckContext ctx = contextOf(selection, isolation, type.id, config, archive, null, sha);
+            String limitation;
+            if (history.incompleteReason() != null) {
+                limitation = history.incompleteReason();
+            } else if (adapter == null) {
+                limitation = "checker does not support history type " + type.id;
+            } else {
+                limitation = adapter.limitFor(checker, history, ctx);
+            }
             if (limitation == null && IsolatedCheckerRunner.shouldIsolate(checker, type.id, timeoutMs)) {
                 IsolatedCheckerRunner.IsolatedRun isolated = IsolatedCheckerRunner.runIsolatedPredicate(
                         checker, isolation, selection, config, history, type.id, sha, timeoutMs, archive);
-                // Worker's runPredicate already appended type.assumption once.
-                return finishIsolated(isolated);
+                CheckerResult result = finishIsolated(isolated);
+                addAssumptionOnce(result, type.assumption);
+                return result;
             }
+            final String limit = limitation;
             var result = execute(checker, isolation, selection, type.id, sha, timeoutMs,
-                    limitation, () -> type.verify(checker, history, archive));
-            result.getAssumptions().add(type.assumption);
+                    limit, () -> adapter != null && adapter.verifyWith(checker, history, ctx), null);
+            addAssumptionOnce(result, type.assumption);
             return result;
         } catch (RuntimeException e) {
-            // PredicateType.of and limitation() run before execute(): keep their failures inside
+            // PredicateType.of and adapter.limitFor run before execute(): keep their failures inside
             // the unified ERROR result instead of letting exceptions escape to the caller.
             CheckerResult failed = new CheckerResult();
             failed.setChecker(checkerName(checker.getClass()));
@@ -135,23 +371,23 @@ public final class CheckerRunner {
 
     private static CheckerResult execute(Checker checker, IsolationLevel isolation, String isolationConfig,
                                          String historyType, String historySha256, long timeoutMs,
-                                         String limitation, Callable<Boolean> verify) {
-        String checkerName = checkerName(checker.getClass());
+                                         String limitation, Callable<Boolean> verify, String checkerLabel) {
+        String resolvedLabel = checkerLabel != null ? checkerLabel : checkerName(checker.getClass());
         String isolationName = isolation == null ? isolationConfig : isolation.toString();
         CheckerResult result = new CheckerResult();
-        result.setChecker(checkerName);
+        result.setChecker(resolvedLabel);
         result.setIsolation(isolationConfig);
         result.setResolvedIsolation(isolationName);
-        result.setTag(checkerName + "-" + isolationName);
+        result.setTag(resolvedLabel + "-" + isolationName);
         result.setHistorySha256(historySha256);
         result.setCounterexampleFormat("none");
 
-        if (limitation != null || !checker.supportsHistoryType(historyType)) {
+        if (limitation != null) {
             result.setStatus(CheckerStatus.SKIPPED);
-            result.setSkippedReason(limitation != null ? limitation : "checker does not support history type " + historyType);
+            result.setSkippedReason(limitation);
             return result;
         }
-        result.setCounterexampleFormat(checker.counterexampleFormat());
+        result.setCounterexampleFormat(safeCounterexampleFormat(checker));
 
         long startedAt = System.nanoTime();
         try {
@@ -180,19 +416,38 @@ public final class CheckerRunner {
         return result;
     }
 
+    private static String safeCounterexampleFormat(Checker<?, ?> checker) {
+        try {
+            String format = checker.counterexampleFormat();
+            return format == null ? "none" : format;
+        } catch (RuntimeException | Error e) {
+            return "none";
+        }
+    }
+
     /**
-     * Archives the counterexample produced by a rejected verification. When verification ran in an
-     * isolated worker JVM, copies the artifact already produced by the worker's own checker instance,
-     * so callers do not need a live in-process verifier on their prototype checker.
+     * Archives the counterexample produced by a rejected verification. Only REJECT results may
+     * archive a counterexample. When verification ran in an isolated worker JVM, copies the
+     * artifact already produced by the worker's own checker instance.
      */
     public static String archiveCounterexample(CheckerResult result, Checker checker, Path bugDirectory) {
         IsolatedCheckerRunner.IsolatedRun isolated = takeRetainedIsolatedRun(result);
         if (isolated != null) {
             try {
-                return isolated.copyCounterexampleTo(bugDirectory);
+                if (result != null && result.getStatus() == CheckerStatus.REJECT) {
+                    return isolated.copyCounterexampleTo(bugDirectory);
+                }
+                return null;
             } finally {
                 isolated.close();
             }
+        }
+        if (result == null || result.getStatus() != CheckerStatus.REJECT) {
+            return null;
+        }
+        if (checker == null) {
+            result.setCounterexampleNote("no checker instance available for counterexample output");
+            return null;
         }
         try {
             result.setCounterexampleRef(null);
@@ -337,6 +592,19 @@ public final class CheckerRunner {
         int close = open >= 0 ? text.lastIndexOf('}') : -1;
         if (open < 0 || close <= open) return false;
         return !text.substring(open + 1, close).replace(";", " ").trim().isEmpty();
+    }
+
+    private static CheckerResult baseMeta(String checkerLabel, IsolationLevel isolation, String isolationConfig,
+                                          String historySha256, String counterexampleFormat) {
+        CheckerResult result = new CheckerResult();
+        String resolved = isolation == null ? isolationConfig : isolation.toString();
+        result.setChecker(checkerLabel);
+        result.setIsolation(isolationConfig);
+        result.setResolvedIsolation(resolved);
+        result.setTag(checkerLabel + "-" + resolved);
+        result.setHistorySha256(historySha256);
+        result.setCounterexampleFormat(counterexampleFormat);
+        return result;
     }
 
     private static CheckerResult fail(CheckerResult result, Throwable cause, String message) {

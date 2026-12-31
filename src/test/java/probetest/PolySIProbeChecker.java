@@ -12,7 +12,7 @@ import java.util.Properties;
 
 /**
  * Probe subclass of PolySI (a JNI/MonoSAT checker class) for testing process isolation without
- * invoking MonoSAT itself. Lives outside package "checker" so CheckerCatalog never registers it.
+ * invoking MonoSAT itself. Registered as an explicit test module via ProbeCheckerExtensions.
  */
 public class PolySIProbeChecker extends PolySI<Long, Long> {
     public static final String NAME = "PolySIProbe";
@@ -100,7 +100,7 @@ public class PolySIProbeChecker extends PolySI<Long, Long> {
         return "other:" + v;
     }
 
-    @Override
+    /** Typed duty probe entry point invoked by PolySIProbe's doctor-duty adapter. */
     public boolean verifyDuty(DutyHistory history, Path archive) {
         lastWorkerPid = ProcessHandle.current().pid();
         String mode = probeConfig.getProperty("probe.mode", "accept");

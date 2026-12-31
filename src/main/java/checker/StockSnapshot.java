@@ -14,12 +14,9 @@ public final class StockSnapshot implements Checker<Long, Long> {
 
     public StockSnapshot(Properties config) {}
 
-    @Override public boolean supportsHistoryType(String type) { return StockLevelHistory.TYPE.equals(type); }
-    @Override public String stockLimitation(StockLevelHistory history) { return null; }
     @Override public String counterexampleFormat() { return "none"; }
     @Override public Map<String, Long> getProfileInfo() { return Map.of(); }
 
-    @Override
     public boolean verifyStockLevel(StockLevelHistory history, Path archive) {
         var expected = history.expected();
         return matches(expected, history.first()) && matches(expected, history.second());

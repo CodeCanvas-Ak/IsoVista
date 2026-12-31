@@ -5,13 +5,11 @@ import checker.IsolationLevel;
 import checker.PolySI.verifier.SERVerifier;
 import config.Config;
 import history.History;
-import history.DutyHistory;
-import java.nio.file.Path;
 
 import java.util.Map;
 import java.util.Properties;
 
-/** Adapter for the existing serializability solver on committed register histories. */
+/** Serializability solver on committed register histories and doctor-duty projections. */
 public final class PolySER<K, V> implements Checker<K, V> {
     public static final String NAME = "PolySER";
     private SERVerifier<?, ?> verifier;
@@ -23,21 +21,11 @@ public final class PolySER<K, V> implements Checker<K, V> {
     }
 
     @Override
-    public boolean supportsHistoryType(String historyType) {
-        return "text".equalsIgnoreCase(historyType) || DutyHistory.TYPE.equals(historyType);
-    }
-
-    @Override
     public boolean verify(History<K, V> history) {
         return audit(history);
     }
 
-    @Override
-    public boolean verifyDuty(DutyHistory history, Path archive) {
-        return audit(DutyProjection.registers(history, archive));
-    }
-
-    private <Key, Value> boolean audit(History<Key, Value> history) {
+    boolean audit(History<?, ?> history) {
         verifier = new SERVerifier<>(history);
         return verifier.audit();
     }

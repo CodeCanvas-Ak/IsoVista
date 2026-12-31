@@ -11,8 +11,8 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Standalone probe checker for IsolatedCheckerRunnerTest. Kept outside package "checker"
- * so CheckerCatalog's Reflections("checker") scan never treats it as a registered checker.
+ * Standalone probe checker for IsolatedCheckerRunnerTest. Kept outside package "checker" so
+ * it is never registered as a catalog checker (used via direct IsolatedCheckerRunner calls).
  */
 public class TimeoutProbeChecker implements Checker<Long, Long> {
     private final Properties config;

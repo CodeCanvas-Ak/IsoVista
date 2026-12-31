@@ -1,10 +1,13 @@
 package checker.result;
 
 import checker.Checker;
+import checker.CheckerBinding;
+import checker.CheckerCatalog;
+import checker.CheckerModule;
+import checker.CheckerRuntime;
+import checker.HistoryAdapter;
 import checker.IsolationLevel;
-import checker.NativeSMTChecker;
-import checker.PolySI.PolySI;
-import checker.PolySI.PolySER;
+import checker.ProcessIsolationPolicy;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import config.Config;
@@ -45,9 +48,10 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * Runs JNI-backed checkers (SMT_SI / SMT_SER via libmonosat+smtchecker, PolySI / PolySER via MonoSAT)
- * in a dedicated worker JVM when a positive timeout is configured, so that an uninterruptible native
- * solve can be hard-killed together with its process tree without touching the caller JVM.
+ * Runs checkers that opt into process isolation in a dedicated worker JVM so an
+ * uninterruptible native solve or hung external tool can be hard-killed together with
+ * its process tree without touching the caller JVM. Runtime kind (jvm/native/external)
+ * and process isolation policy (never/on_timeout/always) are independent.
  *
  * Cross-JVM contract:
  * <ul>
@@ -57,6 +61,8 @@ import java.util.stream.Stream;
  *       session/transaction ids, success flags, full list values and abortedWrites.</li>
  *   <li>predicate: PredicateHistory.JSON serialization reloaded via PredicateHistory.load(type.id, path),
  *       keeping type.id, assumption, limitation and projection archive side files (*_versions.txt).</li>
+ *   <li>catalog binding: worker constructs the checker via module factory (no reflection), loads input
+ *       via adapter workerLoader or standard history/predicate loaders, and runs the shared in-process core.</li>
  * </ul>
  */
 @Slf4j
@@ -67,6 +73,9 @@ public final class IsolatedCheckerRunner {
 
     /** Explicit JDK 25 native access opt-in for classpath JVMs that may load JNI/JNA libraries. */
     public static final String ENABLE_NATIVE_ACCESS_ARG = "--enable-native-access=ALL-UNNAMED";
+
+    /** Default worker process budget when policy is ALWAYS and caller set no positive timeout. */
+    public static final long DEFAULT_WORKER_TIMEOUT_MS = 300_000L;
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String COUNTEREXAMPLE_DIR = "counterexample";
@@ -94,25 +103,34 @@ public final class IsolatedCheckerRunner {
     private IsolatedCheckerRunner() {
     }
 
-    /** True for checkers that invoke JNI native code (libmonosat / smtchecker) in-process. */
+    /** True for checkers whose module runtime is native (JNI/JNA in-process libraries). */
     public static boolean isJniChecker(Checker<?, ?> checker) {
         return checker != null && isJniCheckerClass(checker.getClass());
     }
 
     public static boolean isJniCheckerClass(Class<?> type) {
-        return type != null && (NativeSMTChecker.class.isAssignableFrom(type)
-                || PolySI.class.isAssignableFrom(type)
-                || PolySER.class.isAssignableFrom(type));
+        CheckerModule module = CheckerCatalog.findModuleForClass(type);
+        return module != null
+                && CheckerCatalog.runtimeForModuleName(module.getName()) == CheckerRuntime.NATIVE;
     }
 
-    /** Isolate JNI checkers for supported history formats when timeoutMs > 0 and not already in a worker. */
+    /** Isolate a checker when its module policy isolates this format with the given timeout budget. */
     public static boolean shouldIsolate(Checker<?, ?> checker, String historyType, long timeoutMs) {
         if (timeoutMs <= 0 || Boolean.getBoolean(DEDICATED_JVM_PROPERTY)
-                || !isJniChecker(checker) || historyType == null) {
+                || checker == null || historyType == null || historyType.isBlank()) {
             return false;
         }
         try {
-            return checker.supportsHistoryType(historyType);
+            CheckerModule module = CheckerCatalog.findModuleForClass(checker.getClass());
+            if (module == null) {
+                return false;
+            }
+            String normalized = historyType.trim().toLowerCase(Locale.ROOT);
+            if (!module.getFormats().containsKey(normalized)) {
+                return false;
+            }
+            ProcessIsolationPolicy policy = CheckerCatalog.policyForModuleName(module.getName());
+            return policy != null && policy.shouldIsolate(timeoutMs, false);
         } catch (RuntimeException e) {
             return false;
         }
@@ -133,14 +151,14 @@ public final class IsolatedCheckerRunner {
         String format = safeCounterexampleFormat(checker);
         Class<? extends Checker> checkerClass = checker.getClass().asSubclass(Checker.class);
         return runIsolatedCore(checkerClass, checker, isolation, isolationConfig, config, history, null,
-                historyType, historySha256, timeoutMs, format, historySource, null);
+                historyType, historySha256, timeoutMs, format, historySource, null, null, null);
     }
 
     public static IsolatedRun runIsolated(Class<? extends Checker> checkerClass, IsolationLevel isolation,
                                           String isolationConfig, Properties config, History history,
                                           String historyType, String historySha256, long timeoutMs) {
         return runIsolatedCore(checkerClass, null, isolation, isolationConfig, config, history, null,
-                historyType, historySha256, timeoutMs, "dot", null, null);
+                historyType, historySha256, timeoutMs, "dot", null, null, null, null);
     }
 
     /** Predicate isolated run preserving type.id, assumption, limitation and archive side files. */
@@ -160,25 +178,40 @@ public final class IsolatedCheckerRunner {
         Class<? extends Checker> checkerClass = checker.getClass().asSubclass(Checker.class);
         String format = safeCounterexampleFormat(checker);
         return runIsolatedCore(checkerClass, checker, isolation, selection, config, null, history,
-                historyType, historySha256, timeoutMs, format, null, archive);
+                historyType, historySha256, timeoutMs, format, null, archive, null, null);
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /** Catalog-driven isolated run: worker uses module factory and adapter, never checker_class reflection. */
+    static IsolatedRun runBindingIsolated(CheckerCatalog.Entry entry, CheckerBinding binding,
+                                          IsolationLevel isolation, String selectionKey, Properties config,
+                                          Object input, String historyType, String historySha256,
+                                          long timeoutMs, Path historySource, Path archive) {
+        History history = input instanceof History<?, ?> ? (History<?, ?>) input : null;
+        PredicateHistory<?> predicate = input instanceof PredicateHistory<?>
+                ? (PredicateHistory<?>) input : null;
+        String timeoutFormat = entry.getCounterexamples().contains("dot")
+                ? "dot" : entry.getCounterexamples().get(0);
+        return runIsolatedCore(binding.getModule().getCheckerClass(), null, isolation, selectionKey, config,
+                history, predicate, historyType, historySha256, timeoutMs, timeoutFormat, historySource,
+                archive, entry.getConfig(), entry.getChecker());
+    }
+
     private static IsolatedRun runIsolatedCore(Class<? extends Checker> checkerClass, Checker<?, ?> checkerInstance,
                                                IsolationLevel isolation,
                                                String isolationConfig, Properties config, History history,
                                                PredicateHistory<?> predicate, String historyType,
                                                String historySha256, long timeoutMs,
                                                String timeoutCounterexampleFormat, Path historySource,
-                                               Path archive) {
+                                               Path archive, String catalogSelectionKey,
+                                               String catalogCheckerLabel) {
         long startedAt = System.nanoTime();
         Path workDir;
         try {
             workDir = Files.createTempDirectory("isovista-checker-jvm-");
             LIVE_WORK_DIRS.add(workDir);
         } catch (IOException e) {
-            CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
-                    timeoutCounterexampleFormat, startedAt);
+            CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                    historySha256, timeoutCounterexampleFormat, startedAt);
             failed.setStatus(CheckerStatus.ERROR);
             failed.setError("cannot create isolated worker directory: " + e);
             return new IsolatedRun(failed, null);
@@ -215,9 +248,14 @@ public final class IsolatedCheckerRunner {
                     Files.copy(historySource, workerInputFile, StandardCopyOption.REPLACE_EXISTING);
                 } else if (elleMemoryTransport) {
                     ElleMemoryTransport.write(history, workerInputFile);
-                } else {
+                } else if (history != null) {
                     HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer("text");
                     serializer.serializeHistory(history, workerInputFile.toString());
+                } else if (catalogSelectionKey == null) {
+                    throw new IllegalArgumentException("Missing register history for non-predicate isolated run");
+                } else {
+                    // Custom catalog DTO payload: rehydrated inside worker by adapter.getWorkerLoader().
+                    Files.writeString(workerInputFile, "catalog-payload\n", StandardCharsets.UTF_8);
                 }
                 meta.setProperty("input_file", inputFileName);
                 meta.setProperty("is_predicate", "false");
@@ -231,6 +269,10 @@ public final class IsolatedCheckerRunner {
             meta.setProperty("isolation_config", isolationConfig == null ? "" : isolationConfig);
             meta.setProperty("history_type", historyType);
             meta.setProperty("history_sha256", historySha256 == null ? "" : historySha256);
+            if (catalogSelectionKey != null) {
+                meta.setProperty("binding_mode", "catalog");
+                meta.setProperty("selection_key", catalogSelectionKey);
+            }
             try (OutputStream out = Files.newOutputStream(workDir.resolve(META_FILE))) {
                 meta.store(out, "isolated checker meta");
             }
@@ -253,8 +295,8 @@ public final class IsolatedCheckerRunner {
                 }
                 // Projection side files are written before solving; keep them like in-process runs do.
                 syncArchiveBestEffort(workerArchiveDir, archive);
-                CheckerResult timeout = baseResult(checkerClass, isolation, isolationConfig, historySha256,
-                        timeoutCounterexampleFormat, startedAt);
+                CheckerResult timeout = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                        historySha256, timeoutCounterexampleFormat, startedAt);
                 timeout.setStatus(CheckerStatus.TIMEOUT);
                 timeout.setError("verification exceeded " + timeoutMs + " ms");
                 deleteQuietly(workDirForCleanup);
@@ -279,8 +321,8 @@ public final class IsolatedCheckerRunner {
 
             String logTail = tailOfLog(workDir.resolve("worker.log"));
             syncArchiveBestEffort(workerArchiveDir, archive);
-            CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
-                    timeoutCounterexampleFormat, startedAt);
+            CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                    historySha256, timeoutCounterexampleFormat, startedAt);
             failed.setStatus(CheckerStatus.ERROR);
             failed.setError("isolated worker JVM exited with code " + process.exitValue()
                     + " without a valid result" + (logTail.isEmpty() ? "" : ": " + logTail));
@@ -288,15 +330,15 @@ public final class IsolatedCheckerRunner {
             return new IsolatedRun(failed, null);
         } catch (IllegalArgumentException e) {
             deleteQuietly(workDirForCleanup);
-            CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
-                    timeoutCounterexampleFormat, startedAt);
+            CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                    historySha256, timeoutCounterexampleFormat, startedAt);
             failed.setStatus(CheckerStatus.ERROR);
             failed.setError("checker configuration error: " + e.getMessage());
             return new IsolatedRun(failed, null);
         } catch (Exception e) {
             deleteQuietly(workDirForCleanup);
-            CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
-                    timeoutCounterexampleFormat, startedAt);
+            CheckerResult failed = baseResult(checkerClass, catalogCheckerLabel, isolation, isolationConfig,
+                    historySha256, timeoutCounterexampleFormat, startedAt);
             failed.setStatus(CheckerStatus.ERROR);
             failed.setError("isolated worker execution failed: " + unwrap(e));
             return new IsolatedRun(failed, null);
@@ -353,37 +395,64 @@ public final class IsolatedCheckerRunner {
             Files.createDirectories(workerArchive);
             boolean predicateMode = Boolean.parseBoolean(meta.getProperty("is_predicate", "false"));
 
-            Class<?> rawClass = Class.forName(meta.getProperty("checker_class"));
-            Class<? extends Checker> checkerClass = (Class<? extends Checker>) rawClass;
             CheckerResult result;
-            try {
-                Checker checker = checkerClass.getDeclaredConstructor(Properties.class).newInstance(config);
-                if (predicateMode) {
-                    PredicateHistory<?> history = PredicateHistory.load(historyType, inputPath);
-                    if (!historyType.equalsIgnoreCase(workload.PredicateType.of(history).id)) {
-                        throw new IOException("Loaded predicate type does not match requested type " + historyType);
-                    }
-                    result = CheckerRunner.runPredicate(checker, isolation, isolationConfig, history,
-                            historySha256, 0L, workerArchive);
+            if ("catalog".equals(meta.getProperty("binding_mode"))) {
+                String selectionKey = emptyToNull(meta.getProperty("selection_key"));
+                if (selectionKey == null) selectionKey = isolationConfig;
+                CheckerBinding binding = CheckerCatalog.findBinding(selectionKey, historyType);
+                Checker<?, ?> checker = null;
+                if (binding == null) {
+                    result = baseResult(null, CheckerCatalog.find(selectionKey) == null
+                            ? selectionKey : CheckerCatalog.find(selectionKey).getChecker(),
+                            isolation, isolationConfig, historySha256, "none", System.nanoTime());
+                    result.setError("No checker binding for selection " + selectionKey + " and format " + historyType);
                 } else {
-                    History history;
-                    if (ElleMemoryTransport.FORMAT.equals(meta.getProperty("input_encoding"))) {
-                        history = ElleMemoryTransport.read(inputPath);
-                    } else {
-                        history = HistoryLoaderFactory.getHistoryLoader(historyType.toLowerCase(Locale.ROOT))
-                                .loadHistory(inputPath.toString());
+                    try {
+                        checker = binding.getModule().getFactory().create(config);
+                        if (checker == null) {
+                            throw new IllegalStateException("Module factory returned null checker");
+                        }
+                        Object input = loadWorkerInput(binding.getAdapter(), historyType, inputPath,
+                                meta.getProperty("input_encoding"), predicateMode);
+                        result = CheckerRunner.runCatalogBindingInProcess(binding, checker, input, isolation,
+                                selectionKey, config, historyType, historySha256, inputPath, workerArchive);
+                    } catch (RuntimeException | LinkageError e) {
+                        result = CheckerRunner.constructionFailure(binding.getModule().getCheckerClass(), isolation,
+                                isolationConfig, historySha256, e);
                     }
-                    result = CheckerRunner.run(checker, isolation, isolationConfig, history,
-                            historyType, historySha256, 0L);
+                    if (result != null && result.getStatus() == CheckerStatus.REJECT && checker != null) {
+                        Path ceDir = workDir.resolve("result").resolve(COUNTEREXAMPLE_DIR);
+                        Files.createDirectories(ceDir);
+                        CheckerRunner.archiveCounterexample(result, checker, ceDir);
+                    }
                 }
-                if (result.getStatus() == CheckerStatus.REJECT) {
-                    Path ceDir = workDir.resolve("result").resolve(COUNTEREXAMPLE_DIR);
-                    Files.createDirectories(ceDir);
-                    CheckerRunner.archiveCounterexample(result, checker, ceDir);
+            } else {
+                Class<?> rawClass = Class.forName(meta.getProperty("checker_class"));
+                Class<? extends Checker> checkerClass = (Class<? extends Checker>) rawClass;
+                result = null;
+                try {
+                    Checker checker = checkerClass.getDeclaredConstructor(Properties.class).newInstance(config);
+                    if (predicateMode) {
+                        PredicateHistory<?> history = PredicateHistory.load(historyType, inputPath);
+                        if (!historyType.equalsIgnoreCase(workload.PredicateType.of(history).id)) {
+                            throw new IOException("Loaded predicate type does not match requested type " + historyType);
+                        }
+                        result = CheckerRunner.runPredicate(checker, isolation, isolationConfig, history,
+                                historySha256, 0L, workerArchive);
+                    } else {
+                        History history = loadWorkerRegisterHistory(historyType, inputPath, meta.getProperty("input_encoding"));
+                        result = CheckerRunner.run(checker, isolation, isolationConfig, history,
+                                historyType, historySha256, 0L);
+                    }
+                    if (result.getStatus() == CheckerStatus.REJECT) {
+                        Path ceDir = workDir.resolve("result").resolve(COUNTEREXAMPLE_DIR);
+                        Files.createDirectories(ceDir);
+                        CheckerRunner.archiveCounterexample(result, checker, ceDir);
+                    }
+                } catch (ReflectiveOperationException | LinkageError e) {
+                    result = CheckerRunner.constructionFailure(checkerClass, isolation, isolationConfig,
+                            historySha256, e);
                 }
-            } catch (ReflectiveOperationException | LinkageError e) {
-                result = CheckerRunner.constructionFailure(checkerClass, isolation, isolationConfig,
-                        historySha256, e);
             }
 
             Path resultFile = workDir.resolve("result").resolve(RESULT_FILE);
@@ -396,6 +465,30 @@ public final class IsolatedCheckerRunner {
         System.out.flush();
         System.err.flush();
         System.exit(exitCode);
+    }
+
+    private static Object loadWorkerInput(HistoryAdapter<?, ?> adapter, String historyType, Path inputPath,
+                                          String inputEncoding, boolean predicateMode) throws IOException {
+        if (adapter.getWorkerLoader() != null) {
+            return adapter.getWorkerLoader().apply(inputPath);
+        }
+        if (predicateMode) {
+            PredicateHistory<?> history = PredicateHistory.load(historyType, inputPath);
+            if (!historyType.equalsIgnoreCase(workload.PredicateType.of(history).id)) {
+                throw new IOException("Loaded predicate type does not match requested type " + historyType);
+            }
+            return history;
+        }
+        return loadWorkerRegisterHistory(historyType, inputPath, inputEncoding);
+    }
+
+    private static History loadWorkerRegisterHistory(String historyType, Path inputPath, String inputEncoding)
+            throws IOException {
+        if (ElleMemoryTransport.FORMAT.equals(inputEncoding)) {
+            return ElleMemoryTransport.read(inputPath);
+        }
+        return HistoryLoaderFactory.getHistoryLoader(historyType.toLowerCase(Locale.ROOT))
+                .loadHistory(inputPath.toString());
     }
 
     /** Handle to an isolated run result; close() releases any retained worker temporary directory. */
@@ -454,8 +547,6 @@ public final class IsolatedCheckerRunner {
         }
     }
 
-
-
     private static void copyArchiveFiles(Path workerArchive, Path callerArchive) throws IOException {
         if (callerArchive == null || !Files.isDirectory(workerArchive)) {
             return;
@@ -491,11 +582,11 @@ public final class IsolatedCheckerRunner {
         }
     }
 
-    private static CheckerResult baseResult(Class<? extends Checker> checkerClass, IsolationLevel isolation,
-                                            String isolationConfig, String historySha256,
+    private static CheckerResult baseResult(Class<? extends Checker> checkerClass, String labelOverride,
+                                            IsolationLevel isolation, String isolationConfig, String historySha256,
                                             String counterexampleFormat, long startedAt) {
         CheckerResult result = new CheckerResult();
-        String name = checkerName(checkerClass);
+        String name = labelOverride != null ? labelOverride : checkerName(checkerClass);
         String resolved = isolation == null ? isolationConfig : isolation.toString();
         result.setChecker(name);
         result.setIsolation(isolationConfig);
@@ -668,6 +759,7 @@ public final class IsolatedCheckerRunner {
     }
 
     private static String checkerName(Class<? extends Checker> checkerClass) {
+        if (checkerClass == null) return "unknown";
         try {
             return (String) checkerClass.getDeclaredField("NAME").get(null);
         } catch (ReflectiveOperationException e) {

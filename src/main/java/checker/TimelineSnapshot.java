@@ -13,12 +13,9 @@ public final class TimelineSnapshot implements Checker<Long, Long> {
 
     public TimelineSnapshot(Properties config) {}
 
-    @Override public boolean supportsHistoryType(String type) { return TimelineHistory.TYPE.equals(type); }
-    @Override public String timelineLimitation(TimelineHistory history) { return null; }
     @Override public String counterexampleFormat() { return "none"; }
     @Override public Map<String, Long> getProfileInfo() { return Map.of(); }
 
-    @Override
     public boolean verifyTimeline(TimelineHistory history, Path archive) {
         return history.matchesSnapshot();
     }

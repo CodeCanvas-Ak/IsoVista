@@ -204,11 +204,6 @@ public class Elle<VarType, ValType> implements Checker<VarType, ValType> {
         return plottingEnabled() ? "svg" : "none";
     }
 
-    @Override
-    public boolean supportsHistoryType(String historyType) {
-        return "elle".equalsIgnoreCase(historyType);
-    }
-
     private static List<byte[]> readPlots(Path directory) {
         var contents = new java.util.ArrayList<byte[]>();
         try (var files = Files.walk(directory)) {

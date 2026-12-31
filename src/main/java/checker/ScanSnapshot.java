@@ -13,12 +13,9 @@ public final class ScanSnapshot implements Checker<Long, Long> {
 
     public ScanSnapshot(Properties config) {}
 
-    @Override public boolean supportsHistoryType(String type) { return ScanHistory.TYPE.equals(type); }
-    @Override public String scanLimitation(ScanHistory history) { return null; }
     @Override public String counterexampleFormat() { return "none"; }
     @Override public Map<String, Long> getProfileInfo() { return Map.of(); }
 
-    @Override
     public boolean verifyScan(ScanHistory history, Path archive) {
         var expected = history.snapshot();
         return (!history.interleaved() || history.probes().stream().allMatch(e -> e.rows.equals(expected)))

@@ -13,12 +13,9 @@ public final class BalanceSnapshot implements Checker<Long, Long> {
 
     public BalanceSnapshot(Properties config) {}
 
-    @Override public boolean supportsHistoryType(String type) { return BalanceHistory.TYPE.equals(type); }
-    @Override public String balanceLimitation(BalanceHistory history) { return null; }
     @Override public String counterexampleFormat() { return "none"; }
     @Override public Map<String, Long> getProfileInfo() { return Map.of(); }
 
-    @Override
     public boolean verifyBalance(BalanceHistory history, Path archive) {
         return history.matchesSnapshot();
     }

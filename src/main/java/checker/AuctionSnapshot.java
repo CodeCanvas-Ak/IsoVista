@@ -13,12 +13,9 @@ public final class AuctionSnapshot implements Checker<Long, Long> {
 
     public AuctionSnapshot(Properties config) {}
 
-    @Override public boolean supportsHistoryType(String type) { return AuctionHistory.TYPE.equals(type); }
-    @Override public String auctionLimitation(AuctionHistory history) { return null; }
     @Override public String counterexampleFormat() { return "none"; }
     @Override public Map<String, Long> getProfileInfo() { return Map.of(); }
 
-    @Override
     public boolean verifyAuction(AuctionHistory history, Path archive) {
         return history.matchesSnapshot();
     }

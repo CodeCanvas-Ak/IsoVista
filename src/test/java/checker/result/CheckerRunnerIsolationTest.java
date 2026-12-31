@@ -1,5 +1,7 @@
 package checker.result;
 
+import checker.CheckContext;
+import checker.CheckerCatalog;
 import checker.IsolationLevel;
 import checker.PolySI.PolySI;
 import config.Config;
@@ -318,7 +320,16 @@ class CheckerRunnerIsolationTest {
             assertEquals(typeId, originalType.id);
             assertEquals(originalType.id, reloadedType.id, "type.id changed after round-trip for " + typeId);
             assertEquals(originalType.assumption, reloadedType.assumption);
-            assertEquals(originalType.limitation(checker, original), reloadedType.limitation(checker, reloaded),
+            var adapter = CheckerCatalog.adapterForInstance(checker, typeId);
+            var ctx = new CheckContext("ROUNDTRIP", IsolationLevel.SNAPSHOT_ISOLATION, typeId,
+                    new Properties(), dir, null, "");
+            String originalLim = original.incompleteReason() != null ? original.incompleteReason()
+                    : (adapter != null ? adapter.limitFor(checker, original, ctx)
+                        : "checker does not support history type " + typeId);
+            String reloadedLim = reloaded.incompleteReason() != null ? reloaded.incompleteReason()
+                    : (adapter != null ? adapter.limitFor(checker, reloaded, ctx)
+                        : "checker does not support history type " + typeId);
+            assertEquals(originalLim, reloadedLim,
                     "limitation changed after round-trip for " + typeId);
             assertEquals(PredicateHistory.JSON.valueToTree(original),
                     PredicateHistory.JSON.valueToTree(reloaded),

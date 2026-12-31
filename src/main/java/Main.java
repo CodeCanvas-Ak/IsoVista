@@ -1,6 +1,6 @@
-import checker.Checker;
 import checker.CheckerCatalog;
-import checker.IsolationLevel;
+import checker.result.CheckOutcome;
+import checker.result.CheckRequest;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
 import checker.result.IsolatedCheckerConfig;
@@ -21,7 +21,6 @@ import workload.PredicateType;
 import history.serializer.HistorySerializer;
 import lombok.SneakyThrows;
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.lang3.tuple.Triple;
 import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -202,14 +201,14 @@ public class Main implements Callable<Integer> {
                              ExecutionPlan replay) {
         var log = LoggerFactory.getLogger(Main.class);
         var isolationStr = config.getProperty(Config.CHECKER_ISOLATION);
-        List<Triple<Class<? extends Checker>, IsolationLevel, String>> checkerIsoList = new ArrayList<>();
+        List<CheckerCatalog.Entry> checkerIsoList = new ArrayList<>();
         if (!collectOnly) {
             if (isolationStr == null) throw new IllegalArgumentException("Missing checker.isolation");
             var names = isolationStr.startsWith("[") ? ConfigParser.parseListString(isolationStr) : new String[]{isolationStr};
             for (var isolation : names) {
-                var entry = CheckerCatalog.require(isolation);
-                checkerIsoList.add(Triple.of(CheckerCatalog.implementation(isolation), entry.getIsolation(), isolation));
+                checkerIsoList.add(CheckerCatalog.require(isolation));
             }
+            CheckerCatalog.validateStartupBindings();
         }
 
         // TODO: remove ENABLE_PROFILER
@@ -254,15 +253,15 @@ public class Main implements Callable<Integer> {
                     .flatMap(Set::stream)
                     .distinct()
                     .collect(Collectors.toList());
-            Profiler.createCSV(var, checkerIsoList.stream().map(Triple::getRight).collect(Collectors.toList()), stages);
-            for (var triple : checkerIsoList) {
-                var checkerIsolation = triple.getLeft().getName() + "-" + triple.getMiddle();
+            Profiler.createCSV(var, checkerIsoList.stream().map(CheckerCatalog.Entry::getConfig).collect(Collectors.toList()), stages);
+            for (var entry : checkerIsoList) {
+                var checkerIsolation = entry.getChecker() + "-" + entry.getIsolation();
                 var avgTime = profiler.getAvgTime(checkerIsolation);
                 var maxMemory = profiler.getMemory(checkerIsolation);
                 var profileMap = profileInfo.getOrDefault(checkerIsolation, new HashMap<String, Long>());
                 var stageTimeList = new ArrayList<Long>();
                 stages.forEach(stage -> stageTimeList.add(profileMap.getOrDefault(stage, 0L)));
-                Profiler.appendToCSV(val, avgTime, maxMemory, triple.getRight(), stageTimeList);
+                Profiler.appendToCSV(val, avgTime, maxMemory, entry.getConfig(), stageTimeList);
                 profiler.removeTag(checkerIsolation);
             }
         };
@@ -326,70 +325,67 @@ public class Main implements Callable<Integer> {
                 log.info("History sha256: {}", historySha256);
 
                 // verify history
-                for (var checkerAndIsolation : checkerIsoList) {
-                    var checker = checkerAndIsolation.getLeft();
-                    var isolation = checkerAndIsolation.getMiddle();
+                for (var entry : checkerIsoList) {
+                    var isolation = entry.getIsolation();
                     Properties checkerConfig = IsolatedCheckerConfig.forChecker(verificationConfig, isolation, historyType);
-                    log.info("Start history verification using checker {}", checker.getName() + "-" + isolation);
-                    String tag = checker.getName() + "-" + isolation;
+                    String tag = entry.getChecker() + "-" + isolation;
+                    log.info("Start history verification using checker {}", tag);
                     if (enableProfile) {
                         profiler.startTick(tag);
                     }
-                    RuntimeStageRecorder.updateStage(ConfigParser.getCheckerIsolationAbbreviation(checkerAndIsolation.getRight()) + " Verification");
-                    Checker checkerInstance = null;
-                    CheckerResult result;
-                    try {
-                        checkerInstance = checker.getDeclaredConstructor(Properties.class).newInstance(checkerConfig);
-                        result = predicate == null
-                                ? CheckerRunner.run(checkerInstance, isolation, checkerAndIsolation.getRight(),
-                                        checkerConfig, history, historyType, historySha256, checkerTimeoutMs,
-                                        historySource)
-                                : CheckerRunner.runPredicate(checkerInstance, isolation, checkerAndIsolation.getRight(),
-                                        checkerConfig, predicate, historySha256, checkerTimeoutMs, currentDirectory);
-                    } catch (ReflectiveOperationException | LinkageError e) {
-                        result = CheckerRunner.constructionFailure(checker, isolation, checkerAndIsolation.getRight(),
-                                historySha256, e);
-                    }
-                    checkerResults.add(result);
-                    if (enableProfile) {
-                        profiler.endTick(tag);
-                        profileInfo.put(tag, result.getStagesMs());
-                        System.gc();
-                    }
-                    switch (result.getStatus()) {
-                        case REJECT:
-                            log.info("FIND BUG!");
-                            // serialize history and output the counterexample
-                            var bugDir = currentDirectory.resolve("bug_" + bugCount++);
-                            try {
-                                Files.createDirectories(bugDir);
-                            } catch (IOException e) {
-                                throw new RuntimeException("Failed to create bug directory " + bugDir, e);
-                            }
-                            String counterexample;
-                            if (predicate != null) {
-                                Files.copy(predicateSource, bugDir.resolve("bug_hist.json"));
-                                Files.copy(currentDirectory.resolve(predicate.diffFile()), bugDir.resolve(predicate.diffFile()));
-                                if ("none".equals(result.getCounterexampleFormat())) {
-                                    counterexample = null;
-                                    result.setCounterexampleNote("See " + predicate.diffFile() + " for complete row-set differences");
-                                } else {
-                                    counterexample = CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
+                    RuntimeStageRecorder.updateStage(ConfigParser.getCheckerIsolationAbbreviation(entry.getConfig()) + " Verification");
+                    try (CheckOutcome outcome = CheckerRunner.runSelected(CheckRequest.builder()
+                            .selectionKey(entry.getConfig())
+                            .format(historyType)
+                            .input(predicate != null ? predicate : history)
+                            .config(checkerConfig)
+                            .historySha256(historySha256)
+                            .timeoutMs(checkerTimeoutMs)
+                            .historySource(predicate != null ? null : historySource)
+                            .archive(currentDirectory)
+                            .build())) {
+                        CheckerResult result = outcome.getResult();
+                        checkerResults.add(result);
+                        if (enableProfile) {
+                            profiler.endTick(tag);
+                            profileInfo.put(tag, result.getStagesMs());
+                            System.gc();
+                        }
+                        switch (result.getStatus()) {
+                            case REJECT:
+                                log.info("FIND BUG!");
+                                // serialize history and output the counterexample
+                                var bugDir = currentDirectory.resolve("bug_" + bugCount++);
+                                try {
+                                    Files.createDirectories(bugDir);
+                                } catch (IOException e) {
+                                    throw new RuntimeException("Failed to create bug directory " + bugDir, e);
                                 }
-                            } else {
-                                outputBugHistory(history, checkerConfig, bugDir);
-                                counterexample = CheckerRunner.archiveCounterexample(result, checkerInstance, bugDir);
-                            }
-                            writeBugMetadata(bugDir, result, counterexample, historySha256);
-                            break;
-                        case ACCEPT:
-                            log.info("NO BUG");
-                            break;
-                        case SKIPPED:
-                            log.warn("SKIP checker {}: {}", tag, result.getSkippedReason());
-                            break;
-                        default:
-                            log.warn("Checker {} ended with status {}: {}", tag, result.getStatus(), result.getError());
+                                String counterexample;
+                                if (predicate != null) {
+                                    Files.copy(predicateSource, bugDir.resolve("bug_hist.json"));
+                                    Files.copy(currentDirectory.resolve(predicate.diffFile()), bugDir.resolve(predicate.diffFile()));
+                                    if ("none".equals(result.getCounterexampleFormat())) {
+                                        counterexample = null;
+                                        result.setCounterexampleNote("See " + predicate.diffFile() + " for complete row-set differences");
+                                    } else {
+                                        counterexample = outcome.archiveCounterexample(bugDir);
+                                    }
+                                } else {
+                                    outputBugHistory(history, checkerConfig, bugDir);
+                                    counterexample = outcome.archiveCounterexample(bugDir);
+                                }
+                                writeBugMetadata(bugDir, result, counterexample, historySha256);
+                                break;
+                            case ACCEPT:
+                                log.info("NO BUG");
+                                break;
+                            case SKIPPED:
+                                log.warn("SKIP checker {}: {}", tag, result.getSkippedReason());
+                                break;
+                            default:
+                                log.warn("Checker {} ended with status {}: {}", tag, result.getStatus(), result.getError());
+                        }
                     }
                 }
             }
