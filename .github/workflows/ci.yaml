@@ -22,10 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up JDK 11
+      - name: Set up JDK 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          java-version: "11"
+          java-version: "25"
           distribution: temurin
           cache: maven
       # Pre-merge non-native gate: fast + slow non-native tests and jar packaging in one Maven pass.
@@ -115,10 +115,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up JDK 11
+      - name: Set up JDK 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          java-version: "11"
+          java-version: "25"
           distribution: temurin
           cache: maven
       - name: Install native shared-library dependencies
@@ -140,7 +140,10 @@ jobs:
               exit 1
             fi
           done
+      # --illegal-native-access=deny catches child JVMs missing --enable-native-access; explicit CLI opt-in wins.
       - name: Run native JUnit regressions
         env:
-          JAVA_TOOL_OPTIONS: -Xmx3g -Duser.timezone=Asia/Shanghai -Djava.library.path=/lib/x86_64-linux-gnu -Dfile.encoding=UTF-8
-        run: mvn -B -Pnative-tests test
+          JAVA_TOOL_OPTIONS: -Xmx3g -Duser.timezone=Asia/Shanghai -Djava.library.path=/lib/x86_64-linux-gnu -Dfile.encoding=UTF-8 --illegal-native-access=deny
+        run: |
+          mvn -B -Pnative-tests test
+          python3 -c 'import glob,xml.etree.ElementTree as E; s=[E.parse(f).getroot() for f in glob.glob("target/surefire-reports/TEST-*.xml")]; t=sum(int(x.attrib["tests"]) for x in s); sk=sum(int(x.attrib["skipped"]) for x in s); fe=sum(int(x.attrib["failures"])+int(x.attrib["errors"]) for x in s); print(f"native JUnit: tests={t} skipped={sk} failures+errors={fe}"); assert s and t > 0 and sk == 0 and fe == 0'

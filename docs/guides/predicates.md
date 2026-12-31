@@ -42,14 +42,14 @@ python scripts/experiments/smallbank_balance.py --report-only result/bank-h2 --o
 
 ### Run one plan
 
-Use JDK 11 and the relevant native tools. For each row above, substitute the linked plan and its sibling `h2.properties` or `offline.properties`, then use the matching regression prefix.
+Use JDK 25 and the relevant native tools. For each row above, substitute the linked plan and its sibling `h2.properties` or `offline.properties`, then use the matching regression prefix.
 
 ```sh
 mvn -B -DskipTests package
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --load-plan benchmarks/stock-level/swap.json
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --execute-plan benchmarks/stock-level/swap.json benchmarks/stock-level/h2.properties
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar benchmarks/stock-level/offline.properties
-java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only stock-
+java --enable-native-access=ALL-UNNAMED -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only stock-
 ```
 
 Use `--load-plan` to check a file and print its digest and planned counts: `sessions` and `pending_transactions` are the planned JDBC sessions and logical actor transactions, `operations` is `unknown` (predicates emit SQL statements and domain events rather than a fixed `Operation` list), and `attempts`/`retries` are the exact schedule counts where deterministic and `unknown` where they depend on database runtime retries (for example doctor duty). Use the executed capture for observed counts. Pass a trusted `--sha256 HASH` to load or execute. Predicate plans include their own schedule and require tracing. Add `--collect-only` to defer checks. To recheck another history, point `history.path` in a copy of the offline configuration to its `history.json`.

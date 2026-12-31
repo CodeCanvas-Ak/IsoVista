@@ -447,4 +447,28 @@ class CheckerRunnerIsolationTest {
             else System.setProperty(key, previous);
         }
     }
+
+    @Test
+    void workerCommandOptsIntoNativeAccessWithoutCopyingArbitraryJvmArgs() {
+        Path tmp = dir.resolve("worker-tmp");
+        Path work = dir.resolve("work");
+        List<String> cmd = IsolatedCheckerRunner.workerJavaCommand(work, tmp, "/opt/native", "a.jar:b.jar");
+        assertEquals(cmd.get(0), Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name", "").toLowerCase().contains("win") ? "java.exe" : "java").toString());
+        int nativeIdx = cmd.indexOf(IsolatedCheckerRunner.ENABLE_NATIVE_ACCESS_ARG);
+        int cpIdx = cmd.indexOf("-cp");
+        assertTrue(nativeIdx > 0 && nativeIdx < cpIdx, "native-access flag must be a JVM flag before -cp: " + cmd);
+        assertEquals("a.jar:b.jar", cmd.get(cpIdx + 1));
+        assertEquals(IsolatedCheckerRunner.class.getName(), cmd.get(cpIdx + 2));
+        assertEquals(work.toString(), cmd.get(cmd.size() - 1));
+        assertTrue(cmd.contains("-D" + IsolatedCheckerRunner.DEDICATED_JVM_PROPERTY + "=true"));
+        assertTrue(cmd.contains("-Djava.library.path=/opt/native"));
+        List<String> doubleDashOpts = cmd.stream().filter(s -> s.startsWith("--")).toList();
+        assertEquals(List.of(IsolatedCheckerRunner.ENABLE_NATIVE_ACCESS_ARG), doubleDashOpts,
+                "worker must not inherit unrelated parent --add-opens/--enable-preview/etc options");
+
+        List<String> noLib = IsolatedCheckerRunner.workerJavaCommand(work, tmp, "", "a.jar");
+        assertFalse(noLib.stream().anyMatch(s -> s.startsWith("-Djava.library.path=")));
+        assertTrue(noLib.contains(IsolatedCheckerRunner.ENABLE_NATIVE_ACCESS_ARG));
+    }
 }

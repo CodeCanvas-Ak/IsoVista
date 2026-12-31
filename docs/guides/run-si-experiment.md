@@ -528,7 +528,7 @@ Run `python scripts/experiments/run.py result/poly-memory/experiment.yaml --outp
 
 [Composition](../../src/main/java/checker/PolySI/verifier/Composition.java) shares identical destination sets in windows of 16 targets. A private intermediate node represents a shared block. Single-source or single-target blocks use direct edges. The logged A union C count includes physical edges to intermediate nodes. Compare aggregate generation times across the move to `SI_SOLVER_GEN_MONO_GRAPH`.
 
-For an interleaved comparison of two compatible shaded JARs on Linux, [bench_polysi_matrix.py](../../scripts/experiments/bench_polysi_matrix.py) records matrix, warmed checker and optional fresh-JVM samples. Use JDK 11 and the native checker libraries. Set `BASE_JAR` to a saved baseline and package the candidate first.
+For an interleaved comparison of two compatible shaded JARs on Linux, [bench_polysi_matrix.py](../../scripts/experiments/bench_polysi_matrix.py) records matrix, warmed checker and optional fresh-JVM samples. Use JDK 25 and the native checker libraries. Set `BASE_JAR` to a saved baseline and package the candidate first.
 
 ```sh
 python scripts/experiments/bench_polysi_matrix.py --base-jar "$BASE_JAR" --cand-jar target/DBTest-1.0-SNAPSHOT-shaded.jar --pairs 12 --warmups 2 --cold-rounds 3 --out result/polysi-matrix.json

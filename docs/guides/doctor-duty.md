@@ -269,14 +269,14 @@ Check `failures` and `schedule_complete`. B's retry rolled back in the two-docto
 
 ## CLI and evidence
 
-Use JDK 11 with Maven and the native solver available.
+Use JDK 25 with Maven and the native solver available.
 
 ```sh
 mvn -B -DskipTests package
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --load-plan benchmarks/doctor-duty/skew.json
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --execute-plan benchmarks/doctor-duty/skew.json benchmarks/doctor-duty/h2.properties
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar benchmarks/doctor-duty/offline.properties
-java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict benchmarks/regression --only duty-
+java --enable-native-access=ALL-UNNAMED -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict benchmarks/regression --only duty-
 ```
 
 For a dedicated JDBC test instance, copy the [H2 settings](../../benchmarks/doctor-duty/h2.properties), choose the product configuration above and grant private table creation and cleanup. [DutyCollector](../../src/main/java/collector/DutyCollector.java) requires an explicit [duty plan](../../src/main/java/generator/literature/DutyPlan.java) and tracing. `TRANSACTION_SERIALIZATION` maps to JDBC 8. Add `--collect-only` to defer checks. In a private [offline config](../../benchmarks/doctor-duty/offline.properties) set `history.path` to the captured `history.json`.

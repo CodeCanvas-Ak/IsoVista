@@ -26,6 +26,8 @@ class SyncAndPackageTests(unittest.TestCase):
         self.assertTrue(dev.should_sync_file("src/main/java/util/Result.java"))
         self.assertTrue(dev.should_sync_file("pom.xml"))
         self.assertTrue(dev.should_sync_file("benchmarks/regression/si-dgraph-reject/case.yaml"))
+        self.assertTrue(dev.should_sync_file("benchmarks/workloads/ycsb/default.properties"))
+        self.assertTrue(dev.should_sync_file("benchmarks/doctor-duty/h2.properties"))
         self.assertTrue(dev.should_sync_file("scripts/dev.py"))
         self.assertFalse(dev.should_sync_file("result/frontend-browser/a.png"))
         self.assertFalse(dev.should_sync_file("frontend/node_modules/vue/index.js"))
@@ -45,10 +47,13 @@ class SyncAndPackageTests(unittest.TestCase):
             (root / ".git/config").write_text("private", encoding="utf-8")
             (root / "result").mkdir()
             (root / "result/out.txt").write_text("out", encoding="utf-8")
+            (root / "benchmarks/workloads/ycsb").mkdir(parents=True)
+            (root / "benchmarks/workloads/ycsb/default.properties").write_text("workload=test", encoding="utf-8")
             names = set()
             with tarfile.open(fileobj=io.BytesIO(dev.pack_sync_bytes(root))) as tar:
                 names = {m.name for m in tar.getmembers()}
             self.assertIn("src/main/java/checker/result/CheckerResult.java", names)
+            self.assertIn("benchmarks/workloads/ycsb/default.properties", names)
             self.assertFalse(any(n.startswith(("frontend/", ".git/", "result/")) for n in names))
 
     def test_package_path_consistency_detects_misplaced_elletest(self):
@@ -355,6 +360,137 @@ class L1JavaMappingRunTests(unittest.TestCase):
         self.assertEqual(1, rc_bad)
         l0_bad.assert_not_called()
         self.assertFalse(last_bad["ok"])
+
+
+class Java25ToolchainTest(unittest.TestCase):
+    @staticmethod
+    def _probe(java_out, javac_out, mvn_out, java_home="/opt/java/openjdk", java_rc=0, javac_rc=0, mvn_rc=0):
+        return (
+            f"===JAVA===\n{java_out}\nrc={java_rc}\n"
+            f"===JAVAC===\n{javac_out}\nrc={javac_rc}\n"
+            f"===MVN===\n{mvn_out}\nrc={mvn_rc}\n"
+            f"===ENV===\nJAVA_HOME={java_home}\n"
+        )
+
+    def test_container_toolchain_accepts_temurin25_and_rejects_jdk11(self):
+        java25 = 'openjdk version "25.0.5.1" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-25.0.5.1+2'
+        javac25 = "javac 25.0.5.1"
+        mvn25 = "Apache Maven 3.9.11\nJava version: 25.0.5.1, vendor: Eclipse Adoptium"
+        self.assertEqual([], dev.container_toolchain_errors(self._probe(java25, javac25, mvn25)))
+
+        java11 = 'openjdk version "11.0.28" 2025-04-15\nOpenJDK Runtime Environment (build 11.0.28+6)'
+        javac11 = "javac 11.0.28"
+        mvn11 = "Apache Maven 3.9.11\nJava version: 11.0.28, vendor: Ubuntu"
+        errors = dev.container_toolchain_errors(self._probe(java11, javac11, mvn11))
+        self.assertTrue(any("java major must be 25" in e for e in errors), errors)
+        self.assertTrue(any("javac major must be 25" in e for e in errors), errors)
+        self.assertTrue(any("Maven must run on Java 25" in e for e in errors), errors)
+
+        # JAVA_HOME pointing to a JDK 25 installation does not help if Maven itself still runs on 11.
+        mismatched = dev.container_toolchain_errors(self._probe(java25, javac25, mvn11))
+        self.assertEqual(["Maven must run on Java 25, got Java 11"], mismatched)
+
+        # Same major from another vendor is rejected when Temurin is required.
+        ubuntu25 = 'openjdk version "25" 2025-09-16 LTS\nOpenJDK Runtime Environment (build 25+36-Ubuntu)'
+        self.assertIn("java runtime is not Eclipse Temurin",
+                      dev.container_toolchain_errors(self._probe(ubuntu25, javac25, mvn25)))
+
+        # Broken java/javac/mvn exit codes and missing JAVA_HOME fail closed.
+        broken = dev.container_toolchain_errors(
+            self._probe(java25, javac25, mvn25, java_home="", java_rc=127, mvn_rc=1))
+        self.assertTrue(any("java command exited 127" in e for e in broken), broken)
+        self.assertTrue(any("mvn command exited 1" in e for e in broken), broken)
+        self.assertTrue(any("JAVA_HOME is unset" in e for e in broken), broken)
+        self.assertTrue(dev.container_toolchain_errors("garbage"))
+
+    def test_auto_backend_only_uses_native_on_linux_with_jdk25(self):
+        with mock.patch.object(dev.os, "name", "posix"), \
+                mock.patch.object(dev.sys, "platform", "linux"), \
+                mock.patch.object(dev.shutil, "which", return_value="/usr/bin/mvn"):
+            with mock.patch.object(dev, "java_major_version", return_value=25):
+                self.assertEqual("native", dev.JavaBackendRunner("auto").backend)
+            for major in (11, 17, 21, None):
+                with mock.patch.object(dev, "java_major_version", return_value=major):
+                    self.assertEqual("container", dev.JavaBackendRunner("auto").backend)
+
+    def test_native_test_java_tool_options_enforces_deny(self):
+        opts = dev.native_test_java_tool_options("container")
+        self.assertIn("-Djava.library.path=/lib/x86_64-linux-gnu", opts)
+        self.assertIn("--illegal-native-access=deny", opts)
+        with mock.patch.dict(dev.os.environ, {"JAVA_TOOL_OPTIONS": "-Xmx2g"}, clear=False):
+            native_opts = dev.native_test_java_tool_options("native")
+            self.assertIn("-Xmx2g", native_opts)
+            self.assertIn("--illegal-native-access=deny", native_opts)
+
+    def test_native_targeted_step_passes_deny_env(self):
+        fake_jbr = mock.MagicMock()
+        fake_jbr.backend = "container"
+        fake_jbr.mvn.return_value = 0
+        fake_jbr.surefire_totals.return_value = {"tests": 1, "failures": 0, "errors": 0, "skipped": 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "native.log"
+            with open(log_path, "w", encoding="utf-8") as log:
+                rc, _ = dev._maven_targeted_step(fake_jbr, ["ExampleNativeTest"], True)(log)
+            self.assertEqual(0, rc)
+            self.assertIn("--illegal-native-access=deny",
+                          fake_jbr.mvn.call_args.kwargs["extra_env"]["JAVA_TOOL_OPTIONS"])
+
+            fake_jbr.mvn.reset_mock()
+            log_path2 = Path(tmp) / "nonnative.log"
+            with open(log_path2, "w", encoding="utf-8") as log:
+                rc2, _ = dev._maven_targeted_step(fake_jbr, ["ExampleTest"], False)(log)
+            self.assertEqual(0, rc2)
+            self.assertIsNone(fake_jbr.mvn.call_args.kwargs["extra_env"])
+
+    def test_run_reg_passes_native_access_flag_before_classpath(self):
+        fake_jbr = mock.MagicMock()
+        fake_jbr.backend = "container"
+        fake_jbr.root = "/workspace"
+        fake_jbr.workdir = "/workspace"
+        fake_jbr.mvn.return_value = 0
+        fake_jbr.resolve_test_classpath.return_value = "target/classes:target/test-classes"
+        seen = []
+
+        def capture(cmd, log=None, extra_env=None, timeout=None):
+            seen.append(list(cmd))
+            return 0
+
+        fake_jbr.run.side_effect = capture
+        import contextlib
+        args = types.SimpleNamespace(
+            backend="container", container="fake", image="fake",
+            only=None, probe=False, strict=True, jobs=None, passthrough=[],
+        )
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(dev, "JavaBackendRunner", return_value=fake_jbr), \
+                mock.patch.object(dev, "LOG_DIR", Path(tmp)), \
+                mock.patch.object(dev, "exclusive_java_lock", return_value=contextlib.nullcontext()):
+            rc = dev.run_reg(args)
+        self.assertEqual(0, rc)
+        reg_cmds = [c for c in seen if "regression.RegressionSuite" in c]
+        self.assertEqual(1, len(reg_cmds))
+        self.assertEqual(["java", dev.ENABLE_NATIVE_ACCESS_ARG, "-cp"], reg_cmds[0][:3])
+        self.assertEqual("--strict", reg_cmds[0][-1])
+
+    def test_pick_image_avoids_removed_docker29_q_shorthand(self):
+        calls = []
+
+        def ok_capture(cmd, timeout=None):
+            calls.append(list(cmd))
+            return types.SimpleNamespace(returncode=0, stdout="sha256:abc\n")
+
+        with mock.patch.object(dev, "run_capture", side_effect=ok_capture):
+            jbr = dev.JavaBackendRunner("container")
+            self.assertEqual("isovista-test-env:local", jbr._pick_image())
+            self.assertEqual("custom:tag", dev.JavaBackendRunner("container", image="custom:tag")._pick_image())
+        for cmd in calls:
+            self.assertEqual(["docker", "image", "inspect", "--format", "{{.Id}}"], cmd[:5])
+            self.assertNotIn("-q", cmd)
+
+        with mock.patch.object(dev, "run_capture",
+                               return_value=types.SimpleNamespace(returncode=1, stdout="")):
+            with self.assertRaises(RuntimeError):
+                dev.JavaBackendRunner("container", image="missing:image")._pick_image()
 
 
 if __name__ == "__main__":

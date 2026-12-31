@@ -172,6 +172,46 @@ class DocumentationTest(unittest.TestCase):
         # Local-only root rule file must stay untracked and ignored.
         self.assertNotIn("AGENTS.md", tracked)
 
+    def test_java25_native_access_toolchain_and_ci_contract(self):
+        from pathlib import Path
+
+        def read(rel):
+            return Path(rel).read_text(encoding="utf-8")
+
+        pom = read("pom.xml")
+        self.assertIn("<maven.compiler.release>25</maven.compiler.release>", pom)
+        self.assertIn("<lombok.version>1.18.42</lombok.version>", pom)
+        self.assertIn("<annotationProcessorPaths>", pom)
+        self.assertIn("<argLine>${native.access.arg}</argLine>", pom)
+        self.assertIn("<Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>", pom)
+
+        dockerfile = read("Dockerfile")
+        self.assertIn("FROM maven:3.9.11-eclipse-temurin-25 AS build_jar", dockerfile)
+        self.assertIn("FROM eclipse-temurin:25-jdk-jammy AS temurin_jdk", dockerfile)
+        self.assertNotIn("openjdk-11-jdk-headless", dockerfile)
+        self.assertIn("JAVA_HOME=/opt/java/openjdk", dockerfile)
+        # Upstream Temurin omits Debian multiarch dirs from java.library.path; Ubuntu OpenJDK included them.
+        self.assertIn("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu", dockerfile)
+
+        test_env = read("scripts/standalone/test-env.Dockerfile")
+        self.assertIn("maven:3.9.11-eclipse-temurin-25", test_env)
+        self.assertIn("JAVA_HOME=/opt/java/openjdk", test_env)
+
+        ci = read(".github/workflows/ci.yaml")
+        self.assertEqual(2, ci.count('java-version: "25"'))
+        self.assertEqual(2, ci.count("distribution: temurin"))
+        self.assertNotIn('java-version: "11"', ci)
+        self.assertIn("--illegal-native-access=deny", ci)
+
+        docker_ci = read(".github/workflows/docker-image.yml")
+        self.assertIn(
+            "java --enable-native-access=ALL-UNNAMED -cp DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict",
+            docker_ci)
+
+        # JVM options must sit before -cp so check_docs treats them as JVM flags, not RegressionSuite flags.
+        line = "java --enable-native-access=ALL-UNNAMED -cp DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict"
+        self.assertEqual([], list(check_cli_line("test", 1, line, set(), set(), {"--strict"})))
+
 
 if __name__ == "__main__":
     unittest.main()

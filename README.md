@@ -64,7 +64,7 @@ For a [Jepsen-style](https://github.com/jepsen-io/history) list-append history, 
 
 ## Development
 
-See [setup and test commands](ROADMAP.md#22-环境与常用命令), [task guides](docs/README.md) and [contributing](CONTRIBUTING.md). Native libraries and external checkers require a compatible runtime. Use small inputs first and record timeouts, out-of-memory events and errors separately from semantic verdicts.
+See [setup and test commands](ROADMAP.md#22-环境与常用命令), [task guides](docs/README.md) and [contributing](CONTRIBUTING.md). Local Java builds and the Docker images use Temurin JDK 25 and Maven 3.9. Native libraries and external checkers require a compatible runtime. Use small inputs first and record timeouts, out-of-memory events and errors separately from semantic verdicts.
 
 ## Related projects
 

@@ -371,6 +371,7 @@ class IsolatedJniNativeIntegrationTest {
 
         List<String> cmd = new ArrayList<>();
         cmd.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+        cmd.add(IsolatedCheckerRunner.ENABLE_NATIVE_ACCESS_ARG);
         cmd.add("-Dfile.encoding=UTF-8");
         cmd.add("-Djava.io.tmpdir=" + tmp);
         String libPath = System.getProperty("java.library.path");

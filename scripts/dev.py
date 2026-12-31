@@ -39,13 +39,21 @@ LOG_DIR = LOCAL_DIR / "dev-logs"
 DIAG_DIR = LOCAL_DIR / "diagnostics"
 SHADED_JAR = "target/DBTest-1.0-SNAPSHOT-shaded.jar"
 SYNC_FILES = ("pom.xml", "config.properties")
-SYNC_DIRS = ("src", "scripts", "benchmarks/regression", "examples")
+SYNC_DIRS = ("src", "scripts", "benchmarks", "examples")
 PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
 TEST_METHOD_COUNT_RE = re.compile(r"Ran (\d+) tests?")
 TEST_SKIPPED_RE = re.compile(r"\((?:.*?)?skipped=(\d+)\)")
 JAVA_PATH_LOCK_NAME = "java-build.lock"
 L3_WEB_PORT = 18081
 L3_BACKEND_PORT = 18080
+REQUIRED_JAVA_MAJOR = 25
+ENABLE_NATIVE_ACCESS_ARG = "--enable-native-access=ALL-UNNAMED"
+CONTAINER_TOOLCHAIN_PROBE = (
+    "echo ===JAVA===; java -version 2>&1; echo rc=$?; "
+    "echo ===JAVAC===; javac -version 2>&1; echo rc=$?; "
+    "echo ===MVN===; mvn -version 2>&1; echo rc=$?; "
+    "echo ===ENV===; printf 'JAVA_HOME=%s\\n' \"$JAVA_HOME\""
+)
 
 CONTAINER_SYNC_SCRIPT = r"""
 import os, sys, tarfile
@@ -430,17 +438,85 @@ def find_python_with_modules(modules, root=ROOT):
     return _find_python_cached(tuple(sorted(set(modules))), str(root), os.environ.get("ISOVISTA_PYTHON", ""))
 
 
+def _major_from_groups(match):
+    first = int(match.group(1))
+    return int(match.group(2)) if first == 1 and match.group(2) else first
+
+
+def java_version_major(text):
+    """Parse major version from `java -version` or `mvn -version` Java version line text."""
+    m = re.search(r'version "(\d+)(?:\.(\d+))?', text or "") or \
+        re.search(r'Java version:\s*(\d+)(?:\.(\d+))?', text or "")
+    return _major_from_groups(m) if m else None
+
+
+def javac_version_major(text):
+    m = re.search(r'javac\s+(\d+)(?:\.(\d+))?', text or "")
+    return _major_from_groups(m) if m else None
+
+
+def container_toolchain_errors(probe_output, expected_major=REQUIRED_JAVA_MAJOR):
+    """Validate labeled java/javac/mvn/JAVA_HOME probe output for the required Temurin toolchain."""
+    sections = {}
+    current = None
+    for line in (probe_output or "").splitlines():
+        if line.startswith("===") and line.endswith("===") and len(line) > 6:
+            current = line[3:-3]
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+
+    errors = []
+    for name in ("JAVA", "JAVAC", "MVN", "ENV"):
+        if name not in sections:
+            errors.append(f"missing {name} probe section")
+
+    def body(name):
+        lines = sections.get(name, [])
+        if lines and lines[-1].startswith("rc="):
+            if lines[-1] != "rc=0":
+                errors.append(f"{name.lower()} command exited {lines[-1][3:]}")
+            return "\n".join(lines[:-1])
+        return "\n".join(lines)
+
+    java_out = body("JAVA")
+    if java_version_major(java_out) != expected_major:
+        errors.append(f"java major must be {expected_major}, got {java_version_major(java_out)}")
+    if "Temurin" not in java_out:
+        errors.append("java runtime is not Eclipse Temurin")
+
+    javac_out = body("JAVAC")
+    if javac_version_major(javac_out) != expected_major:
+        errors.append(f"javac major must be {expected_major}, got {javac_version_major(javac_out)}")
+
+    mvn_out = body("MVN")
+    if "Apache Maven" not in mvn_out or java_version_major(mvn_out) != expected_major:
+        errors.append(f"Maven must run on Java {expected_major}, got Java {java_version_major(mvn_out)}")
+
+    env_out = body("ENV")
+    m_home = re.search(r"JAVA_HOME=(\S+)", env_out)
+    if not m_home:
+        errors.append("JAVA_HOME is unset")
+    return errors
+
+
 def java_major_version(java_bin="java"):
     try:
         r = run_capture([java_bin, "-version"], timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    text = (r.stderr or "") + (r.stdout or "")
-    m = re.search(r'version "(\d+)(?:\.(\d+))?', text)
-    if not m:
-        return None
-    first = int(m.group(1))
-    return int(m.group(2)) if first == 1 and m.group(2) else first
+    return java_version_major((r.stderr or "") + (r.stdout or ""))
+
+
+def native_test_java_tool_options(backend):
+    """JAVA_TOOL_OPTIONS for native Maven runs: keep library path and enforce deny on unconfigured JVMs."""
+    if backend == "container":
+        base = "-Djava.library.path=/lib/x86_64-linux-gnu -Dfile.encoding=UTF-8"
+    else:
+        base = os.environ.get("JAVA_TOOL_OPTIONS") or "-Dfile.encoding=UTF-8"
+    if "--illegal-native-access=deny" not in base:
+        base = (base + " --illegal-native-access=deny").strip()
+    return base
 
 
 def docker_container_state(name):
@@ -473,13 +549,14 @@ class JavaBackendRunner:
             return requested
         if os.name != "nt" and sys.platform.startswith("linux"):
             major = java_major_version()
-            if major is not None and 11 <= major <= 21 and shutil.which("mvn"):
+            if major == REQUIRED_JAVA_MAJOR and shutil.which("mvn"):
                 return "native"
         return "container"
 
     def _pick_image(self):
         image = self.image or "isovista-test-env:local"
-        r = run_capture(["docker", "image", "inspect", "-q", image], timeout=20)
+        # Docker 29 removed the -q shorthand on `docker image inspect`; --format works on all versions.
+        r = run_capture(["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=20)
         if r.returncode == 0:
             return image
         raise RuntimeError(
@@ -488,6 +565,11 @@ class JavaBackendRunner:
 
     def ensure_ready(self):
         if self.backend == "native":
+            major = java_major_version()
+            if major != REQUIRED_JAVA_MAJOR:
+                raise RuntimeError(
+                    f"Native Java backend requires JDK {REQUIRED_JAVA_MAJOR}, found java major {major}. "
+                    "Use --backend container with a Java 25 test-env image.")
             return
         state = docker_container_state(self.container)
         if state is None:
@@ -503,11 +585,17 @@ class JavaBackendRunner:
             r = run_capture(["docker", "start", self.container], timeout=60)
             if r.returncode != 0:
                 raise RuntimeError(f"Failed to start container {self.container}: {r.stderr.strip()}")
-        check = run_capture(["docker", "exec", "-w", "/workspace", self.container, "mvn", "-version"], timeout=30)
-        if check.returncode != 0:
+        check = run_capture([
+            "docker", "exec", "-w", self.workdir, self.container, "bash", "-c", CONTAINER_TOOLCHAIN_PROBE,
+        ], timeout=60)
+        issues = container_toolchain_errors(check.stdout if check.returncode == 0 else "")
+        if check.returncode != 0 or issues:
+            detail = "; ".join(issues) if issues else (check.stderr or check.stdout or "probe failed").strip()[:300]
             raise RuntimeError(
-                f"Container {self.container} does not provide a working Maven/JDK11 environment. "
-                "Pass --container with a test-env based container (or let dev.py create isovista-dev-runner).")
+                f"Container {self.container} does not provide the required Temurin JDK 25 + Maven toolchain "
+                f"({detail}). Rebuild test-env (docker build -t isovista:local . && "
+                "docker build -f scripts/standalone/test-env.Dockerfile -t isovista-test-env:local .) and "
+                "recreate the container, or pass a Java 25 test-env container via --container.")
         init = ("mkdir -p /workspace; "
                 "if [ -d /app/third_party ] && [ ! -e /workspace/third_party ]; then "
                 "ln -s /app/third_party /workspace/third_party; fi")
@@ -551,8 +639,8 @@ class JavaBackendRunner:
                 fh.close()
         return proc.returncode
 
-    def mvn(self, args, log=None, timeout=1800):
-        return self.run(["mvn", "-B", *args], log=log, timeout=timeout)
+    def mvn(self, args, log=None, timeout=1800, extra_env=None):
+        return self.run(["mvn", "-B", *args], log=log, timeout=timeout, extra_env=extra_env)
 
     def surefire_totals(self, report_subdir):
         if self.backend == "native":
@@ -788,7 +876,8 @@ def _maven_targeted_step(jbr, classes, native_profile, report_subdir="target/sur
         if native_profile:
             args.append("-Pnative-tests")
         args.extend(["test", f"-Dtest={','.join(classes)}"])
-        rc = jbr.mvn(args, log=log)
+        extra_env = {"JAVA_TOOL_OPTIONS": native_test_java_tool_options(jbr.backend)} if native_profile else None
+        rc = jbr.mvn(args, log=log, extra_env=extra_env)
         totals = jbr.surefire_totals(report_subdir)
         if rc == 0 and (totals is None or totals["tests"] == 0 or totals["failures"] or totals["errors"]):
             log.write(f"\nTargeted test contract violated (0 tests or failures/errors): {totals}\n")
@@ -1001,9 +1090,12 @@ def run_l2(args):
     def j_native(log):
         sub = "target/surefire-reports"
         jbr.clean_reports(sub)
-        rc = jbr.mvn(["-Pnative-tests", "test"], log=log)
+        rc = jbr.mvn(["-Pnative-tests", "test"], log=log,
+                     extra_env={"JAVA_TOOL_OPTIONS": native_test_java_tool_options(jbr.backend)})
         totals = jbr.surefire_totals(sub)
-        if rc == 0 and (totals is None or totals["tests"] == 0 or totals["failures"] or totals["errors"]):
+        if rc == 0 and (totals is None or totals["tests"] == 0 or totals["failures"] or totals["errors"]
+                        or totals.get("skipped", 0)):
+            log.write(f"\nNative gate requires tests > 0 and zero failures/errors/skips: {totals}\n")
             rc = 1
         return rc, {"totals": totals}
 
@@ -1111,7 +1203,7 @@ def run_l3(args):
         checks = []
         for label, cmd in [
             ("strict regression in image", ["docker", "run", "--rm", "--env", "PYTHONHASHSEED=1", image,
-                                            "java", "-cp", "DBTest-1.0-SNAPSHOT-shaded.jar", "regression.RegressionSuite", "--strict"]),
+                                            "java", ENABLE_NATIVE_ACCESS_ARG, "-cp", "DBTest-1.0-SNAPSHOT-shaded.jar", "regression.RegressionSuite", "--strict"]),
             ("real-chain backend IT in image", ["docker", "run", "--rm", "--env", "PYTHONHASHSEED=1",
                                                 "--env", "ISOVISTA_REAL_CHAIN_IT=1", image,
                                                 "python3", "-m", "unittest", "backend.test_real_chain", "-v"]),
@@ -1192,7 +1284,7 @@ def run_reg(args):
         extra = extra[1:]
     reg_args.extend(extra)
     env = {"ISOVISTA_ROOT": str(jbr.workdir), "PYTHONHASHSEED": os.environ.get("PYTHONHASHSEED", "1")}
-    cmd = ["java", "-cp", cp, "regression.RegressionSuite", *reg_args]
+    cmd = ["java", ENABLE_NATIVE_ACCESS_ARG, "-cp", cp, "regression.RegressionSuite", *reg_args]
     print(f"Running regression.RegressionSuite {' '.join(reg_args)} on thin classpath ({jbr.backend})...", flush=True)
     return jbr.run(cmd, extra_env=env)
 
@@ -1254,9 +1346,9 @@ def run_diag(args):
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--backend", choices=("auto", "container", "native"), default="auto",
-                        help="Java execution backend (default auto: native JDK 11-21 on Linux, else persistent container)")
+                        help="Java execution backend (default auto: native JDK 25 on Linux, else persistent container)")
     parser.add_argument("--container", default="isovista-dev-runner",
-                        help="Container name to reuse or create (existing running container is reused as-is)")
+                        help="Container name to reuse or create (reused only after passing the Temurin JDK 25 check)")
     parser.add_argument("--image", default=None,
                         help="Image for container dev backend (default isovista-test-env:local); for l3 an existing runtime image to test")
 

@@ -65,6 +65,9 @@ public final class IsolatedCheckerRunner {
     /** Set on worker/check-executor JVMs that are already dedicated isolated processes. */
     public static final String DEDICATED_JVM_PROPERTY = "isovista.checker.dedicatedJvm";
 
+    /** Explicit JDK 25 native access opt-in for classpath JVMs that may load JNI/JNA libraries. */
+    public static final String ENABLE_NATIVE_ACCESS_ARG = "--enable-native-access=ALL-UNNAMED";
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String COUNTEREXAMPLE_DIR = "counterexample";
     private static final String ARCHIVE_DIR = "archive";
@@ -232,21 +235,8 @@ public final class IsolatedCheckerRunner {
                 meta.store(out, "isolated checker meta");
             }
 
-            List<String> command = new ArrayList<>();
-            boolean windows = isWindows();
-            command.add(Paths.get(System.getProperty("java.home"), "bin",
-                    windows ? "java.exe" : "java").toString());
-            command.add("-Dfile.encoding=UTF-8");
-            command.add("-D" + DEDICATED_JVM_PROPERTY + "=true");
-            command.add("-Djava.io.tmpdir=" + tmpDir);
             String libraryPath = System.getProperty("java.library.path");
-            if (libraryPath != null && !libraryPath.isEmpty()) {
-                command.add("-Djava.library.path=" + libraryPath);
-            }
-            command.add("-cp");
-            command.add(effectiveClasspath());
-            command.add(IsolatedCheckerRunner.class.getName());
-            command.add(workDir.toString());
+            List<String> command = workerJavaCommand(workDir, tmpDir, libraryPath, effectiveClasspath());
 
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.redirectErrorStream(true);
@@ -311,6 +301,26 @@ public final class IsolatedCheckerRunner {
             failed.setError("isolated worker execution failed: " + unwrap(e));
             return new IsolatedRun(failed, null);
         }
+    }
+
+    /** Builds the isolated worker JVM command; never copies parent JVM input arguments wholesale. */
+    static List<String> workerJavaCommand(Path workDir, Path tmpDir, String libraryPath, String classpath) {
+        List<String> command = new ArrayList<>();
+        boolean windows = isWindows();
+        command.add(Paths.get(System.getProperty("java.home"), "bin",
+                windows ? "java.exe" : "java").toString());
+        command.add("-Dfile.encoding=UTF-8");
+        command.add("-D" + DEDICATED_JVM_PROPERTY + "=true");
+        command.add("-Djava.io.tmpdir=" + tmpDir);
+        if (libraryPath != null && !libraryPath.isEmpty()) {
+            command.add("-Djava.library.path=" + libraryPath);
+        }
+        command.add(ENABLE_NATIVE_ACCESS_ARG);
+        command.add("-cp");
+        command.add(classpath);
+        command.add(IsolatedCheckerRunner.class.getName());
+        command.add(workDir.toString());
+        return command;
     }
 
     /** Entry point executed inside the dedicated worker JVM. */

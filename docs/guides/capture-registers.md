@@ -1,6 +1,6 @@
 # Record a register workload
 
-Follow the [JDK 11 build and plan instructions](transaction-plans.md#generate-and-inspect-offline) from the repository root.
+Follow the [JDK 25 build and plan instructions](transaction-plans.md#generate-and-inspect-offline) from the repository root.
 
 ## Observe two reads in one transaction
 

@@ -404,6 +404,7 @@ public final class RegressionSuite {
             workDir = Files.createTempDirectory("isovista-regression-cwd-");
             List<String> command = new ArrayList<>();
             command.add(javaExecutable);
+            command.add(IsolatedCheckerRunner.ENABLE_NATIVE_ACCESS_ARG);
             command.add("-D" + IsolatedCheckerRunner.DEDICATED_JVM_PROPERTY + "=true");
             if (logbackConfigPath != null) command.add("-Dlogback.configurationFile=" + logbackConfigPath);
             command.add("-cp");

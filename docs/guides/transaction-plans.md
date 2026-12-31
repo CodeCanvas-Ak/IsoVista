@@ -1,6 +1,6 @@
 # Save and replay a register workload
 
-From the repository root with JDK 11, generate a `general` or [YCSB point](#ycsb-point-operations) plan. It fixes operations and write versions. Interleaving, read values and commits may change.
+From the repository root with JDK 25, generate a `general` or [YCSB point](#ycsb-point-operations) plan. It fixes operations and write versions. Interleaving, read values and commits may change.
 
 [SmallBank](#smallbank-transactions) uses an explicit seedless plan. [Range inserts](predicates.md#range-insert) and other predicates use their own JSON formats and fixed schedules.
 

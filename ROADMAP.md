@@ -60,7 +60,7 @@
 
 ### 2.2 环境与常用命令
 
-Java 用 JDK 11 + Maven 3.9（JDK 25 与 Lombok 1.18.26 不兼容）。Python/Node 版本以 [CI](.github/workflows/ci.yaml) 与 [镜像 CI](.github/workflows/docker-image.yml) 为准。
+Java 用 Temurin JDK 25 + Maven 3.9（`maven.compiler.release` 固定为 `25`，Lombok `1.18.42` 显式声明注解处理器）。Python/Node 版本以 [CI](.github/workflows/ci.yaml) 与 [镜像 CI](.github/workflows/docker-image.yml) 为准。
 
 `pom.xml` 默认排除 `native,slow`，裸 `mvn test` 只跑快速层，**不等于全量**。完整 JUnit 覆盖 = 下表两个互不重叠的门禁之和（非原生 `fast`+`slow`，以及全部 `native` 标签含慢原生测试）：
 
@@ -69,9 +69,9 @@ Java 用 JDK 11 + Maven 3.9（JDK 25 与 Lombok 1.18.26 不兼容）。Python/No
 | 本地快速迭代 | `mvn -B test` | 无 |
 | 非原生门禁 | `mvn -B -Pslow-tests package`（非原生 `fast`+`slow` 并打 JAR） | `ci.yaml` `java` |
 | JDBC 驱动探测 | `java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar scripts/standalone/CheckJdbcDrivers.java` | `ci.yaml` `java` |
-| 原生门禁 | `mvn -B -Pnative-tests test`（需 Linux 原生库与外部检查器工具链） | `ci.yaml` `java-native` |
+| 原生门禁 | `mvn -B -Pnative-tests test`（需 Linux 原生库与外部检查器工具链；CI 与 `dev.py` 附 `--illegal-native-access=deny` 抓漏配并要求 0 跳过） | `ci.yaml` `java-native` |
 
-分层门禁统一入口是 [dev.py](scripts/dev.py)（全局选项 `--backend`/`--container`/`--image` 放子命令前）。`--backend auto` 在 Linux 且本机 JDK 11–21 时原生跑 Maven，否则复用 `--container` 指定或自建的常驻容器（挂 `isovista-m2` 卷、按字节增量同步源码；自建镜像默认 `isovista-test-env:local`，构建见 `scripts/standalone/test-env.Dockerfile`）：
+分层门禁统一入口是 [dev.py](scripts/dev.py)（全局选项 `--backend`/`--container`/`--image` 放子命令前）。`--backend auto` 在 Linux 且本机 JDK 25 时原生跑 Maven，否则复用 `--container` 指定或自建的常驻容器（挂 `isovista-m2` 卷、按字节增量同步源码；创建或复用均校验 java、javac、Maven 为 Temurin 25，拒绝旧 JDK 11 容器；自建镜像默认 `isovista-test-env:local`，构建见 `scripts/standalone/README.md`）：
 
 | 层 | 预算与时机 | 命令（子命令加 `-h` 看参数） | 范围 |
 | --- | --- | --- | --- |

@@ -169,6 +169,7 @@ class CounterexampleNativeIntegrationTest {
         String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         List<String> cmd = List.of(
                 javaBin,
+                IsolatedCheckerRunner.ENABLE_NATIVE_ACCESS_ARG,
                 "-Dfile.encoding=UTF-8",
                 "-Djava.library.path=" + System.getProperty("java.library.path"),
                 "-cp", effectiveClasspath(),

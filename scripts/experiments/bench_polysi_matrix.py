@@ -383,7 +383,7 @@ def main():
 
         if not args.skip_matrix:
             mout = tmp / "matrix.json"
-            subprocess.run(prefix + [java, f"-Xms{args.jvm_xms}", f"-Xmx{args.jvm_xmx}", "-cp", cp, "PolySIBench", "matrix", base_jar, cand_jar, str(mout), str(args.pairs)], check=True)
+            subprocess.run(prefix + [java, f"-Xms{args.jvm_xms}", f"-Xmx{args.jvm_xmx}", "--enable-native-access=ALL-UNNAMED", "-cp", cp, "PolySIBench", "matrix", base_jar, cand_jar, str(mout), str(args.pairs)], check=True)
             result["matrix_summary"] = summarize_matrix(json.loads(mout.read_text()))
             result["matrix_raw"] = json.loads(mout.read_text())
 
@@ -392,7 +392,7 @@ def main():
         result["checker_raw"] = {}
         for model in [m.strip() for m in args.models.split(",") if m.strip()]:
             cout = tmp / f"checker_{model}.json"
-            subprocess.run(prefix + [java, f"-Xms{args.jvm_xms}", f"-Xmx{args.jvm_xmx}", "-cp", cp, "PolySIBench", "checker", base_jar, cand_jar, str(work), str(cout), str(args.warmups), str(args.pairs), model], check=True)
+            subprocess.run(prefix + [java, f"-Xms{args.jvm_xms}", f"-Xmx{args.jvm_xmx}", "--enable-native-access=ALL-UNNAMED", "-cp", cp, "PolySIBench", "checker", base_jar, cand_jar, str(work), str(cout), str(args.warmups), str(args.pairs), model], check=True)
             raw = json.loads(cout.read_text())
             result["checker_raw"][model] = raw
             result["checker_summary"][model] = summarize_checker(raw, tags)
@@ -411,7 +411,7 @@ def main():
                             out_json = tmp / f"cold_{model}_{f.stem}_{r}_{'b' if is_base else 'c'}.json"
                             # Isolate classes for this run via dedicated classloader URL: PolyLoader uses candJar for lc;
                             # for cold process pass same jar as candJar position so lc loads that jar's PolySI classes.
-                            cmd = prefix + [java, f"-Xms{args.jvm_xms}", f"-Xmx{args.jvm_xmx}", "-cp", f"{tmp}{os.pathsep}{jar}", "PolySIBench", "cold", jar, jar, model, str(f), str(out_json)]
+                            cmd = prefix + [java, f"-Xms{args.jvm_xms}", f"-Xmx{args.jvm_xmx}", "--enable-native-access=ALL-UNNAMED", "-cp", f"{tmp}{os.pathsep}{jar}", "PolySIBench", "cold", jar, jar, model, str(f), str(out_json)]
                             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                             d = json.loads(out_json.read_text())
                             if is_base:

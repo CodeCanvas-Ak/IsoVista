@@ -145,7 +145,7 @@ jobs:
           echo "Testing exact image reference: ${ref}"
           # Pin Python set iteration for the Viper fixtures only in this regression container.
           docker run --rm --env PYTHONHASHSEED=1 "${ref}" \
-            java -cp DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict
+            java --enable-native-access=ALL-UNNAMED -cp DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite --strict
           # Real-scale backend chain on the same image: 155 KB collected Dgraph SI rejection through
           # upload, real java -jar worker process, PolySI MonoSAT verdict, graph API and zip download.
           docker run --rm --env PYTHONHASHSEED=1 --env ISOVISTA_REAL_CHAIN_IT=1 "${ref}" \

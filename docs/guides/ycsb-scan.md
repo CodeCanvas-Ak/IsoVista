@@ -167,14 +167,14 @@ ScanSnapshot checks every scan against the initial window. PolySI considers only
 
 ## Run a single plan
 
-Use JDK 11 with Maven and the native dependencies for PolySI.
+Use JDK 25 with Maven and the native dependencies for PolySI.
 
 ```sh
 mvn -B -DskipTests package
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --load-plan benchmarks/ycsb-scan/shift.json
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --execute-plan benchmarks/ycsb-scan/shift.json benchmarks/ycsb-scan/h2.properties
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar benchmarks/ycsb-scan/offline.properties
-java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only scan-
+java --enable-native-access=ALL-UNNAMED -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only scan-
 ```
 
 Use `--load-plan` for the digest and planned schedule summary: `sessions` and planned logical `pending_transactions` are 2 for v1, 3 for v2/v3/v4, and 4 for v5; `operations` is `unknown` (scan events are recorded in the capture); `retries` is 0 for v1/v2/v3, 1 for v4, and `rollbackCount` for v5, with `attempts` is `2` for v1, `3` for v2 and v3, `4` for v4 (one fixed retry), and `rollbackCount + 4` for v5. Use the executed capture for observed counts. Add `--collect-only` for capture alone. Use `--sha256 HASH` to pin the plan. The [offline configuration](../../benchmarks/ycsb-scan/offline.properties) checks the [shift fixture](../../benchmarks/regression/scan-shift/history.json). Set `history.path` in a copy to check a different `captures/capture-1/history.json`. The [stable fixture](../../benchmarks/regression/scan-stable/history.json) retains the original window. This CLI format is separate from [YCSB point operations](transaction-plans.md#ycsb-point-operations).

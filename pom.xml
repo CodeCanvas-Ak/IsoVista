@@ -10,7 +10,9 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <maven.compiler.release>11</maven.compiler.release>
+        <maven.compiler.release>25</maven.compiler.release>
+        <lombok.version>1.18.42</lombok.version>
+        <native.access.arg>--enable-native-access=ALL-UNNAMED</native.access.arg>
         <!-- Default developer loop: fast unit + H2 JDBC tests. Pre-merge runs slow-tests and native-tests. -->
         <excludedGroups>native,slow</excludedGroups>
     </properties>
@@ -24,7 +26,7 @@
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
-            <version>1.18.26</version>
+            <version>${lombok.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
@@ -125,6 +127,19 @@
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                            <version>${lombok.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
             <!-- JNI checkers write directly to stdout. Keep Surefire events on a separate socket. -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -133,6 +148,7 @@
                 <configuration>
                     <forkNode implementation="org.apache.maven.plugin.surefire.extensions.SurefireForkNodeFactory"/>
                     <excludedGroups>${excludedGroups}</excludedGroups>
+                    <argLine>${native.access.arg}</argLine>
                 </configuration>
             </plugin>
             <plugin>
@@ -153,6 +169,7 @@
                                     <mainClass>Main</mainClass>
                                     <manifestEntries>
                                         <Implementation-Version>${project.version}</Implementation-Version>
+                                        <Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
                                     </manifestEntries>
                                 </transformer>
                             </transformers>

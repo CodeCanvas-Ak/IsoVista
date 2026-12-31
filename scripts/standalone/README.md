@@ -39,7 +39,12 @@ The Compose files specify `latest` and named volumes. For reproducible runs pin 
 
 ## Stop a running JDBC workload
 
-From the repository root, use Python 3.11 or newer with the backend dependencies, Docker, and Java on PATH. Build the shaded JAR with JDK 11. Run this on Windows to exercise the Web worker's private stop pipe and Job Object.
+From the repository root, use Python 3.11 or newer with the backend dependencies, Docker, and Java on PATH. Build the shaded JAR with JDK 25. To rebuild the local runtime and test images for Java 25 development from the repository root:
+
+```sh
+docker build -t isovista:local .
+docker build -f scripts/standalone/test-env.Dockerfile -t isovista-test-env:local .
+``` Run this on Windows to exercise the Web worker's private stop pipe and Job Object.
 
 ```sh
 mvn -B -DskipTests package
