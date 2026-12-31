@@ -3,6 +3,7 @@ import checker.CheckerCatalog;
 import checker.IsolationLevel;
 import checker.result.CheckerResult;
 import checker.result.CheckerRunner;
+import checker.result.IsolatedCheckerConfig;
 import collector.Collector;
 import collector.CollectorRegistry;
 import collector.Capture;
@@ -111,14 +112,6 @@ public class Main implements Callable<Integer> {
         }
         if (loadPlan != null) {
             var plan = ExecutionPlan.load(loadPlan, expectedHash);
-            if (plan instanceof PredicatePlan) {
-                System.out.printf("plan_sha256=%s sessions=2 pending_transactions=2 operations=3%n", plan.instanceId());
-                return 0;
-            }
-            var pending = ((ExecutionPlan.Registers) plan).newHistory();
-            System.out.printf(Locale.ROOT, "plan_sha256=%s sessions=%d pending_transactions=%d operations=%d%n",
-                    HistoryFingerprint.sha256(plan.bytes()), pending.getSessions().size(),
-                    pending.getTransactions().size(), pending.getOperations().size());
             return 0;
         }
         var config = webConfig == null ? new Properties() : webConfig;
@@ -336,8 +329,7 @@ public class Main implements Callable<Integer> {
                 for (var checkerAndIsolation : checkerIsoList) {
                     var checker = checkerAndIsolation.getLeft();
                     var isolation = checkerAndIsolation.getMiddle();
-                    var checkerConfig = (Properties) verificationConfig.clone();
-                    checkerConfig.setProperty(Config.CHECKER_ISOLATION, isolation.toString());
+                    Properties checkerConfig = IsolatedCheckerConfig.forChecker(verificationConfig, isolation, historyType);
                     log.info("Start history verification using checker {}", checker.getName() + "-" + isolation);
                     String tag = checker.getName() + "-" + isolation;
                     if (enableProfile) {
@@ -353,7 +345,7 @@ public class Main implements Callable<Integer> {
                                         checkerConfig, history, historyType, historySha256, checkerTimeoutMs,
                                         historySource)
                                 : CheckerRunner.runPredicate(checkerInstance, isolation, checkerAndIsolation.getRight(),
-                                        predicate, historySha256, checkerTimeoutMs, currentDirectory);
+                                        checkerConfig, predicate, historySha256, checkerTimeoutMs, currentDirectory);
                     } catch (ReflectiveOperationException | LinkageError e) {
                         result = CheckerRunner.constructionFailure(checker, isolation, checkerAndIsolation.getRight(),
                                 historySha256, e);

@@ -146,9 +146,18 @@ public final class IsolatedCheckerRunner {
                                                    String selection, PredicateHistory<?> history,
                                                    String historyType, String historySha256,
                                                    long timeoutMs, Path archive) {
+        return runIsolatedPredicate(checker, isolation, selection, null, history, historyType,
+                historySha256, timeoutMs, archive);
+    }
+
+    public static IsolatedRun runIsolatedPredicate(Checker checker, IsolationLevel isolation,
+                                                   String selection, Properties config,
+                                                   PredicateHistory<?> history,
+                                                   String historyType, String historySha256,
+                                                   long timeoutMs, Path archive) {
         Class<? extends Checker> checkerClass = checker.getClass().asSubclass(Checker.class);
         String format = safeCounterexampleFormat(checker);
-        return runIsolatedCore(checkerClass, checker, isolation, selection, null, null, history,
+        return runIsolatedCore(checkerClass, checker, isolation, selection, config, null, history,
                 historyType, historySha256, timeoutMs, format, null, archive);
     }
 
@@ -180,31 +189,33 @@ public final class IsolatedCheckerRunner {
             Path ceDir = Files.createDirectories(resultDir.resolve(COUNTEREXAMPLE_DIR));
             Path workerArchiveDir = Files.createDirectories(resultDir.resolve(ARCHIVE_DIR));
 
-            Properties meta = new Properties();
             boolean predicateMode = predicate != null;
-            if (predicateMode) {
-                Path jsonInput = workDir.resolve("history_input.json");
-                PredicateHistory.JSON.writeValue(jsonInput.toFile(), predicate);
-                meta.setProperty("input_file", jsonInput.getFileName().toString());
-                meta.setProperty("is_predicate", "true");
-            } else {
-                String suffix = "elle".equalsIgnoreCase(historyType) ? ".edn" : ".txt";
-                Path inputHistory = workDir.resolve("history_input" + suffix);
-                if (historySource != null && Files.isRegularFile(historySource)) {
-                    Files.copy(historySource, inputHistory, StandardCopyOption.REPLACE_EXISTING);
-                } else if ("elle".equalsIgnoreCase(historyType)) {
-                    writeElleInput(history, inputHistory);
-                } else {
-                    HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer("text");
-                    serializer.serializeHistory(history, inputHistory.toString());
-                }
-                meta.setProperty("input_file", inputHistory.getFileName().toString());
-                meta.setProperty("is_predicate", "false");
-            }
-
-            Properties workerConfig = buildWorkerConfig(checkerClass, checkerInstance, isolation, config, historyType);
+            String inputFileName = predicateMode ? "history_input.json"
+                    : ("elle".equalsIgnoreCase(historyType) ? "history_input.edn" : "history_input.txt");
+            Path workerInputFile = workDir.resolve(inputFileName);
+            Properties workerConfig = IsolatedCheckerConfig.forWorker(config,
+                    IsolatedCheckerConfig.instanceProperties(checkerInstance), isolation, historyType,
+                    workerInputFile.toAbsolutePath().toString());
             try (OutputStream out = Files.newOutputStream(workDir.resolve(CONFIG_FILE))) {
                 workerConfig.store(out, "isolated checker config");
+            }
+
+            Properties meta = new Properties();
+            if (predicateMode) {
+                PredicateHistory.JSON.writeValue(workerInputFile.toFile(), predicate);
+                meta.setProperty("input_file", inputFileName);
+                meta.setProperty("is_predicate", "true");
+            } else {
+                if (historySource != null && Files.isRegularFile(historySource)) {
+                    Files.copy(historySource, workerInputFile, StandardCopyOption.REPLACE_EXISTING);
+                } else if ("elle".equalsIgnoreCase(historyType)) {
+                    writeElleInput(history, workerInputFile);
+                } else {
+                    HistorySerializer serializer = HistorySerializerFactory.getHistorySerializer("text");
+                    serializer.serializeHistory(history, workerInputFile.toString());
+                }
+                meta.setProperty("input_file", inputFileName);
+                meta.setProperty("is_predicate", "false");
             }
 
             meta.setProperty("checker_class", checkerClass.getName());
@@ -280,6 +291,13 @@ public final class IsolatedCheckerRunner {
                     + " without a valid result" + (logTail.isEmpty() ? "" : ": " + logTail));
             deleteQuietly(workDirForCleanup);
             return new IsolatedRun(failed, null);
+        } catch (IllegalArgumentException e) {
+            deleteQuietly(workDirForCleanup);
+            CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
+                    timeoutCounterexampleFormat, startedAt);
+            failed.setStatus(CheckerStatus.ERROR);
+            failed.setError("checker configuration error: " + e.getMessage());
+            return new IsolatedRun(failed, null);
         } catch (Exception e) {
             deleteQuietly(workDirForCleanup);
             CheckerResult failed = baseResult(checkerClass, isolation, isolationConfig, historySha256,
@@ -315,6 +333,7 @@ public final class IsolatedCheckerRunner {
             IsolationLevel isolation = isolationName == null ? null : IsolationLevel.valueOf(isolationName);
             String historySha256 = emptyToNull(meta.getProperty("history_sha256"));
             Path inputPath = workDir.resolve(meta.getProperty("input_file", "history_input.txt"));
+            config.setProperty(Config.HISTORY_PATH, inputPath.toString());
             Path workerArchive = workDir.resolve("result").resolve(ARCHIVE_DIR);
             Files.createDirectories(workerArchive);
             boolean predicateMode = Boolean.parseBoolean(meta.getProperty("is_predicate", "false"));
@@ -415,38 +434,6 @@ public final class IsolatedCheckerRunner {
         }
     }
 
-    private static Properties buildWorkerConfig(Class<? extends Checker> checkerClass, Checker<?, ?> checkerInstance,
-                                                IsolationLevel isolation,
-                                                Properties config, String historyType) {
-        Properties workerConfig = new Properties();
-        if (checkerInstance instanceof PolySI) {
-            Properties instanceConfig = ((PolySI<?, ?>) checkerInstance).getConfig();
-            if (instanceConfig != null) {
-                workerConfig.putAll(instanceConfig);
-            }
-        } else if (checkerInstance instanceof NativeSMTChecker) {
-            Properties instanceConfig = ((NativeSMTChecker<?, ?>) checkerInstance).getConfig();
-            if (instanceConfig != null) {
-                workerConfig.putAll(instanceConfig);
-            }
-        }
-        if (config != null) {
-            workerConfig.putAll(config);
-        }
-        workerConfig.setProperty(Config.HISTORY_TYPE, historyType);
-        String checkerIsolation = isolation != null ? isolation.name() : null;
-        if (checkerIsolation == null) {
-            String existing = workerConfig.getProperty(Config.CHECKER_ISOLATION);
-            try {
-                checkerIsolation = IsolationLevel.valueOf(existing).name();
-            } catch (RuntimeException e) {
-                checkerIsolation = PolySER.class.isAssignableFrom(checkerClass)
-                        ? IsolationLevel.SERIALIZABLE.name() : IsolationLevel.SNAPSHOT_ISOLATION.name();
-            }
-        }
-        workerConfig.setProperty(Config.CHECKER_ISOLATION, checkerIsolation);
-        return workerConfig;
-    }
 
     private static void writeElleInput(History<?, ?> history, Path target) throws IOException {
         // ElleHistoryLoader.parseEvent requires the inner ']' immediately after the value/list

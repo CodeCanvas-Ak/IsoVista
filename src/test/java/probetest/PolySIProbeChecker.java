@@ -62,6 +62,17 @@ public class PolySIProbeChecker extends PolySI<Long, Long> {
             case "reject":
                 sleepQuietly(100L);
                 return false;
+            case "inspect_config": {
+                String snapshot = probeConfig.getProperty("probe.snapshot", "");
+                if (!snapshot.isEmpty()) {
+                    try (var out = Files.newOutputStream(Path.of(snapshot))) {
+                        probeConfig.store(out, "PolySIProbe observed config");
+                    } catch (java.io.IOException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return Boolean.parseBoolean(probeConfig.getProperty("probe.verdict", "true"));
+            }
             case "report_pid": {
                 long pid = ProcessHandle.current().pid();
                 String marker = probeConfig.getProperty("probe.marker", "");

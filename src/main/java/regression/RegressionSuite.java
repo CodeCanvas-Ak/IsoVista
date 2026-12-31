@@ -640,7 +640,7 @@ public final class RegressionSuite {
             if (predicate != null) {
                 var checker = checkerClass.getConstructor(Properties.class).newInstance(config);
                 checkerResult = CheckerRunner.runPredicate(checker, resolved.getIsolation(), check.getIsolation(),
-                        predicate, historySha256, check.getTimeoutMs(), null);
+                        config, predicate, historySha256, check.getTimeoutMs(), null);
             } else {
                 checkerResult = CheckerRunner.run(checkerClass, resolved.getIsolation(), check.getIsolation(),
                         config, history, historyType, historySha256, check.getTimeoutMs());

@@ -99,12 +99,18 @@ public final class CheckerRunner {
 
     public static CheckerResult runPredicate(Checker<?, ?> checker, IsolationLevel isolation, String selection,
                                              PredicateHistory<?> history, String sha, long timeoutMs, Path archive) {
+        return runPredicate(checker, isolation, selection, null, history, sha, timeoutMs, archive);
+    }
+
+    public static CheckerResult runPredicate(Checker<?, ?> checker, IsolationLevel isolation, String selection,
+                                             Properties config, PredicateHistory<?> history, String sha,
+                                             long timeoutMs, Path archive) {
         try {
             var type = PredicateType.of(history);
             String limitation = type.limitation(checker, history);
             if (limitation == null && IsolatedCheckerRunner.shouldIsolate(checker, type.id, timeoutMs)) {
                 IsolatedCheckerRunner.IsolatedRun isolated = IsolatedCheckerRunner.runIsolatedPredicate(
-                        checker, isolation, selection, history, type.id, sha, timeoutMs, archive);
+                        checker, isolation, selection, config, history, type.id, sha, timeoutMs, archive);
                 // Worker's runPredicate already appended type.assumption once.
                 return finishIsolated(isolated);
             }
