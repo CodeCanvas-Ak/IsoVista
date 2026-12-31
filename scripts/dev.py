@@ -1224,7 +1224,15 @@ def run_l3(args):
         if not image:
             image = f"isovista:l3-{stamp}"
             head = run_capture(["git", "rev-parse", "HEAD"], cwd=ROOT).stdout.strip() or "local"
-            rc = sh(["docker", "build", "--build-arg", f"ISOVISTA_COMMIT={head}", "-t", image, "."], log)
+            # Official archive.ubuntu.com throttles large index downloads locally (apt-get update times out);
+            # pip official source is reachable. Default local builds to USTC apt mirror via Dockerfile ARG
+            # (Dockerfile itself stays on official defaults; set ISOVISTA_APT_MIRROR="" to build with official apt).
+            apt_mirror = os.environ.get("ISOVISTA_APT_MIRROR", "mirrors.ustc.edu.cn").strip()
+            build_cmd = ["docker", "build", "--build-arg", f"ISOVISTA_COMMIT={head}"]
+            if apt_mirror:
+                build_cmd += ["--build-arg", f"APT_MIRROR={apt_mirror}"]
+            build_cmd += ["-t", image, "."]
+            rc = sh(build_cmd, log)
             if rc != 0:
                 print(f"L3 image build failed; see {log_path}")
                 return 1

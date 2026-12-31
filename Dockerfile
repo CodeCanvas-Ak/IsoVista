@@ -21,7 +21,14 @@ ENV JAVA_HOME=/opt/java/openjdk \
 WORKDIR /app
 
 # A mirror can briefly serve package indexes from different syncs.
-RUN attempt=1; \
+# Local builds (dev.py l3) pass --build-arg APT_MIRROR=mirrors.ustc.edu.cn to avoid official apt throttling;
+# default APT_MIRROR is empty so CI/published builds use official sources unchanged.
+ARG APT_MIRROR=
+RUN if [ -n "$APT_MIRROR" ]; then \
+        sed -i "s|http://archive.ubuntu.com|http://${APT_MIRROR}|g; s|http://security.ubuntu.com|http://${APT_MIRROR}|g" /etc/apt/sources.list \
+        && echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99force-ipv4; \
+    fi; \
+    attempt=1; \
     until apt-get -o APT::Update::Error-Mode=any update; do \
         if [ "$attempt" -eq 3 ]; then exit 1; fi; \
         sleep "$((attempt * 5))"; \
