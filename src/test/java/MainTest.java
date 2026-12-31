@@ -1,4 +1,6 @@
 import config.Config;
+import generator.ExecutionPlan;
+import generator.ycsb.ScanPlan;
 import history.History;
 import history.Operation;
 import history.loader.TextHistoryLoader;
@@ -8,14 +10,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
 
+import picocli.CommandLine;
+import util.HistoryFingerprint;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -107,6 +115,89 @@ class MainTest {
         Main.outputBugHistory(history, config, tempDir);
 
         assertEquals(original, Files.readString(tempDir.resolve("bug_hist.edn")));
+    }
+
+    private static String runLoadPlanCli(Path planFile) {
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(buffer, true, java.nio.charset.StandardCharsets.UTF_8));
+            int rc = new CommandLine(new Main()).execute("--load-plan", planFile.toString());
+            assertEquals(0, rc, buffer.toString(java.nio.charset.StandardCharsets.UTF_8));
+        } finally {
+            System.setOut(originalOut);
+        }
+        String output = buffer.toString(java.nio.charset.StandardCharsets.UTF_8).trim();
+        assertFalse(output.isEmpty(), "--load-plan must print one summary line");
+        return output;
+    }
+
+    @Test
+    void loadPlanSummariesReflectActualTemplateCountsAndUnknowns() throws Exception {
+        Path scanDir = Path.of("benchmarks", "ycsb-scan");
+        // (file, sessions, pendingTxns, attempts, retries)
+        String[][] scanCases = {
+                {"start.json", "2", "2", "2", "0"},
+                {"beyond.json", "2", "2", "2", "0"},
+                {"dual.json", "3", "3", "3", "0"},
+                {"mutate-bc.json", "3", "3", "3", "0"},
+                {"mutate-cb.json", "3", "3", "3", "0"},
+                {"retry-value.json", "3", "3", "4", "1"},
+                {"retry-enter.json", "3", "3", "4", "1"},
+        };
+        for (String[] c : scanCases) {
+            Path file = scanDir.resolve(c[0]);
+            ExecutionPlan plan = ExecutionPlan.load(file, null);
+            assertTrue(plan instanceof ScanPlan, c[0] + " should load as ScanPlan");
+            assertEquals(Integer.parseInt(c[1]), ((ScanPlan) plan).sessionCount(), c[0] + " sessionCount");
+            String sha = HistoryFingerprint.sha256(Files.readAllBytes(file));
+            String expected = String.format("plan_sha256=%s sessions=%s pending_transactions=%s "
+                    + "operations=unknown attempts=%s retries=%s", sha, c[1], c[2], c[3], c[4]);
+            assertEquals(expected, plan.summary(), c[0] + " plan.summary()");
+            assertEquals(expected, runLoadPlanCli(file), c[0] + " --load-plan stdout");
+        }
+
+        // v5 interleaved: retryCount from plan.timing, attempts = rollbackCount + 4 across A,B,C,D.
+        for (String name : new String[]{"interleave-early.json", "interleave-late.json", "interleave-hidden.json"}) {
+            Path file = scanDir.resolve(name);
+            ScanPlan plan = (ScanPlan) ExecutionPlan.load(file, null);
+            int rollbacks = plan.timing().getRollbackCount();
+            String expected = "plan_sha256=" + HistoryFingerprint.sha256(Files.readAllBytes(file))
+                    + " sessions=4 pending_transactions=4 operations=unknown attempts="
+                    + (rollbacks + 4) + " retries=" + rollbacks;
+            assertEquals(expected, plan.summary(), name);
+            assertEquals(expected, runLoadPlanCli(file), name + " --load-plan stdout");
+        }
+
+        // Duty: two JDBC sessions even when 3 doctors are in the shift table; runtime retries are unknown.
+        for (String name : new String[]{"skew.json", "serial-spare.json"}) {
+            Path file = Path.of("benchmarks", "doctor-duty", name);
+            String expected = "plan_sha256=" + HistoryFingerprint.sha256(Files.readAllBytes(file))
+                    + " sessions=2 pending_transactions=2 operations=unknown attempts=unknown retries=unknown";
+            assertEquals(expected, ExecutionPlan.load(file, null).summary(), name);
+            assertEquals(expected, runLoadPlanCli(file), name + " --load-plan stdout");
+        }
+
+        // Stock-Level predicate: operations must no longer be the fake fixed value 3.
+        Path stockFile = Path.of("benchmarks", "stock-level", "swap.json");
+        String stockSha = HistoryFingerprint.sha256(Files.readAllBytes(stockFile));
+        String stockExpected = "plan_sha256=" + stockSha
+                + " sessions=2 pending_transactions=2 operations=unknown attempts=2 retries=0";
+        assertEquals(stockExpected, ExecutionPlan.load(stockFile, null).summary());
+        assertEquals(stockExpected, runLoadPlanCli(stockFile));
+
+        // Register plan: exact sessions/transactions/operations, attempts/retries unknown (runtime conflict retries).
+        Path regFile = Path.of("examples", "plans", "two-sessions.json");
+        ExecutionPlan regPlan = ExecutionPlan.load(regFile, null);
+        var pending = ((ExecutionPlan.Registers) regPlan).newHistory();
+        String regExpected = "plan_sha256=" + HistoryFingerprint.sha256(Files.readAllBytes(regFile))
+                + " sessions=" + pending.getSessions().size()
+                + " pending_transactions=" + pending.getTransactions().size()
+                + " operations=" + pending.getOperations().size()
+                + " attempts=unknown retries=unknown";
+        assertEquals(regExpected, regPlan.summary());
+        assertEquals(regExpected, runLoadPlanCli(regFile));
+        assertTrue(regExpected.contains("operations=" + pending.getOperations().size()));
     }
 
     @Test

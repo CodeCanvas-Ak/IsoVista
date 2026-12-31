@@ -203,13 +203,18 @@ def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
     """Pure mapping from changed files to L1 checks.
 
     Never returns a silent no-op for main source changes: unmapped main changes or pom/resource changes
-    fall back to default non-native `mvn test` (excludes native,slow tags, ~15-20s warm).
+    fall back to default non-native `mvn test` (excludes native,slow tags, ~15-20s warm). The two standalone
+    Java tools get dedicated source-mode checks, and any other own .java outside src/... (not excluded
+    third-party/generated paths) is reported in java_unmapped so L1 fails explicitly instead of passing on L0.
     """
     java_tests = {Path(p).stem for p in java_tests_present}
     native_tests = set(native_test_names)
     java_classes = set()
     java_native = set()
     java_full_nonnative = False
+    java_jdbc_drivers = False
+    java_scan_conflict_h2 = False
+    java_unmapped = []
     py_backend = False
     py_docs_tests = False
     py_dev_tests = False
@@ -242,6 +247,16 @@ def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
             else:
                 java_classes.add(stem)
             continue
+        if p == "scripts/standalone/CheckJdbcDrivers.java":
+            java_jdbc_drivers = True
+            continue
+        if p == "scripts/experiments/ScanConflict.java":
+            java_scan_conflict_h2 = True
+            continue
+        if p.endswith(".java"):
+            if not is_excluded_java_l1_path(p):
+                java_unmapped.append(p)
+            continue
         if p.startswith("backend/"):
             py_backend = True
             continue
@@ -269,6 +284,9 @@ def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
         "java_classes": sorted(java_classes),
         "java_native_classes": sorted(java_native),
         "java_full_nonnative": java_full_nonnative,
+        "java_jdbc_drivers": java_jdbc_drivers,
+        "java_scan_conflict_h2": java_scan_conflict_h2,
+        "java_unmapped": sorted(set(java_unmapped)),
         "python_backend": py_backend,
         "python_docs_tests": py_docs_tests,
         "python_dev_tests": py_dev_tests,
@@ -277,6 +295,19 @@ def plan_l1(changed_paths, java_tests_present=(), native_test_names=()):
         "frontend_unit": fe_unit,
         "frontend_browser_dev": fe_browser,
     }
+
+
+JAVA_L1_EXCLUDED_PREFIXES = (
+    "third_party/", "target/", "workspaces/", "current/", "result/", "elle_tmp/", "viper_tmp/",
+)
+
+
+def is_excluded_java_l1_path(path):
+    """Exclude third-party and generated build/output Java files outside src/main|test/java."""
+    if path.startswith(JAVA_L1_EXCLUDED_PREFIXES):
+        return True
+    parts = path.split("/")
+    return "node_modules" in parts or "target" in parts[:-1]
 
 
 # ---------- Runtime helpers ----------
@@ -797,6 +828,9 @@ def run_l1(args):
         plan["java_full_nonnative"] = False
         plan["java_classes"] = [c for c in explicit if c not in native_names]
         plan["java_native_classes"] = [c for c in explicit if c in native_names]
+        plan["java_jdbc_drivers"] = False
+        plan["java_scan_conflict_h2"] = False
+        plan["java_unmapped"] = []
 
     if args.tests and not args.files:
         print(f"L1 Java tests override (only these classes): {', '.join(args.tests.split(','))}", flush=True)
@@ -809,11 +843,23 @@ def run_l1(args):
     java_actions = []
     py_actions = []
     fe_actions = []
-    need_java = bool(plan["java_classes"] or plan["java_native_classes"] or plan["java_full_nonnative"])
+    need_java = bool(plan["java_classes"] or plan["java_native_classes"] or plan["java_full_nonnative"]
+                     or plan["java_jdbc_drivers"] or plan["java_scan_conflict_h2"] or plan["java_unmapped"])
     if need_java:
         def prep(log):
             jbr.ensure_ready()
             return 0, {"backend": jbr.backend, "note": "compiled by mvn test in same session below"}
+        if plan["java_unmapped"]:
+            def unmapped_java_step(log):
+                lines = [
+                    "L1 mapping error: own Java source paths have no L1 Java acceptance mapping:",
+                    *(f"  {p}" for p in plan["java_unmapped"]),
+                    "Refusing to run L0 fallback or partial Java tests and report Java acceptance as passed.",
+                    "Add an explicit mapping in scripts/dev.py plan_l1() for these paths.",
+                ]
+                log.write("\n".join(lines) + "\n")
+                return 1, {"unmapped_java": plan["java_unmapped"]}
+            java_actions.append(("unmapped own Java sources require an explicit L1 mapping", unmapped_java_step))
         java_actions.append(("java backend ready + incremental source sync", prep))
         if plan["java_full_nonnative"]:
             java_actions.append(("mvn default non-native tests", _maven_full_nonnative_step(jbr)))
@@ -827,6 +873,41 @@ def run_l1(args):
                 f"mvn targeted native ({len(plan['java_native_classes'])})",
                 _maven_targeted_step(jbr, plan["java_native_classes"], True),
             ))
+        if plan["java_jdbc_drivers"] or plan["java_scan_conflict_h2"]:
+            def package_shaded_step(log):
+                rc = jbr.mvn(["-Dmaven.test.skip=true", "package"], log=log)
+                return rc, None
+            java_actions.append(("mvn package shaded JAR for Java tools", package_shaded_step))
+        if plan["java_jdbc_drivers"]:
+            def jdbc_drivers_step(log):
+                rc = jbr.run(["java", "-cp", SHADED_JAR, "scripts/standalone/CheckJdbcDrivers.java"], log=log)
+                return rc, None
+            java_actions.append(("CheckJdbcDrivers on shaded JAR", jdbc_drivers_step))
+        if plan["java_scan_conflict_h2"]:
+            def scan_conflict_h2_step(log):
+                log.flush()
+                before_bytes = os.path.getsize(log.name)
+                rc = jbr.run(["java", "-cp", SHADED_JAR, "scripts/experiments/ScanConflict.java", "h2"],
+                             log=log, timeout=120)
+                log.flush()
+                rows = []
+                try:
+                    with open(log.name, "rb") as rf:
+                        rf.seek(before_bytes)
+                        text = rf.read().decode("utf-8", errors="replace")
+                    for line in text.splitlines():
+                        line = line.strip()
+                        if line.startswith("{"):
+                            rows.append(json.loads(line))
+                except (OSError, ValueError):
+                    rows = []
+                ok = (rc == 0 and len(rows) == 2
+                      and [r.get("jdbc_isolation") for r in rows] == [2, 4]
+                      and all("h2" in str(r.get("database", "")).lower()
+                              and r.get("final_absent") is True and r.get("stale_delete_rows") == 0
+                              for r in rows))
+                return (0 if ok else 1), {"rows": len(rows), "java_rc": rc}
+            java_actions.append(("ScanConflict H2 controls (source mode on shaded JAR)", scan_conflict_h2_step))
 
     # Order fast checks first so short-circuiting on failure reports feedback quickly.
     if plan["python_dev_tests"]:

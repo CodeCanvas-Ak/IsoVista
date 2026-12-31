@@ -12,7 +12,7 @@ java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --save-plans result/demo-plans e
 java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar --load-plan result/demo-plans/point-1-history-1.json --sha256 e07d1819377505464d328cbf18140905944f81ef83bb10fc71a3b1d2feebd70d
 ```
 
-Use a fresh directory. The commands run offline. The [fixture](../../examples/plans/two-sessions.json) has two sessions, two pending transactions and six operations. JDBC fills the reads during execution.
+Use a fresh directory. The commands run offline. The [fixture](../../examples/plans/two-sessions.json) has two sessions, two pending transactions and six operations. JDBC fills the reads during execution. In `--load-plan` output `attempts` and `retries` are `unknown` because JDBC retries conflict-aborted transactions at runtime.
 
 Each `manifest.jsonl` entry records the file name, root seed, one-based history index, `instance_id` and `plan_sha256`. Use a trusted digest with `--sha256` on load or execution to detect changes to otherwise valid plans.
 

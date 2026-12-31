@@ -17,13 +17,30 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Locale;
 import java.util.Properties;
 
 /** An immutable input shared by offline inspection, archiving and JDBC replay. */
 public interface ExecutionPlan {
+    String SUMMARY_FORMAT =
+            "plan_sha256=%s sessions=%d pending_transactions=%d operations=%s attempts=%s retries=%s";
+
     interface Registers extends ExecutionPlan {
         History<Long, Long> newHistory();
     }
+
+    /**
+     * Offline summary of planned counts. Values that depend on runtime JDBC conflicts and retries
+     * are reported as {@code unknown} rather than invented constants. Register replay retries aborted
+     * transactions up to maxRestartTimes, so its attempts and retries are unknown.
+     */
+    default String summary() throws IOException {
+        var pending = ((Registers) this).newHistory();
+        return String.format(Locale.ROOT, SUMMARY_FORMAT, HistoryFingerprint.sha256(bytes()),
+                pending.getSessions().size(), pending.getTransactions().size(),
+                Integer.toString(pending.getOperations().size()), "unknown", "unknown");
+    }
+
     void applyTo(Properties config);
     String instanceId();
     int historyIndex();

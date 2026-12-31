@@ -52,7 +52,7 @@ java -jar target/DBTest-1.0-SNAPSHOT-shaded.jar benchmarks/stock-level/offline.p
 java -cp target/DBTest-1.0-SNAPSHOT-shaded.jar regression.RegressionSuite benchmarks/regression --only stock-
 ```
 
-Use `--load-plan` to check a file and print its digest. The predicate counts printed there are fixed placeholders. Use the plan and capture for actual counts. Pass a trusted `--sha256 HASH` to load or execute. Predicate plans include their own schedule and require tracing. Add `--collect-only` to defer checks. To recheck another history, point `history.path` in a copy of the offline configuration to its `history.json`.
+Use `--load-plan` to check a file and print its digest and planned counts: `sessions` and `pending_transactions` are the planned JDBC sessions and logical actor transactions, `operations` is `unknown` (predicates emit SQL statements and domain events rather than a fixed `Operation` list), and `attempts`/`retries` are the exact schedule counts where deterministic and `unknown` where they depend on database runtime retries (for example doctor duty). Use the executed capture for observed counts. Pass a trusted `--sha256 HASH` to load or execute. Predicate plans include their own schedule and require tracing. Add `--collect-only` to defer checks. To recheck another history, point `history.path` in a copy of the offline configuration to its `history.json`.
 
 ## Range insert
 

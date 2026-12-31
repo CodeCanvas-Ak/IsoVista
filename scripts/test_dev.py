@@ -7,7 +7,9 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
+from unittest import mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -110,6 +112,43 @@ class PlanningAndParsingTests(unittest.TestCase):
         self.assertTrue(plan["docs_check"] and plan["frontend_unit"] and plan["frontend_browser_dev"])
         only_local = dev.plan_l1([".local/tmp.txt"], present, native)
         self.assertFalse(any(only_local.values()))
+
+    def test_plan_l1_maps_standalone_java_tools_and_flags_unmapped_own_java(self):
+        present = {"MainTest"}
+        native = set()
+        jdbc = dev.plan_l1(["scripts/standalone/CheckJdbcDrivers.java"], present, native)
+        self.assertTrue(jdbc["java_jdbc_drivers"])
+        self.assertFalse(jdbc["java_scan_conflict_h2"])
+        self.assertEqual([], jdbc["java_unmapped"])
+        self.assertFalse(jdbc["java_full_nonnative"])
+        self.assertEqual([], jdbc["java_classes"])
+
+        scan = dev.plan_l1(["scripts/experiments/ScanConflict.java"], present, native)
+        self.assertTrue(scan["java_scan_conflict_h2"])
+        self.assertFalse(scan["python_experiments"])
+        self.assertFalse(scan["java_jdbc_drivers"])
+        self.assertEqual([], scan["java_unmapped"])
+
+        unmapped = dev.plan_l1(
+            ["scripts/tools/CustomTool.java", "scripts/standalone/Another.java"], present, native)
+        self.assertEqual(["scripts/standalone/Another.java", "scripts/tools/CustomTool.java"],
+                         unmapped["java_unmapped"])
+        self.assertFalse(unmapped["java_full_nonnative"])
+        self.assertEqual([], unmapped["java_classes"])
+
+        excluded = dev.plan_l1([
+            "third_party/smt/src/A.java", "target/generated-sources/B.java",
+            "frontend/node_modules/pkg/C.java", "result/counterexample/D.java",
+        ], present, native)
+        self.assertEqual([], excluded["java_unmapped"])
+        self.assertFalse(excluded["java_full_nonnative"])
+        self.assertFalse(excluded["java_jdbc_drivers"])
+        self.assertFalse(excluded["java_scan_conflict_h2"])
+
+        main_src = dev.plan_l1(["src/main/java/util/TransactionPlan.java"],
+                              {"TransactionPlanTest"}, native)
+        self.assertEqual(["TransactionPlanTest"], main_src["java_classes"])
+        self.assertEqual([], main_src["java_unmapped"])
 
     def test_surefire_xml_and_thin_classpath(self):
         xml = ('<testsuite tests="12" failures="0" errors="0" skipped="1">'
@@ -219,6 +258,103 @@ class StreamRunnerTests(unittest.TestCase):
 
             res2 = dev.run_stream("unit2", [("ok", ok_action)], Path(tmp) / "s2.log", False)
             self.assertTrue(res2["ok"])
+
+
+class L1JavaMappingRunTests(unittest.TestCase):
+    def _run_l1(self, files, fake_jbr, extra_plan_patch=None, l0_return=0):
+        def sync_streams(streams):
+            return [dev.run_stream(name, actions, log, False) for name, actions, log, _lock in streams]
+
+        real_plan_l1 = dev.plan_l1
+
+        def wrapped_plan_l1(changed, stems, native):
+            plan = real_plan_l1(changed, stems, native)
+            if extra_plan_patch:
+                extra_plan_patch(plan)
+            return plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp) / "dev-logs"
+            args = types.SimpleNamespace(
+                files=files, tests=None, backend="native", container="unused-container",
+                image=None, no_browser=True,
+            )
+            with mock.patch.object(dev, "LOG_DIR", log_dir), \
+                 mock.patch.object(dev, "JavaBackendRunner", return_value=fake_jbr), \
+                 mock.patch.object(dev, "plan_l1", side_effect=wrapped_plan_l1), \
+                 mock.patch.object(dev, "run_streams_parallel", side_effect=sync_streams), \
+                 mock.patch.object(dev, "run_l0", return_value=l0_return) as l0_mock:
+                rc = dev.run_l1(args)
+            last_run = None
+            last_file = log_dir / "last-run.json"
+            if last_file.exists():
+                last_run = json.loads(last_file.read_text(encoding="utf-8"))
+            java_logs = ""
+            if log_dir.exists():
+                for p in log_dir.glob("l1-java-*.log"):
+                    java_logs += p.read_text(encoding="utf-8")
+            return rc, l0_mock, last_run, java_logs
+
+    def test_unmapped_own_java_fails_l1_without_l0_fallback_or_java_tests(self):
+        fake_jbr = mock.MagicMock()
+        fake_jbr.backend = "native"
+        fake_jbr.ensure_ready.return_value = 0
+        fake_jbr.mvn.return_value = 0
+        rc, l0_mock, last_run, java_logs = self._run_l1(
+            "scripts/tools/CustomTool.java,scripts/standalone/CheckJdbcDrivers.java", fake_jbr)
+        self.assertEqual(1, rc)
+        l0_mock.assert_not_called()
+        fake_jbr.mvn.assert_not_called()
+        fake_jbr.run.assert_not_called()
+        fake_jbr.ensure_ready.assert_not_called()
+        self.assertIsNotNone(last_run)
+        self.assertFalse(last_run["ok"])
+        self.assertIn("scripts/tools/CustomTool.java", java_logs)
+        self.assertIn("L1 mapping error", java_logs)
+
+    def test_mapped_java_tools_run_shaded_jar_source_mode_checks(self):
+        fake_jbr = mock.MagicMock()
+        fake_jbr.backend = "native"
+        fake_jbr.ensure_ready.return_value = 0
+        fake_jbr.mvn.return_value = 0
+        calls = []
+
+        def fake_run(cmd, log=None, extra_env=None, timeout=None):
+            calls.append(list(cmd))
+            log.write(f"\n$ {' '.join(cmd)}\n")
+            if "scripts/standalone/CheckJdbcDrivers.java" in cmd:
+                log.write("PostgreSQL driver OK\nH2 driver OK\n")
+            elif "scripts/experiments/ScanConflict.java" in cmd:
+                log.write('{"database":"jdbc:h2:mem:control","jdbc_isolation":2,"stale_delete_rows":0,"final_absent":true}\n')
+                log.write('{"database":"jdbc:h2:mem:control","jdbc_isolation":4,"stale_delete_rows":0,"final_absent":true}\n')
+            return 0
+
+        fake_jbr.run.side_effect = fake_run
+        rc, l0_mock, last_run, _ = self._run_l1(
+            "scripts/standalone/CheckJdbcDrivers.java,scripts/experiments/ScanConflict.java",
+            fake_jbr, extra_plan_patch=lambda p: p.update({"python_experiments": False}))
+        self.assertEqual(0, rc)
+        l0_mock.assert_not_called()
+        self.assertTrue(last_run["ok"])
+        self.assertIn(["java", "-cp", dev.SHADED_JAR, "scripts/standalone/CheckJdbcDrivers.java"], calls)
+        self.assertIn(["java", "-cp", dev.SHADED_JAR, "scripts/experiments/ScanConflict.java", "h2"], calls)
+
+        # If ScanConflict exits 0 but produces wrong/incomplete control evidence, L1 must fail.
+        calls.clear()
+
+        def bad_scan_run(cmd, log=None, extra_env=None, timeout=None):
+            calls.append(list(cmd))
+            if "scripts/experiments/ScanConflict.java" in cmd:
+                log.write('{"database":"jdbc:h2:mem:control","jdbc_isolation":2,"stale_delete_rows":1,"final_absent":false}\n')
+            return 0
+
+        fake_jbr.run.side_effect = bad_scan_run
+        rc_bad, l0_bad, last_bad, _ = self._run_l1(
+            "scripts/experiments/ScanConflict.java",
+            fake_jbr, extra_plan_patch=lambda p: p.update({"python_experiments": False}))
+        self.assertEqual(1, rc_bad)
+        l0_bad.assert_not_called()
+        self.assertFalse(last_bad["ok"])
 
 
 if __name__ == "__main__":

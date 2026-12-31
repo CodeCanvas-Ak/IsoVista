@@ -36,4 +36,11 @@ public final class DutyPlan implements PredicatePlan {
     public byte[] bytes() { return input.clone(); }
     public String historyType() { return DutyHistory.TYPE; }
     public String workloadType() { return DutyHistory.TYPE; }
+
+    /** Doctor-duty retries and deadlocks depend on the database strategy and runtime conflicts. */
+    @Override
+    public String attemptsSummary() { return "unknown"; }
+
+    @Override
+    public String retriesSummary() { return "unknown"; }
 }

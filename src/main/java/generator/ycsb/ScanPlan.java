@@ -88,6 +88,24 @@ public final class ScanPlan implements PredicatePlan {
     public boolean retry() { return data.timing != null || RETRY.equals(data.template); }
     public ScanHistory.Timing timing() { return data.timing; }
     public int sessionCount() { return data.timing != null ? 4 : TEMPLATE.equals(data.template) ? 2 : 3; }
+
+    /** Matches ScanCollector schedule/retryDelete: A, B (and D) commit once; C retries after lock-timeout rollbacks. */
+    @Override
+    public String attemptsSummary() {
+        if (!retry()) {
+            return Integer.toString(sessionCount());
+        }
+        int failures = data.timing == null ? 1 : data.timing.getRollbackCount();
+        // Total attempts = non-retried non-C actors (2 for v4: A,B; 3 for v5: A,B,D) + C attempts (failures + 1).
+        int otherActors = data.timing != null ? 3 : 2;
+        return Integer.toString(otherActors + failures + 1);
+    }
+
+    @Override
+    public String retriesSummary() {
+        int failures = !retry() ? 0 : (data.timing == null ? 1 : data.timing.getRollbackCount());
+        return Integer.toString(failures);
+    }
     public String instanceId() { return HistoryFingerprint.sha256(input); }
     public byte[] bytes() { return input.clone(); }
     public String historyType() { return ScanHistory.TYPE; }

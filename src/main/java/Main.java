@@ -111,7 +111,7 @@ public class Main implements Callable<Integer> {
             throw new IllegalArgumentException("Use CONFIG, --save-plans DIR CONFIG, --load-plan FILE or --execute-plan FILE CONFIG");
         }
         if (loadPlan != null) {
-            var plan = ExecutionPlan.load(loadPlan, expectedHash);
+            System.out.println(ExecutionPlan.load(loadPlan, expectedHash).summary());
             return 0;
         }
         var config = webConfig == null ? new Properties() : webConfig;
